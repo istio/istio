@@ -50,6 +50,7 @@ const (
 	EnableAmbientDetectionRetry       = "enable-ambient-detection-retry"
 
 	NativeNftables = "native-nftables"
+	KubeletCgroup  = "kubelet-cgroup"
 
 	// Repair
 	RepairEnabled            = "repair-enabled"
