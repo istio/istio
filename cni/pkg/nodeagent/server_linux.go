@@ -64,6 +64,7 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 		EnableIPv6:             args.EnableIPv6,
 		HostProbeSNATAddress:   HostProbeSNATIP,
 		HostProbeV6SNATAddress: HostProbeSNATIPV6,
+		KubeletCgroup:          args.KubeletCgroup,
 	}
 
 	podCfg := &config.AmbientConfig{
