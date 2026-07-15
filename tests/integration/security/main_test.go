@@ -58,6 +58,7 @@ values:
     env:
       PILOT_JWT_ENABLE_REMOTE_JWKS: true
       PILOT_ENABLE_MULTIPLE_CUSTOM_AUTHZ_PROVIDERS: true
+      PILOT_SCOPED_CREDENTIAL_PUSHES: true
 meshConfig:
   defaultConfig:
     gatewayTopology:

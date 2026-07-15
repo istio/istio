@@ -101,6 +101,11 @@ var (
 		"Total number of updates received by pilot.",
 	)
 
+	skippedCredentialPushes = monitoring.NewSum(
+		"pilot_credential_pushes_skipped_total",
+		"Total number of pushes for Secret/ConfigMap updates that were dropped because no connected proxy referenced them.",
+	)
+
 	pilotSDSCertificateErrors = monitoring.NewSum(
 		"pilot_sds_certificate_errors_total",
 		"Total number of failures to fetch SDS key and certificate.",

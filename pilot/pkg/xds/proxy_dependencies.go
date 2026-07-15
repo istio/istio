@@ -17,9 +17,11 @@ package xds
 import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/model/credentials"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/schema/kind"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -121,6 +123,14 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 	if config.Kind == kind.DNSName && proxy.GetWatchedResource(v3.NameTableType) == nil {
 		return false
 	}
+	// Only SDS and ECDS (Wasm image pull secrets) consume Secrets, and only SDS consumes ConfigMaps.
+	if features.ScopedCredentialPushes && (config.Kind == kind.Secret || config.Kind == kind.ConfigMap) {
+		// Check SDS first, the ECDS check computes the proxy's TrafficExtensions.
+		if proxyReferencesCredential(proxy, config) {
+			return true
+		}
+		return config.Kind == kind.Secret && proxyReferencesPullSecret(proxy, config, push)
+	}
 	// Detailed config dependencies check.
 	switch proxy.Type {
 	case model.Router, model.SidecarProxy:
@@ -158,6 +168,47 @@ func proxyNameTableHasHostname(proxy *model.Proxy, hostname string) bool {
 	defer proxy.RUnlock()
 	wr := proxy.WatchedResources[v3.NameTableType]
 	return wr != nil && wr.ResourceNames.Contains(hostname)
+}
+
+// proxyReferencesCredential checks whether any of the proxy's SDS subscriptions resolve to the given
+// Secret or ConfigMap. It intentionally mirrors the matching in SecretGen.Generate (ParseResourceName +
+// relatedConfigs), so we never skip a push for a resource that SDS would regenerate.
+func proxyReferencesCredential(proxy *model.Proxy, config model.ConfigKey) bool {
+	names, ok := proxy.WatchedResourceNames(v3.SecretType)
+	if !ok {
+		return false
+	}
+	proxyNamespace := proxy.GetNamespace()
+	if proxy.VerifiedIdentity != nil {
+		proxyNamespace = proxy.VerifiedIdentity.Namespace
+	}
+	for name := range names {
+		sr, err := credentials.ParseResourceName(name, proxyNamespace, "", "")
+		if err != nil || sr.ResourceKind != config.Kind {
+			continue
+		}
+		if slices.Contains(relatedConfigs(model.ConfigKey{Kind: sr.ResourceKind, Name: sr.Name, Namespace: sr.Namespace}), config) {
+			return true
+		}
+	}
+	return false
+}
+
+// proxyReferencesPullSecret checks whether any of the proxy's ECDS subscriptions use the given Secret as Wasm image pull secret.
+func proxyReferencesPullSecret(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
+	names, ok := proxy.WatchedResourceNames(v3.ExtensionConfigurationType)
+	if !ok {
+		return false
+	}
+	if push == nil {
+		return true
+	}
+	for _, sr := range referencedSecrets(proxy, push, names) {
+		if sr.Name == config.Name && sr.Namespace == config.Namespace {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultProxyNeedsPush check if a proxy needs push for this push event and returns a new PushRequest in the case
