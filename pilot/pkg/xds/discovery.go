@@ -312,10 +312,46 @@ func (s *DiscoveryServer) dropCacheForRequest(req *model.PushRequest) {
 	}
 }
 
+// dropUnreferencedCredentialPush reports whether req only updates Secrets and ConfigMaps that no connected proxy
+// references, so the push can be dropped. In that case it clears the cache entries of the updated configs, which
+// would otherwise happen as part of the push. It runs once per debounced push, not per informer event.
+func (s *DiscoveryServer) dropUnreferencedCredentialPush(req *model.PushRequest) bool {
+	// Debounce merges requests, so a request that also carries address or waypoint updates must not be dropped.
+	if req.Forced || len(req.ConfigsUpdated) == 0 || len(req.AddressesUpdated) > 0 || len(req.WaypointsUpdated) > 0 {
+		return false
+	}
+	for key := range req.ConfigsUpdated {
+		if key.Kind != kind.Secret && key.Kind != kind.ConfigMap {
+			return false
+		}
+	}
+	// Clear before checking proxies, so a racing subscription is either pushed or generated from fresh data.
+	s.dropCacheForRequest(req)
+	push := s.globalPushContext()
+	for _, con := range s.AllClients() {
+		if con.proxy == nil {
+			return false
+		}
+		for key := range req.ConfigsUpdated {
+			if proxyDependentOnConfig(con.proxy, key, push) {
+				return false
+			}
+		}
+	}
+	skippedCredentialPushes.Increment()
+	if log.DebugEnabled() {
+		log.Debugf("dropping push for %v: not referenced by any connected proxy", configsUpdated(req))
+	}
+	return true
+}
+
 // Push is called to push changes on config updates using ADS. When
 // initializePushContext is false will reuse the current push context
 // instead of initializing a new one.
 func (s *DiscoveryServer) Push(req *model.PushRequest, initializePushContext bool) {
+	if features.ScopedCredentialPushes && s.dropUnreferencedCredentialPush(req) {
+		return
+	}
 	if !initializePushContext {
 		req.Push = s.globalPushContext()
 		s.dropCacheForRequest(req)

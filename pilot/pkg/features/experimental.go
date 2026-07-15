@@ -36,6 +36,10 @@ var (
 		"If enabled, RDS will use delta xDS to push only the route configurations affected by a config change, "+
 			"instead of rebuilding every route configuration currently watched by the proxy.").Get()
 
+	ScopedCredentialPushes = env.Register("PILOT_SCOPED_CREDENTIAL_PUSHES", false,
+		"If enabled, Secret and ConfigMap updates only trigger pushes to proxies that reference them, via SDS or as a "+
+			"Wasm image pull secret, and updates no connected proxy references do not trigger a push at all.").Get()
+
 	EnableAgentgateway = env.Register("PILOT_ENABLE_AGENTGATEWAY",
 		false,
 		"If enabled, the istio-agentgateway GatewayClass will be enabled.").Get()
