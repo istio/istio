@@ -396,6 +396,8 @@ func convertPeerAuthentication(rootNamespace string, cfg, nsCfg, rootCfg *securi
 	return opol
 }
 
+// tdBundle is the local trust domain and its aliases. As for sidecars and waypoints, a source principal in any of
+// them, or in "cluster.local", matches that identity in all of them.
 func convertAuthorizationPolicy(
 	rootns string,
 	tdBundle trustdomain.Bundle,
