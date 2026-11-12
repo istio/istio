@@ -102,7 +102,7 @@ func NewEndpointBuilder(clusterName string, proxy *model.Proxy, push *model.Push
 	svc := proxy.SidecarScope.GetService(hostname)
 	var dr *model.ConsolidatedDestRule
 	if svc != nil {
-		dr = proxy.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, proxy, svc.Hostname)
+		dr = DestinationRuleForCluster(proxy, dir, svc.Hostname)
 	}
 
 	return *NewCDSEndpointBuilder(
@@ -110,6 +110,15 @@ func NewEndpointBuilder(clusterName string, proxy *model.Proxy, push *model.Push
 		dir, subsetName, hostname, port,
 		svc, dr,
 	)
+}
+
+// DestinationRuleForCluster returns the DestinationRule whose policy CDS applies to the cluster.
+// Waypoint inbound-vip clusters resolve the rule as inbound, which ignores workload selectors.
+func DestinationRuleForCluster(proxy *model.Proxy, dir model.TrafficDirection, hostname host.Name) *model.ConsolidatedDestRule {
+	if dir == model.TrafficDirectionInboundVIP {
+		return proxy.SidecarScope.DestinationRule(model.TrafficDirectionInbound, proxy, hostname)
+	}
+	return proxy.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, proxy, hostname)
 }
 
 // NewCDSEndpointBuilder allows setting some fields directly when we already
@@ -143,6 +152,7 @@ func NewCDSEndpointBuilder(
 
 	b.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(service, b.DestinationRule(), port, subsetName)
 	b.populateSubsetInfo()
+	b.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(service, b.DestinationRule(), port, b.subsetName)
 	b.populateFailoverPriorityLabels()
 	if features.EnableAmbientMultiNetwork {
 		b.populateAmbientServiceInfo()
