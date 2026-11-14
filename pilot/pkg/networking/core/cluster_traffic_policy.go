@@ -68,6 +68,7 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 			cb.proxyType, cb.proxyID, enableSelfDiscovery,
 		)
 		if opts.clusterMode != SniDnatClusterMode {
+			headlessHBONE := cb.shouldSendHeadlessHBONE(service, &opts, tls, proxyProtocol)
 			autoMTLSEnabled := opts.mesh.GetEnableAutoMtls().Value
 			tls, mtlsCtxType := cb.buildUpstreamTLSSettings(tls, opts.serviceAccounts, opts.istioMtlsSni,
 				autoMTLSEnabled, opts.meshExternal, opts.serviceMTLSMode)
@@ -80,6 +81,9 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 						applyHBONEConnectWaitPool(opts.mutable.cluster)
 					}
 				}
+			}
+			if headlessHBONE {
+				applyHeadlessHBONE(opts.mutable.cluster)
 			}
 		}
 	}
