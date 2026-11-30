@@ -49,6 +49,17 @@ func TestSet(t *testing.T) {
 	assert.Equal(t, nset.Contains("z"), true)
 }
 
+func TestNewDoesNotMutateInput(t *testing.T) {
+	items := []string{"d", "b", "a", "d"}
+	set := smallset.New(items...)
+	assert.Equal(t, set.List(), []string{"a", "b", "d"})
+	assert.Equal(t, items, []string{"d", "b", "a", "d"})
+
+	inserted := []string{"z", "c", "a"}
+	smallset.New[string]().CopyAndInsert(inserted...)
+	assert.Equal(t, inserted, []string{"z", "c", "a"})
+}
+
 func TestNew(t *testing.T) {
 	var uninit smallset.Set[string]
 	assert.Equal(t, uninit.IsNil(), true)

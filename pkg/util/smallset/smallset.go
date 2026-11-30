@@ -40,6 +40,7 @@ func NewPresorted[T cmp.Ordered](items ...T) Set[T] {
 // New creates a new Set with the given items.
 // Duplicates are removed
 func New[T cmp.Ordered](items ...T) Set[T] {
+	items = slices.Clone(items)
 	if len(items) == 1 {
 		return Set[T]{items: items}
 	}
@@ -50,6 +51,7 @@ func New[T cmp.Ordered](items ...T) Set[T] {
 
 // CopyAndInsert builds a *new* with all the current items plus new items
 func (s Set[T]) CopyAndInsert(items ...T) Set[T] {
+	items = slices.Clone(items)
 	slices.Sort(items)
 	// This is basically the 'merge' part of merge sort.
 	a := s.items
