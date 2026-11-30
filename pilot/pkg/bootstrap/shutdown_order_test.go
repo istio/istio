@@ -146,7 +146,7 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 			}
 			if tt.late {
 				lateServer := newHoldServer(t, streams)
-				assert.Equal(t, s.addLateGrpcServer(lateServer), true)
+				assert.Equal(t, s.addLateCertGrpcServer(lateServer), true)
 				streamCtxs = append(streamCtxs, openHoldStream(t, lateServer, streams))
 			}
 
@@ -157,16 +157,16 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 }
 
 // A gRPC server must not start serving once shutdown has started: nothing would stop it.
-func TestLateGrpcServerRefusedAfterStop(t *testing.T) {
+func TestLateCertGrpcServerRefusedAfterStop(t *testing.T) {
 	s := newShutdownTestServer(t)
 	stopped := make(chan struct{})
 	onComponentStop(s, func() { close(stopped) })
 	stop := startServer(t, s)
-	assert.Equal(t, s.addLateGrpcServer(newHoldServer(t, nil)), true)
+	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), true)
 
 	go stop()
 	assert.ChannelHasItem(t, stopped)
-	assert.Equal(t, s.addLateGrpcServer(newHoldServer(t, nil)), false)
+	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), false)
 }
 
 // Closing stop while a component is still starting stops that component, so Start returns.

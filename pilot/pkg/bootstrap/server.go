@@ -130,10 +130,10 @@ type Server struct {
 	secureGrpcAddress string
 	// secureGrpcReady reports whether the secure gRPC discovery service is accepting connections.
 	secureGrpcReady atomic.Bool
-	// lateGrpcServer is the secure gRPC server created when the certificate arrives after startup.
-	// See addLateGrpcServer.
-	lateGrpcServerMu sync.Mutex
-	lateGrpcServer   *grpc.Server
+	// lateCertGrpcServer is the secure gRPC server created when the certificate arrives after startup.
+	// See addLateCertGrpcServer.
+	lateCertGrpcServerMu sync.Mutex
+	lateCertGrpcServer   *grpc.Server
 
 	// monitoringMux listens on monitoringAddr(:15014).
 	// Currently runs prometheus monitoring and debug (if enabled).
@@ -741,11 +741,11 @@ func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentSto
 		if s.secureGrpcServer != nil {
 			secureGrpcStopped.Go(s.secureGrpcServer.Stop)
 		}
-		s.lateGrpcServerMu.Lock()
-		lateGrpcServer := s.lateGrpcServer
-		s.lateGrpcServerMu.Unlock()
-		if lateGrpcServer != nil {
-			secureGrpcStopped.Go(func() { s.gracefulStopGRPCServer(lateGrpcServer) })
+		s.lateCertGrpcServerMu.Lock()
+		lateCertGrpcServer := s.lateCertGrpcServer
+		s.lateCertGrpcServerMu.Unlock()
+		if lateCertGrpcServer != nil {
+			secureGrpcStopped.Go(func() { s.gracefulStopGRPCServer(lateCertGrpcServer) })
 		}
 
 		_ = s.fileWatcher.Close()
@@ -808,18 +808,18 @@ func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentSto
 	}()
 }
 
-// addLateGrpcServer registers the secure gRPC server created after startup, so that shutdown stops
+// addLateCertGrpcServer registers the secure gRPC server created after startup, so that shutdown stops
 // it before components. It returns false if shutdown has started; the server must then not serve.
-// Shutdown closes internalStop before it reads lateGrpcServer, so a server is never missed.
-func (s *Server) addLateGrpcServer(srv *grpc.Server) bool {
-	s.lateGrpcServerMu.Lock()
-	defer s.lateGrpcServerMu.Unlock()
+// Shutdown closes internalStop before it reads lateCertGrpcServer, so a server is never missed.
+func (s *Server) addLateCertGrpcServer(srv *grpc.Server) bool {
+	s.lateCertGrpcServerMu.Lock()
+	defer s.lateCertGrpcServerMu.Unlock()
 	select {
 	case <-s.internalStop:
 		return false
 	default:
 	}
-	s.lateGrpcServer = srv
+	s.lateCertGrpcServer = srv
 	return true
 }
 

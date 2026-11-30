@@ -334,7 +334,7 @@ func (s *Server) watchSecureDiscoveryService(args *PilotArgs) {
 				log.Errorf("error starting secure discovery service for certificate: %v", err)
 				return
 			}
-			if !s.addLateGrpcServer(srv) {
+			if !s.addLateCertGrpcServer(srv) {
 				srv.Stop()
 				_ = listener.Close()
 				return
