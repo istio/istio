@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"istio.io/istio/pkg/kube"
-	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -73,13 +72,15 @@ func openHoldStream(t *testing.T, srv *grpc.Server, streams chan context.Context
 	return assert.ChannelHasItem(t, streams)
 }
 
-func newShutdownTestServer(t *testing.T, shutdownDuration time.Duration) *Server {
+func newShutdownTestServer(t *testing.T) *Server {
 	t.Helper()
 	args := NewPilotArgs(func(p *PilotArgs) {
 		p.Namespace = "istio-system"
 		p.ServerOptions = DiscoveryServerOptions{HTTPAddr: ":0", MonitoringAddr: ":0", GRPCAddr: ":0"}
 		p.RegistryOptions = RegistryOptions{FileDir: t.TempDir()}
-		p.ShutdownDuration = shutdownDuration
+		// Streams in these tests are never closed by the client, so a gRPC server that drained them
+		// instead of closing them would not stop before the test times out.
+		p.ShutdownDuration = time.Hour
 	})
 	s, err := NewServer(args, func(s *Server) { s.kubeClient = kube.NewFakeClient() })
 	assert.NoError(t, err)
@@ -116,17 +117,14 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 	for _, tt := range []struct {
 		name               string
 		grpc, secure, late bool
-		// Streams in these tests are never closed by the client. The plaintext server drains them
-		// until shutdownDuration elapses. The secure servers must close them without waiting for it.
-		shutdownDuration time.Duration
 	}{
-		{name: "grpc", grpc: true, shutdownDuration: 200 * time.Millisecond},
-		{name: "secure", secure: true, shutdownDuration: time.Hour},
-		{name: "late", late: true, shutdownDuration: time.Hour},
-		{name: "grpc and late", grpc: true, late: true, shutdownDuration: 200 * time.Millisecond},
+		{name: "grpc", grpc: true},
+		{name: "secure", secure: true},
+		{name: "late", late: true},
+		{name: "grpc and late", grpc: true, late: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newShutdownTestServer(t, tt.shutdownDuration)
+			s := newShutdownTestServer(t)
 			streams := make(chan context.Context, 1)
 			s.grpcServer.RegisterService(&holdService, streams)
 			if tt.secure {
@@ -167,7 +165,7 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 
 // Closing stop while a component is still starting stops that component, so Start returns.
 func TestStartCancelled(t *testing.T) {
-	s := newShutdownTestServer(t, 200*time.Millisecond)
+	s := newShutdownTestServer(t)
 	starting := make(chan struct{})
 	s.addStartFunc("test", func(stop <-chan struct{}) error {
 		close(starting)
@@ -190,17 +188,18 @@ func TestStartCancelled(t *testing.T) {
 type gatedCreds struct {
 	credentials.TransportCredentials
 	entered, released chan struct{}
-	release           func()
+	enter, release    func()
 }
 
 func newGatedCreds() gatedCreds {
 	c := gatedCreds{entered: make(chan struct{}), released: make(chan struct{})}
+	c.enter = sync.OnceFunc(func() { close(c.entered) })
 	c.release = sync.OnceFunc(func() { close(c.released) })
 	return c
 }
 
 func (c gatedCreds) ServerHandshake(net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	close(c.entered)
+	c.enter()
 	<-c.released
 	return nil, nil, errors.New("released")
 }
@@ -224,7 +223,7 @@ func startHandshake(t *testing.T, srv *grpc.Server, creds gatedCreds) {
 // While one gRPC server is still stopping, the other gRPC servers are stopped, no new gRPC server
 // is accepted, and components are not stopped yet.
 func TestGrpcServerStopStalled(t *testing.T) {
-	s := newShutdownTestServer(t, 200*time.Millisecond)
+	s := newShutdownTestServer(t)
 	streams := make(chan context.Context, 1)
 	s.grpcServer.RegisterService(&holdService, streams)
 	creds := newGatedCreds()
@@ -242,21 +241,5 @@ func TestGrpcServerStopStalled(t *testing.T) {
 	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), false)
 	assert.ChannelIsEmpty(t, componentStopped)
 	creds.release()
-	assert.ChannelHasItem(t, componentStopped)
-}
-
-// A gRPC server that does not stop holds up components only until grpcStopTimeout elapses.
-func TestGrpcServerStopTimeout(t *testing.T) {
-	test.SetForTest(t, &grpcStopTimeout, 100*time.Millisecond)
-	s := newShutdownTestServer(t, 200*time.Millisecond)
-	creds := newGatedCreds()
-	s.secureGrpcServer = grpc.NewServer(grpc.Creds(creds))
-	componentStopped := make(chan struct{})
-	onComponentStop(s, func() { close(componentStopped) })
-	stop := startServer(t, s)
-	t.Cleanup(creds.release)
-	startHandshake(t, s.secureGrpcServer, creds)
-
-	go stop()
 	assert.ChannelHasItem(t, componentStopped)
 }

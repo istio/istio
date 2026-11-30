@@ -7,5 +7,4 @@ releaseNotes:
   - |
     **Fixed** an issue where istiod could send EDS responses with no endpoints to connected proxies while shutting down,
     causing `503 UH` errors until those proxies reconnected to another istiod instance. Istiod now stops its gRPC servers
-    before stopping its controllers, so it can take up to `--shutdownDuration` longer to exit while clients are
-    connected to its plaintext gRPC port.
+    before stopping its controllers.

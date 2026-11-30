@@ -330,6 +330,7 @@ func (s *Server) watchSecureDiscoveryService(args *PilotArgs) {
 				s.caServer.Register(srv)
 			}
 			if !s.addLateCertGrpcServer(srv) {
+				log.Info("istiod is shutting down, not starting secure discovery service")
 				return
 			}
 			listener, err := net.Listen("tcp", args.ServerOptions.SecureGRPCAddr)

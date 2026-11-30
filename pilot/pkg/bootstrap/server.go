@@ -131,7 +131,8 @@ type Server struct {
 	// secureGrpcReady reports whether the secure gRPC discovery service is accepting connections.
 	secureGrpcReady atomic.Bool
 	// lateCertGrpcServer is the secure gRPC server created when the certificate arrives after startup.
-	// grpcStopping is set when shutdown starts stopping the gRPC servers. See addLateCertGrpcServer.
+	// grpcStopping is set once shutdown has started stopping the gRPC servers. lateCertGrpcServerMu
+	// guards both. See addLateCertGrpcServer.
 	lateCertGrpcServerMu sync.Mutex
 	lateCertGrpcServer   *grpc.Server
 	grpcStopping         bool
@@ -183,8 +184,8 @@ type Server struct {
 	// duration used for graceful shutdown.
 	shutdownDuration time.Duration
 
-	// internalStop is closed when the server is shutdown, once the gRPC servers have stopped. It is also
-	// what stops the components added with AddStartFunc. This should be avoided as much as possible, in
+	// internalStop is closed during shutdown, after the gRPC servers have stopped. Components added with
+	// addStartFunc receive it as their stop channel. Using it directly should be avoided as much as possible, in
 	// favor of AddStartFunc. This is only required if we *must* start something outside of this process.
 	// For example, everything depends on mesh config, so we use it there rather than trying to sequence everything
 	// in AddStartFunc
@@ -483,8 +484,9 @@ func (s *Server) Start(stop <-chan struct{}) error {
 		log.Warn("Server is starting with unsafe features enabled")
 	}
 
-	// Components are stopped only once the gRPC servers have stopped, so that nothing is served
-	// from state that is being torn down.
+	// Components are stopped by internalStop, which only waitForShutdown closes, after the gRPC servers
+	// have stopped, so that xDS is not served from state that is being torn down. It has to be installed
+	// before components start, for a stop during startup to stop them.
 	s.waitForShutdown(stop)
 
 	// Now start all of the components.
@@ -547,7 +549,7 @@ func (s *Server) Start(stop <-chan struct{}) error {
 }
 
 // WaitUntilCompletion waits for everything marked as a "required termination" to complete.
-// This should be called before exiting.
+// This should be called before exiting. Components are only stopped once the gRPC servers have stopped.
 func (s *Server) WaitUntilCompletion() {
 	s.server.Wait()
 }
@@ -719,8 +721,8 @@ func (s *Server) initDiscoveryService() {
 	})
 }
 
-// Wait for the stop, and do cleanups: the gRPC servers are stopped first, then the components
-// and everything else using internalStop, then the HTTP servers.
+// Wait for the stop, and do cleanups: the gRPC servers are stopped first, then internalStop is closed
+// to stop the components, then the HTTP servers are shut down.
 func (s *Server) waitForShutdown(stop <-chan struct{}) {
 	go func() {
 		<-stop
@@ -749,12 +751,8 @@ func (s *Server) waitForShutdown(stop <-chan struct{}) {
 	}()
 }
 
-// grpcStopTimeout is how long shutdown waits for the gRPC servers to stop, on top of shutdownDuration.
-// Stopping a gRPC server waits for its handshakes in progress, which can take minutes.
-var grpcStopTimeout = 5 * time.Second
-
-// stopGrpcServers stops the gRPC servers and waits for them to stop. The secure servers are stopped
-// at once. The plaintext server is drained for up to shutdownDuration.
+// stopGrpcServers stops all gRPC servers and returns once they have stopped, so that no xDS stream
+// is open anymore. Stopping a gRPC server waits for its handshakes in progress.
 func (s *Server) stopGrpcServers() {
 	s.lateCertGrpcServerMu.Lock()
 	s.grpcStopping = true
@@ -762,22 +760,12 @@ func (s *Server) stopGrpcServers() {
 	s.lateCertGrpcServerMu.Unlock()
 
 	var wg sync.WaitGroup
-	wg.Go(func() { s.gracefulStopGRPCServer(s.grpcServer) })
-	for _, srv := range []*grpc.Server{s.secureGrpcServer, lateCertGrpcServer} {
+	for _, srv := range []*grpc.Server{s.grpcServer, s.secureGrpcServer, lateCertGrpcServer} {
 		if srv != nil {
 			wg.Go(srv.Stop)
 		}
 	}
-	stopped := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(s.shutdownDuration + grpcStopTimeout):
-		log.Warnf("gRPC servers did not stop in time, continuing shutdown")
-	}
+	wg.Wait()
 }
 
 // addLateCertGrpcServer registers the secure gRPC server created after startup, so that shutdown
@@ -790,28 +778,6 @@ func (s *Server) addLateCertGrpcServer(srv *grpc.Server) bool {
 	}
 	s.lateCertGrpcServer = srv
 	return true
-}
-
-// gracefulStopGRPCServer drains srv via GracefulStop, force-stopping it after s.shutdownDuration.
-func (s *Server) gracefulStopGRPCServer(srv *grpc.Server) {
-	stopped := make(chan struct{})
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				srv.Stop()
-			}
-			close(stopped)
-		}()
-		srv.GracefulStop()
-	}()
-
-	t := time.NewTimer(s.shutdownDuration)
-	select {
-	case <-t.C:
-		srv.Stop()
-	case <-stopped:
-		t.Stop()
-	}
 }
 
 func (s *Server) initGrpcServer(options *istiokeepalive.Options) {
