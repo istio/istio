@@ -85,6 +85,8 @@ spec:
               resource: requests.cpu
         - name: ENABLE_CLUSTER_TRUST_BUNDLE_API
           value: "true"
+        - name: CRL_PATH
+          value: /var/run/secrets/istio/crl/ca-crl.pem
         image: registry.istio.io/testing/ztunnel:latest-distroless
         name: istio-proxy
         ports:
@@ -122,6 +124,9 @@ spec:
           name: cni-ztunnel-sock-dir
         - mountPath: /tmp
           name: tmp
+        - mountPath: /var/run/secrets/istio/crl
+          name: crl-volume
+          readOnly: true
       nodeSelector:
         kubernetes.io/os: linux
       priorityClassName: system-node-critical
@@ -154,6 +159,10 @@ spec:
         name: cni-ztunnel-sock-dir
       - emptyDir: {}
         name: tmp
+      - configMap:
+          name: istio-ca-crl
+          optional: true
+        name: crl-volume
   updateStrategy:
     rollingUpdate:
       maxSurge: 1
