@@ -41,6 +41,18 @@ var _ krt.ResourceNamer = &Cluster{}
 
 const ClusterKRTMetadataKey = "cluster"
 
+// clusterGenerationKRTMetadataKey identifies the cluster generation a collection was built for.
+const clusterGenerationKRTMetadataKey = "clusterGeneration"
+
+// Metadata returns the metadata identifying this cluster generation. It must be set on any collection
+// that is later looked up with FetchClusterCollection.
+func (c *Cluster) Metadata() krt.Metadata {
+	return krt.Metadata{
+		ClusterKRTMetadataKey:           c.ID,
+		clusterGenerationKRTMetadataKey: c.kubeConfigSha,
+	}
+}
+
 // Cluster defines cluster struct
 type Cluster struct {
 	// ID of the cluster.

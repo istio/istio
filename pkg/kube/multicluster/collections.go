@@ -43,6 +43,24 @@ func NestedCollectionIndexByCluster[T any](
 	})
 }
 
+// FetchClusterCollection returns the collection for c's cluster generation, or nil if it
+// has not been built yet. It does not return a collection from a previous generation.
+//
+// Use this when per-cluster transformations depend on one another. Reading a previous
+// generation would keep the transformation tied to stopped informers.
+func FetchClusterCollection[T any](
+	ctx krt.HandlerContext,
+	c *Cluster,
+	collections krt.Collection[krt.Collection[T]],
+	byCluster krt.Index[cluster.ID, krt.Collection[T]],
+) *krt.Collection[T] {
+	col := krt.FetchOne(ctx, collections, krt.FilterIndex(byCluster, c.ID))
+	if col == nil || (*col).Metadata()[clusterGenerationKRTMetadataKey] != c.kubeConfigSha {
+		return nil
+	}
+	return col
+}
+
 // NestedCollectionFromLocalAndRemote builds a collection of collections that merges
 // a local collection with per-cluster remote collections derived from the Controller's
 // Clusters() collection.
@@ -111,7 +129,8 @@ func NestedManyCollectionsFromLocalAndRemote[T any](
 		cols := clusterToCollections(ctx, c)
 		if cols == nil {
 			log.Warnf("no collections for %s returned for cluster %v", name, c.ID)
-			return nil
+			// Keep serving the previous generation, if any, rather than dropping the cluster's contents.
+			return cache.Latest(c.ID)
 		}
 		cache.Insert(c.ID, c.kubeConfigSha, cols)
 		return cols
@@ -150,6 +169,13 @@ func (c *collectionCacheByClusterMany[T]) Get(clusterID cluster.ID, kubeConfigSh
 		return nil
 	}
 	return existing.collections
+}
+
+// Latest returns the most recently cached collections for the cluster, regardless of generation.
+func (c *collectionCacheByClusterMany[T]) Latest(clusterID cluster.ID) []krt.Collection[T] {
+	c.RLock()
+	defer c.RUnlock()
+	return c.collections[clusterID].collections
 }
 
 func (c *collectionCacheByClusterMany[T]) Insert(clusterID cluster.ID, kubeConfigSha [sha256.Size]byte, cols []krt.Collection[T]) {
