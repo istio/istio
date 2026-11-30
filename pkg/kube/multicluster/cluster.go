@@ -43,6 +43,9 @@ var _ krt.ResourceNamer = &Cluster{}
 
 const ClusterKRTMetadataKey = "cluster"
 
+// clusterGenerationKRTMetadataKey identifies the cluster generation a collection was built for.
+const clusterGenerationKRTMetadataKey = "clusterGeneration"
+
 // ClusterCollections is a restricted, read-only view over one generation of a Cluster: its ID, its
 // client, its stop channel and the krt collections built from its informers. It exists so that code
 // outside this package can derive krt collections from a cluster's informers without ever holding
@@ -77,6 +80,15 @@ type ClusterCollections struct {
 // ID returns the ID of the cluster.
 func (cc ClusterCollections) ID() cluster.ID {
 	return cc.cluster.ID
+}
+
+// Metadata returns the metadata identifying this cluster generation. It must be set on any collection
+// that is later looked up with FetchClusterCollection.
+func (cc ClusterCollections) Metadata() krt.Metadata {
+	return krt.Metadata{
+		ClusterKRTMetadataKey:           cc.cluster.ID,
+		clusterGenerationKRTMetadataKey: cc.cluster.kubeConfigSha,
+	}
 }
 
 // Client returns the cluster's kube client.
