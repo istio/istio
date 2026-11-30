@@ -484,7 +484,8 @@ func (cb *ClusterBuilder) hasMetadataCerts() bool {
 
 // buildMutualTLS returns a `TLSSettings` for MUTUAL mode with proxy metadata certificates.
 func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, insecureSkipVerify *wrapperspb.BoolValue,
-	caCrl string) *networking.ClientTLSSettings {
+	caCrl string,
+) *networking.ClientTLSSettings {
 	return &networking.ClientTLSSettings{
 		Mode:               networking.ClientTLSSettings_MUTUAL,
 		CaCertificates:     cb.metadataCerts.tlsClientRootCert,
