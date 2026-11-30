@@ -296,3 +296,89 @@ func TestNestedManyCollectionsFromLocalAndRemoteRotation(t *testing.T) {
 		postRotationItems:     []string{"add/ns/later", "add/ns/mirror-later"},
 	})
 }
+
+// TestFetchClusterCollectionAcrossRotation checks that a per-cluster collection depending on another
+// one is never built from the previous generation's collection after a rotation, and that the cluster
+// keeps being served while the new generation's dependency is not available yet.
+func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
+	stop := test.NewStop(t)
+	c := buildTestController(t, true)
+
+	built := atomic.NewInt32(0)
+	c.controller.ClientBuilder = func(kubeConfig []byte, clusterID cluster.ID, configOverrides ...func(*rest.Config)) (kube.Client, error) {
+		if built.Inc() == 1 {
+			return fakeClientWithService("initial"), nil
+		}
+		return fakeClientWithService("later"), nil
+	}
+
+	opts := krt.NewOptionsBuilder(stop, "test", krt.GlobalDebugHandler)
+	local := krt.NewStaticCollection[*v1.Service](nil, nil, append(
+		opts.WithName("LocalServices"),
+		krt.WithMetadata(krt.Metadata{ClusterKRTMetadataKey: cluster.ID("config")}),
+	)...)
+	// Holds back the dependency of the rotated generation, so the dependent collection is computed
+	// while only the previous generation's dependency exists.
+	release := krt.NewRecomputeTrigger(true, opts.WithName("Release")...)
+	released := atomic.NewBool(false)
+	dependencies := NestedCollectionFromLocalAndRemote(
+		c.controller,
+		local,
+		func(ctx krt.HandlerContext, cl ClusterCollections) *krt.Collection[*v1.Service] {
+			release.MarkDependant(ctx)
+			if !cl.cluster.hasInitialCollections() || (built.Load() > 1 && !released.Load()) {
+				return nil
+			}
+			return ptr.Of(krt.MapCollection(cl.Services(), func(s *v1.Service) *v1.Service { return s },
+				krt.WithName(fmt.Sprintf("Dependency[%s]", cl.ID())),
+				krt.WithStop(cl.GetStop()),
+				krt.WithMetadata(cl.Metadata()),
+			))
+		},
+		"Dependencies",
+		opts,
+	)
+	byCluster := NestedCollectionIndexByCluster(dependencies)
+	waiting := atomic.NewInt32(0)
+	dependents := NestedCollectionFromLocalAndRemote(
+		c.controller,
+		local,
+		func(ctx krt.HandlerContext, cl ClusterCollections) *krt.Collection[*v1.Service] {
+			dependency := FetchClusterCollection(ctx, cl, dependencies, byCluster)
+			if dependency == nil {
+				waiting.Inc()
+				return nil
+			}
+			return dependency
+		},
+		"Dependents",
+		opts,
+	)
+
+	localKey := krt.GetKey(local)
+	remoteServices := func() sets.String {
+		for _, col := range dependents.List() {
+			if krt.GetKey(col) == localKey {
+				continue
+			}
+			return sets.New(slices.Map(col.List(), func(s *v1.Service) string {
+				return s.Name
+			})...)
+		}
+		return nil
+	}
+
+	c.AddSecret("s0", "c0")
+	c.Run(stop)
+	retry.UntilOrFail(t, c.controller.HasSynced, retry.Timeout(10*time.Second))
+	assert.EventuallyEqual(t, remoteServices, sets.New("initial"))
+
+	waiting.Store(0)
+	c.AddSecret("s0", "c0")
+	retry.UntilOrFail(t, func() bool { return waiting.Load() > 0 }, retry.Timeout(10*time.Second))
+	assert.EventuallyEqual(t, remoteServices, sets.New("initial"))
+
+	released.Store(true)
+	release.TriggerRecomputation()
+	assert.EventuallyEqual(t, remoteServices, sets.New("later"))
+}
