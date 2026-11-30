@@ -130,8 +130,8 @@ type Server struct {
 	secureGrpcAddress string
 	// secureGrpcReady reports whether the secure gRPC discovery service is accepting connections.
 	secureGrpcReady atomic.Bool
-	// lateGrpcServer is the secure gRPC server created after startup, if the certificate was not
-	// available then. It is only set while internalStop is open.
+	// lateGrpcServer is the secure gRPC server created when the certificate arrives after startup.
+	// See addLateGrpcServer.
 	lateGrpcServerMu sync.Mutex
 	lateGrpcServer   *grpc.Server
 
@@ -475,24 +475,24 @@ func getClusterID(args *PilotArgs) cluster.ID {
 // If Port == 0, a port number is automatically chosen. Content serving is started by this method,
 // but is executed asynchronously. Serving can be canceled at any time by closing the provided stop channel.
 func (s *Server) Start(stop <-chan struct{}) error {
+	// Components are stopped only once the gRPC servers have stopped, so that nothing is served
+	// from state that is being torn down.
+	componentStop := make(chan struct{})
+	startFailed := make(chan struct{})
+	s.waitForShutdown(stop, startFailed, componentStop)
+	if err := s.start(stop, componentStop); err != nil {
+		close(startFailed)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) start(stop, componentStop <-chan struct{}) error {
 	log.Infof("Starting Istiod Server with primary cluster %s", s.clusterID)
 
 	if features.UnsafeFeaturesEnabled() {
 		log.Warn("Server is starting with unsafe features enabled")
 	}
-
-	// Components are stopped only once the gRPC servers have stopped, so that nothing is served
-	// from state that is being torn down. This is set up before anything is started, so that
-	// startup is stopped too, whether by stop or by failing.
-	componentStop := make(chan struct{})
-	startFailed := make(chan struct{})
-	started := false
-	defer func() {
-		if !started {
-			close(startFailed)
-		}
-	}()
-	s.waitForShutdown(stop, startFailed, componentStop)
 
 	// Now start all of the components.
 	if err := s.server.Start(componentStop); err != nil {
@@ -550,7 +550,6 @@ func (s *Server) Start(stop <-chan struct{}) error {
 		s.httpsAddr = httpsListener.Addr().String()
 	}
 
-	started = true
 	return nil
 }
 
@@ -737,18 +736,16 @@ func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentSto
 		}
 		close(s.internalStop)
 
-		// Stop gRPC services, all at once. The secure server is stopped immediately. The others
-		// are drained, and force stopped if that takes longer than the shutdown duration.
-		var grpcStopped sync.WaitGroup
+		// Stop the secure gRPC servers, alongside the gRPC services stopped below.
+		var secureGrpcStopped sync.WaitGroup
 		if s.secureGrpcServer != nil {
-			grpcStopped.Go(s.secureGrpcServer.Stop)
+			secureGrpcStopped.Go(s.secureGrpcServer.Stop)
 		}
 		s.lateGrpcServerMu.Lock()
 		lateGrpcServer := s.lateGrpcServer
 		s.lateGrpcServerMu.Unlock()
-		grpcStopped.Go(func() { s.gracefulStopGRPCServer(s.grpcServer) })
 		if lateGrpcServer != nil {
-			grpcStopped.Go(func() { s.gracefulStopGRPCServer(lateGrpcServer) })
+			secureGrpcStopped.Go(func() { s.gracefulStopGRPCServer(lateGrpcServer) })
 		}
 
 		_ = s.fileWatcher.Close()
@@ -756,8 +753,40 @@ func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentSto
 		if s.cacertsWatcher != nil {
 			_ = s.cacertsWatcher.Close()
 		}
+		// Stop gRPC services.  If gRPC services fail to stop in the shutdown duration,
+		// force stop them. This does not happen normally.
+		stopped := make(chan struct{})
+		go func() {
+			// Some grpcServer implementations do not support GracefulStop. Unfortunately, this is not
+			// exposed; they just panic. To avoid this, we will recover and do a standard Stop when its not
+			// support.
+			defer func() {
+				if r := recover(); r != nil {
+					s.grpcServer.Stop()
+					if s.secureGrpcServer != nil {
+						s.secureGrpcServer.Stop()
+					}
+					close(stopped)
+				}
+			}()
+			s.grpcServer.GracefulStop()
+			if s.secureGrpcServer != nil {
+				s.secureGrpcServer.GracefulStop()
+			}
+			close(stopped)
+		}()
 
-		grpcStopped.Wait()
+		t := time.NewTimer(s.shutdownDuration)
+		select {
+		case <-t.C:
+			s.grpcServer.Stop()
+			if s.secureGrpcServer != nil {
+				s.secureGrpcServer.Stop()
+			}
+		case <-stopped:
+			t.Stop()
+		}
+		secureGrpcStopped.Wait()
 
 		// No xDS stream is open anymore; components can now be stopped.
 		close(componentStop)
@@ -779,8 +808,9 @@ func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentSto
 	}()
 }
 
-// addLateGrpcServer registers a gRPC server created after startup, so that shutdown stops it
-// before components. It returns false if shutdown has started; the server must then not serve.
+// addLateGrpcServer registers the secure gRPC server created after startup, so that shutdown stops
+// it before components. It returns false if shutdown has started; the server must then not serve.
+// Shutdown closes internalStop before it reads lateGrpcServer, so a server is never missed.
 func (s *Server) addLateGrpcServer(srv *grpc.Server) bool {
 	s.lateGrpcServerMu.Lock()
 	defer s.lateGrpcServerMu.Unlock()
