@@ -334,11 +334,12 @@ func (s *Server) watchSecureDiscoveryService(args *PilotArgs) {
 				log.Errorf("error starting secure discovery service for certificate: %v", err)
 				return
 			}
+			if !s.addLateGrpcServer(srv) {
+				srv.Stop()
+				_ = listener.Close()
+				return
+			}
 			s.secureGrpcReady.Store(true)
-			go func() {
-				<-stop
-				s.gracefulStopGRPCServer(srv)
-			}()
 
 			log.Infof("starting secure gRPC discovery service at %s", listener.Addr())
 			if err := srv.Serve(listener); err != nil {

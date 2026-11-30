@@ -130,6 +130,10 @@ type Server struct {
 	secureGrpcAddress string
 	// secureGrpcReady reports whether the secure gRPC discovery service is accepting connections.
 	secureGrpcReady atomic.Bool
+	// lateGrpcServer is the secure gRPC server created after startup, if the certificate was not
+	// available then. It is only set while internalStop is open.
+	lateGrpcServerMu sync.Mutex
+	lateGrpcServer   *grpc.Server
 
 	// monitoringMux listens on monitoringAddr(:15014).
 	// Currently runs prometheus monitoring and debug (if enabled).
@@ -478,14 +482,17 @@ func (s *Server) Start(stop <-chan struct{}) error {
 	}
 
 	// Components are stopped only once the gRPC servers have stopped, so that nothing is served
-	// from state that is being torn down. If we fail to start, stop them right away.
+	// from state that is being torn down. This is set up before anything is started, so that
+	// startup is stopped too, whether by stop or by failing.
 	componentStop := make(chan struct{})
+	startFailed := make(chan struct{})
 	started := false
 	defer func() {
 		if !started {
-			close(componentStop)
+			close(startFailed)
 		}
 	}()
+	s.waitForShutdown(stop, startFailed, componentStop)
 
 	// Now start all of the components.
 	if err := s.server.Start(componentStop); err != nil {
@@ -543,9 +550,7 @@ func (s *Server) Start(stop <-chan struct{}) error {
 		s.httpsAddr = httpsListener.Addr().String()
 	}
 
-	s.waitForShutdown(stop, componentStop)
 	started = true
-
 	return nil
 }
 
@@ -722,51 +727,39 @@ func (s *Server) initDiscoveryService() {
 	})
 }
 
-// Wait for the stop, and do cleanups. componentStop is closed once the gRPC servers have stopped.
-func (s *Server) waitForShutdown(stop <-chan struct{}, componentStop chan struct{}) {
+// Wait for the stop, or for startup to fail, and do cleanups. componentStop is closed once the
+// gRPC servers have stopped.
+func (s *Server) waitForShutdown(stop, startFailed <-chan struct{}, componentStop chan struct{}) {
 	go func() {
-		<-stop
+		select {
+		case <-stop:
+		case <-startFailed:
+		}
 		close(s.internalStop)
+
+		// Stop gRPC services, all at once. The secure server is stopped immediately. The others
+		// are drained, and force stopped if that takes longer than the shutdown duration.
+		var grpcStopped sync.WaitGroup
+		if s.secureGrpcServer != nil {
+			grpcStopped.Go(s.secureGrpcServer.Stop)
+		}
+		s.lateGrpcServerMu.Lock()
+		lateGrpcServer := s.lateGrpcServer
+		s.lateGrpcServerMu.Unlock()
+		grpcStopped.Go(func() { s.gracefulStopGRPCServer(s.grpcServer) })
+		if lateGrpcServer != nil {
+			grpcStopped.Go(func() { s.gracefulStopGRPCServer(lateGrpcServer) })
+		}
+
 		_ = s.fileWatcher.Close()
 
 		if s.cacertsWatcher != nil {
 			_ = s.cacertsWatcher.Close()
 		}
-		// Stop gRPC services.  If gRPC services fail to stop in the shutdown duration,
-		// force stop them. This does not happen normally.
-		stopped := make(chan struct{})
-		go func() {
-			// Some grpcServer implementations do not support GracefulStop. Unfortunately, this is not
-			// exposed; they just panic. To avoid this, we will recover and do a standard Stop when its not
-			// support.
-			defer func() {
-				if r := recover(); r != nil {
-					s.grpcServer.Stop()
-					if s.secureGrpcServer != nil {
-						s.secureGrpcServer.Stop()
-					}
-					close(stopped)
-				}
-			}()
-			if s.secureGrpcServer != nil {
-				s.secureGrpcServer.Stop()
-			}
-			s.grpcServer.GracefulStop()
-			close(stopped)
-		}()
 
-		t := time.NewTimer(s.shutdownDuration)
-		select {
-		case <-t.C:
-			s.grpcServer.Stop()
-			if s.secureGrpcServer != nil {
-				s.secureGrpcServer.Stop()
-			}
-		case <-stopped:
-			t.Stop()
-		}
+		grpcStopped.Wait()
 
-		// No xDS stream is open anymore; controllers can now be stopped.
+		// No xDS stream is open anymore; components can now be stopped.
 		close(componentStop)
 
 		// Stop HTTP services.
@@ -784,6 +777,20 @@ func (s *Server) waitForShutdown(stop <-chan struct{}, componentStop chan struct
 		// Shutdown the DiscoveryServer.
 		s.XDSServer.Shutdown()
 	}()
+}
+
+// addLateGrpcServer registers a gRPC server created after startup, so that shutdown stops it
+// before components. It returns false if shutdown has started; the server must then not serve.
+func (s *Server) addLateGrpcServer(srv *grpc.Server) bool {
+	s.lateGrpcServerMu.Lock()
+	defer s.lateGrpcServerMu.Unlock()
+	select {
+	case <-s.internalStop:
+		return false
+	default:
+	}
+	s.lateGrpcServer = srv
+	return true
 }
 
 // gracefulStopGRPCServer drains srv via GracefulStop, force-stopping it after s.shutdownDuration.
