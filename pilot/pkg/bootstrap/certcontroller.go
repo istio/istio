@@ -329,14 +329,12 @@ func (s *Server) watchSecureDiscoveryService(args *PilotArgs) {
 				// Also expose the CA API on the newly-available secure port.
 				s.caServer.Register(srv)
 			}
+			if !s.addLateCertGrpcServer(srv) {
+				return
+			}
 			listener, err := net.Listen("tcp", args.ServerOptions.SecureGRPCAddr)
 			if err != nil {
 				log.Errorf("error starting secure discovery service for certificate: %v", err)
-				return
-			}
-			if !s.addLateCertGrpcServer(srv) {
-				srv.Stop()
-				_ = listener.Close()
 				return
 			}
 			s.secureGrpcReady.Store(true)

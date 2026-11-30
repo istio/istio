@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -72,15 +73,13 @@ func openHoldStream(t *testing.T, srv *grpc.Server, streams chan context.Context
 	return assert.ChannelHasItem(t, streams)
 }
 
-func newShutdownTestServer(t *testing.T) *Server {
+func newShutdownTestServer(t *testing.T, shutdownDuration time.Duration) *Server {
 	t.Helper()
 	args := NewPilotArgs(func(p *PilotArgs) {
 		p.Namespace = "istio-system"
 		p.ServerOptions = DiscoveryServerOptions{HTTPAddr: ":0", MonitoringAddr: ":0", GRPCAddr: ":0"}
 		p.RegistryOptions = RegistryOptions{FileDir: t.TempDir()}
-		// Streams in these tests are never closed by the client, so a drained gRPC server only
-		// stops when this elapses.
-		p.ShutdownDuration = 200 * time.Millisecond
+		p.ShutdownDuration = shutdownDuration
 	})
 	s, err := NewServer(args, func(s *Server) { s.kubeClient = kube.NewFakeClient() })
 	assert.NoError(t, err)
@@ -115,17 +114,24 @@ func startServer(t *testing.T, s *Server) (stop func()) {
 // while a gRPC server still has a stream open.
 func TestComponentsStopAfterGrpc(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		grpc, late bool
+		name               string
+		grpc, secure, late bool
+		// Streams in these tests are never closed by the client. The plaintext server drains them
+		// until shutdownDuration elapses. The secure servers must close them without waiting for it.
+		shutdownDuration time.Duration
 	}{
-		{name: "grpc", grpc: true},
-		{name: "late", late: true},
-		{name: "grpc and late", grpc: true, late: true},
+		{name: "grpc", grpc: true, shutdownDuration: 200 * time.Millisecond},
+		{name: "secure", secure: true, shutdownDuration: time.Hour},
+		{name: "late", late: true, shutdownDuration: time.Hour},
+		{name: "grpc and late", grpc: true, late: true, shutdownDuration: 200 * time.Millisecond},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newShutdownTestServer(t)
+			s := newShutdownTestServer(t, tt.shutdownDuration)
 			streams := make(chan context.Context, 1)
 			s.grpcServer.RegisterService(&holdService, streams)
+			if tt.secure {
+				s.secureGrpcServer = newHoldServer(t, streams)
+			}
 
 			// Report how many streams were still open when the component was stopped.
 			var streamCtxs []context.Context
@@ -144,6 +150,9 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 			if tt.grpc {
 				streamCtxs = append(streamCtxs, openHoldStream(t, s.grpcServer, streams))
 			}
+			if tt.secure {
+				streamCtxs = append(streamCtxs, openHoldStream(t, s.secureGrpcServer, streams))
+			}
 			if tt.late {
 				lateServer := newHoldServer(t, streams)
 				assert.Equal(t, s.addLateCertGrpcServer(lateServer), true)
@@ -156,22 +165,9 @@ func TestComponentsStopAfterGrpc(t *testing.T) {
 	}
 }
 
-// A gRPC server must not start serving once shutdown has started: nothing would stop it.
-func TestLateCertGrpcServerRefusedAfterStop(t *testing.T) {
-	s := newShutdownTestServer(t)
-	stopped := make(chan struct{})
-	onComponentStop(s, func() { close(stopped) })
-	stop := startServer(t, s)
-	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), true)
-
-	go stop()
-	assert.ChannelHasItem(t, stopped)
-	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), false)
-}
-
 // Closing stop while a component is still starting stops that component, so Start returns.
 func TestStartCancelled(t *testing.T) {
-	s := newShutdownTestServer(t)
+	s := newShutdownTestServer(t, 200*time.Millisecond)
 	starting := make(chan struct{})
 	s.addStartFunc("test", func(stop <-chan struct{}) error {
 		close(starting)
@@ -190,62 +186,77 @@ func TestStartCancelled(t *testing.T) {
 	s.WaitUntilCompletion()
 }
 
-// A component that fails to start stops the components started before it.
-func TestStartFailureStopsComponents(t *testing.T) {
-	s := newShutdownTestServer(t)
-	stopped := make(chan struct{})
-	onComponentStop(s, func() { close(stopped) })
-	s.addStartFunc("failing", func(<-chan struct{}) error {
-		return errors.New("failed")
-	})
-
-	assert.Error(t, s.Start(make(chan struct{})))
-	assert.ChannelHasItem(t, stopped)
-	s.WaitUntilCompletion()
-}
-
-// gatedCreds are server credentials whose handshake does not finish until released.
+// gatedCreds are server credentials whose handshake does not finish until release is called.
 type gatedCreds struct {
 	credentials.TransportCredentials
-	entered, release chan struct{}
+	entered, released chan struct{}
+	release           func()
+}
+
+func newGatedCreds() gatedCreds {
+	c := gatedCreds{entered: make(chan struct{}), released: make(chan struct{})}
+	c.release = sync.OnceFunc(func() { close(c.released) })
+	return c
 }
 
 func (c gatedCreds) ServerHandshake(net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	close(c.entered)
-	<-c.release
+	<-c.released
 	return nil, nil, errors.New("released")
 }
 
 func (c gatedCreds) Info() credentials.ProtocolInfo          { return credentials.ProtocolInfo{} }
 func (c gatedCreds) Clone() credentials.TransportCredentials { return c }
 
-// Stopping a gRPC server waits for its handshakes in progress. That must not hold up stopping
-// the other gRPC servers, and components still wait for all of them.
-func TestGrpcServersStopConcurrently(t *testing.T) {
-	s := newShutdownTestServer(t)
-	streams := make(chan context.Context, 1)
-	s.grpcServer.RegisterService(&holdService, streams)
-	creds := gatedCreds{entered: make(chan struct{}), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(creds.release) })
-	s.secureGrpcServer = grpc.NewServer(grpc.Creds(creds))
-	componentStopped := make(chan struct{})
-	onComponentStop(s, func() { close(componentStopped) })
-	stop := startServer(t, s)
-	// Cleanups run last first: stop only returns once the handshake has been released.
-	t.Cleanup(release)
-
-	streamCtx := openHoldStream(t, s.grpcServer, streams)
+// startHandshake serves srv, which must use creds, and starts a handshake with it. Stopping srv
+// waits for that handshake, which does not finish until creds are released.
+func startHandshake(t *testing.T, srv *grpc.Server, creds gatedCreds) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	assert.NoError(t, err)
-	go func() { _ = s.secureGrpcServer.Serve(l) }()
+	go func() { _ = srv.Serve(l) }()
 	conn, err := net.Dial("tcp", l.Addr().String())
 	assert.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	assert.ChannelHasItem(t, creds.entered)
+}
+
+// While one gRPC server is still stopping, the other gRPC servers are stopped, no new gRPC server
+// is accepted, and components are not stopped yet.
+func TestGrpcServerStopStalled(t *testing.T) {
+	s := newShutdownTestServer(t, 200*time.Millisecond)
+	streams := make(chan context.Context, 1)
+	s.grpcServer.RegisterService(&holdService, streams)
+	creds := newGatedCreds()
+	s.secureGrpcServer = grpc.NewServer(grpc.Creds(creds))
+	componentStopped := make(chan struct{})
+	onComponentStop(s, func() { close(componentStopped) })
+	stop := startServer(t, s)
+	// Cleanups run last first: release the handshake before stopping.
+	t.Cleanup(creds.release)
+	streamCtx := openHoldStream(t, s.grpcServer, streams)
+	startHandshake(t, s.secureGrpcServer, creds)
 
 	go stop()
 	assert.ChannelHasItem(t, streamCtx.Done())
+	assert.Equal(t, s.addLateCertGrpcServer(newHoldServer(t, nil)), false)
 	assert.ChannelIsEmpty(t, componentStopped)
-	release()
+	creds.release()
+	assert.ChannelHasItem(t, componentStopped)
+}
+
+// A gRPC server that does not stop holds up components only until grpcStopTimeout elapses.
+func TestGrpcServerStopTimeout(t *testing.T) {
+	test.SetForTest(t, &grpcStopTimeout, 100*time.Millisecond)
+	s := newShutdownTestServer(t, 200*time.Millisecond)
+	creds := newGatedCreds()
+	s.secureGrpcServer = grpc.NewServer(grpc.Creds(creds))
+	componentStopped := make(chan struct{})
+	onComponentStop(s, func() { close(componentStopped) })
+	stop := startServer(t, s)
+	t.Cleanup(creds.release)
+	startHandshake(t, s.secureGrpcServer, creds)
+
+	go stop()
 	assert.ChannelHasItem(t, componentStopped)
 }
