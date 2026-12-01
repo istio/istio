@@ -106,40 +106,49 @@ func validateEnvoyFilter(cfg config.Config, errs Validation) (Warning, error) {
 		}
 
 		if cp.Match != nil && cp.Match.Context == networking.EnvoyFilter_WAYPOINT {
-			if cp.Match.GetWaypoint() == nil {
-				errs = validation.AppendValidation(errs,
-					fmt.Errorf("Envoy filter: only support waypoint match when context is WAYPOINT")) // nolint: stylecheck
-				continue
-			}
-			wp := cp.Match.GetWaypoint()
-			if wp.PortNumber > 65535 {
-				errs = validation.AppendValidation(errs,
-					fmt.Errorf("Envoy filter: port must be between 1-65535")) // nolint: stylecheck
-			}
-			if wp.Filter != nil {
-				if wp.Filter.Name == "" {
-					errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: filter match has no name to match on")) // nolint: stylecheck
+			if cp.Match.ObjectTypes != nil {
+				wp := cp.Match.GetWaypoint()
+				if wp == nil {
+					errs = validation.AppendValidation(errs,
+						fmt.Errorf("Envoy filter: context WAYPOINT requires a waypoint match")) // nolint: stylecheck
 					continue
-				} else if wp.Filter.SubFilter != nil {
-					if cp.ApplyTo != networking.EnvoyFilter_HTTP_FILTER {
-						errs = validation.AppendValidation(errs,
-							fmt.Errorf("Envoy filter: subfilter match can be used with applyTo HTTP_FILTER only")) // nolint: stylecheck
+				}
+				if wp.PortNumber > 65535 {
+					errs = validation.AppendValidation(errs,
+						fmt.Errorf("Envoy filter: port must not exceed 65535")) // nolint: stylecheck
+				}
+				if wp.Route != nil &&
+					cp.ApplyTo != networking.EnvoyFilter_ROUTE_CONFIGURATION &&
+					cp.ApplyTo != networking.EnvoyFilter_VIRTUAL_HOST &&
+					cp.ApplyTo != networking.EnvoyFilter_HTTP_ROUTE {
+					errs = validation.AppendValidation(errs,
+						fmt.Errorf("Envoy filter: applyTo for %v cannot have waypoint route match", cp.ApplyTo)) // nolint: stylecheck
+				}
+				if wp.Filter != nil {
+					if wp.Filter.Name == "" {
+						errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: filter match has no name to match on")) // nolint: stylecheck
 						continue
+					} else if wp.Filter.SubFilter != nil {
+						if cp.ApplyTo != networking.EnvoyFilter_HTTP_FILTER {
+							errs = validation.AppendValidation(errs,
+								fmt.Errorf("Envoy filter: subfilter match can be used with applyTo HTTP_FILTER only")) // nolint: stylecheck
+							continue
+						}
+						if wp.Filter.Name != wellknown.HTTPConnectionManager &&
+							wp.Filter.Name != "envoy.http_connection_manager" {
+							errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: subfilter match requires filter match with %s", // nolint: stylecheck
+								wellknown.HTTPConnectionManager))
+							continue
+						}
+						if wp.Filter.SubFilter.Name == "" {
+							errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: subfilter match has no name to match on")) // nolint: stylecheck
+							continue
+						}
+						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
+						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetSubFilter().GetName()))
+					} else {
+						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
 					}
-					if wp.Filter.Name != wellknown.HTTPConnectionManager &&
-						wp.Filter.Name != "envoy.http_connection_manager" {
-						errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: subfilter match requires filter match with %s", // nolint: stylecheck
-							wellknown.HTTPConnectionManager))
-						continue
-					}
-					if wp.Filter.SubFilter.Name == "" {
-						errs = validation.AppendValidation(errs, fmt.Errorf("Envoy filter: subfilter match has no name to match on")) // nolint: stylecheck
-						continue
-					}
-					errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
-					errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetSubFilter().GetName()))
-				} else {
-					errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
 				}
 			}
 		} else {

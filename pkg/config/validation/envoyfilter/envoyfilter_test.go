@@ -535,13 +535,42 @@ func TestValidateEnvoyFilter(t *testing.T) {
 					},
 				},
 			},
-		}, error: "Envoy filter: only support waypoint match when context is WAYPOINT"},
+		}, error: "Envoy filter: context WAYPOINT requires a waypoint match"},
+		{name: "waypoint with bare context match", in: &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: networking.EnvoyFilter_CLUSTER,
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						Context: networking.EnvoyFilter_WAYPOINT,
+					},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_REMOVE,
+					},
+				},
+			},
+		}, error: ""},
 		{name: "non-waypoint with waypoint match", in: &networking.EnvoyFilter{
 			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
 				{
 					ApplyTo: networking.EnvoyFilter_HTTP_FILTER,
 					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
 						Context: networking.EnvoyFilter_SIDECAR_INBOUND,
+						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Waypoint{
+							Waypoint: &networking.EnvoyFilter_WaypointMatch{},
+						},
+					},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_REMOVE,
+					},
+				},
+			},
+		}, error: "Envoy filter: only support waypoint match when context is WAYPOINT"},
+		{name: "any context with waypoint match", in: &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: networking.EnvoyFilter_HTTP_FILTER,
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						Context: networking.EnvoyFilter_ANY,
 						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Waypoint{
 							Waypoint: &networking.EnvoyFilter_WaypointMatch{},
 						},
@@ -569,7 +598,43 @@ func TestValidateEnvoyFilter(t *testing.T) {
 					},
 				},
 			},
-		}, error: "Envoy filter: port must be between 1-65535"},
+		}, error: "Envoy filter: port must not exceed 65535"},
+		{name: "waypoint with route match and invalid applyTo", in: &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: networking.EnvoyFilter_CLUSTER,
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						Context: networking.EnvoyFilter_WAYPOINT,
+						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Waypoint{
+							Waypoint: &networking.EnvoyFilter_WaypointMatch{
+								Route: &networking.EnvoyFilter_WaypointMatch_RouteMatch{Name: "x"},
+							},
+						},
+					},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_REMOVE,
+					},
+				},
+			},
+		}, error: "Envoy filter: applyTo for CLUSTER cannot have waypoint route match"},
+		{name: "waypoint with route match and valid applyTo", in: &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: networking.EnvoyFilter_HTTP_ROUTE,
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						Context: networking.EnvoyFilter_WAYPOINT,
+						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Waypoint{
+							Waypoint: &networking.EnvoyFilter_WaypointMatch{
+								Route: &networking.EnvoyFilter_WaypointMatch_RouteMatch{Name: "x"},
+							},
+						},
+					},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_REMOVE,
+					},
+				},
+			},
+		}, error: ""},
 		{name: "waypoint with filter match without name", in: &networking.EnvoyFilter{
 			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
 				{
