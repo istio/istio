@@ -208,6 +208,41 @@ func TestValidateGateway(t *testing.T) {
 	}
 }
 
+// TestValidateMetadataBansInternalAnnotations ensures user-submitted Gateway configs cannot
+// forge the internal annotations that are reserved for Istio's own controllers (e.g. the
+// k8s gateway-api controller). Regression test for the strict-gateway-merging bypass where
+// a user-set InternalGatewaySemantics/InternalServiceAccount annotation caused a cross-namespace
+// Gateway to be treated as a managed Gateway-API gateway.
+func TestValidateMetadataBansInternalAnnotations(t *testing.T) {
+	bannedAnnotations := []string{
+		constants.InternalParentNamespace,
+		constants.InternalParentNames,
+		constants.InternalGatewaySemantics,
+		constants.InternalServiceAccount,
+	}
+	validGateway := &networking.Gateway{
+		Servers: []*networking.Server{{
+			Hosts: []string{"foo.bar.com"},
+			Port:  &networking.Port{Name: "http", Number: 80, Protocol: "http"},
+		}},
+	}
+	for _, a := range bannedAnnotations {
+		t.Run(a, func(t *testing.T) {
+			_, err := ValidateGateway(config.Config{
+				Meta: config.Meta{
+					Name:        someName,
+					Namespace:   someNamespace,
+					Annotations: map[string]string{a: "whatever"},
+				},
+				Spec: validGateway,
+			})
+			if err == nil {
+				t.Fatalf("expected %q annotation to be rejected when user-set, but ValidateGateway accepted it", a)
+			}
+		})
+	}
+}
+
 func TestValidateK8sGateway(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -231,7 +266,12 @@ func TestValidateK8sGateway(t *testing.T) {
 			annotations := map[string]string{}
 			annotations[constants.InternalGatewaySemantics] = constants.GatewaySemanticsGateway
 
-			warn, err := ValidateGateway(config.Config{
+			// Use validateGatewayUnwrapped, not ValidateGateway: this test simulates a Gateway
+			// generated internally by the k8s gateway-api controller (which legitimately carries
+			// InternalGatewaySemantics), not user-submitted input. ValidateGateway's validateMetadata
+			// wrapper rejects that annotation when set by users, which is intentional and covered by
+			// TestValidateMetadataBansInternalAnnotations.
+			warn, err := validateGatewayUnwrapped(config.Config{
 				Meta: config.Meta{
 					Name:        someName,
 					Namespace:   someNamespace,
