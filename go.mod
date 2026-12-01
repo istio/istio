@@ -2,6 +2,9 @@ module istio.io/istio
 
 go 1.27.1
 
+// go 1.24 made listeners use MPTCP by default; istio does not need it
+godebug multipathtcp=0
+
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
 	github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6
@@ -16,12 +19,12 @@ require (
 	github.com/cheggaaa/pb/v3 v3.2.1
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
 	github.com/containernetworking/cni v1.3.1
-	github.com/containernetworking/plugins v1.9.1
+	github.com/containernetworking/plugins v1.10.0
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.9.2+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261107182105-5ada83ad3be6
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261107182105-5ada83ad3be6
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261121235324-cf54211a9308
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261121235324-cf54211a9308
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
@@ -96,8 +99,8 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v4 v4.3.1
-	istio.io/api v1.32.0-alpha.0.0.20261029205217-f519b9099219
-	istio.io/client-go v1.32.0-alpha.0.0.20261029205517-3c1b082aaec6
+	istio.io/api v1.32.0-alpha.0.0.20261130232941-0b6d841b7a80
+	istio.io/client-go v1.32.0-alpha.0.0.20261130233341-e4c9ab5d963f
 	k8s.io/api v0.37.1
 	k8s.io/apiextensions-apiserver v0.37.1
 	k8s.io/apimachinery v0.37.1
@@ -113,7 +116,7 @@ require (
 	sigs.k8s.io/gateway-api v1.7.0
 	sigs.k8s.io/gateway-api-inference-extension v1.5.0
 	sigs.k8s.io/gateway-api/conformance v1.7.0
-	sigs.k8s.io/knftables v0.0.21
+	sigs.k8s.io/knftables v0.0.22
 	sigs.k8s.io/mcs-api v0.4.1
 	sigs.k8s.io/yaml v1.6.0
 )
@@ -167,6 +170,7 @@ require (
 	github.com/goccy/go-json v0.10.5 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/gnostic-models v0.7.1 // indirect
+	github.com/google/nftables v0.3.0 // indirect
 	github.com/google/pprof v0.0.0-20260402051712-545e8a4df936 // indirect
 	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.31.0 // indirect
@@ -182,6 +186,8 @@ require (
 	github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-runewidth v0.0.27 // indirect
+	github.com/mdlayher/netlink v1.11.2 // indirect
+	github.com/mdlayher/socket v0.6.1 // indirect
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
 	github.com/moby/spdystream v0.5.1 // indirect

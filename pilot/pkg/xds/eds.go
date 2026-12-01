@@ -68,6 +68,13 @@ func (s *DiscoveryServer) EDSReplace(shard model.ShardKey, serviceName string, n
 }
 
 func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, namespace string) {
+	reason := model.NewReasonStats(model.EndpointUpdate)
+	// Track every service, since it may only become passthrough after its endpoints arrive.
+	// Endpoints are stored even when no push is needed, and they can still flip the inferred mode.
+	if s.Env.EndpointIndex.UpdateInferredMTLS(serviceName, namespace) && s.infersMTLSFromEndpoints(serviceName, namespace) {
+		pushType = model.FullPush
+		reason.Add(model.EndpointMTLSChange)
+	}
 	if pushType != model.NoPush {
 		configKind := kind.Endpoints
 		if pushType == model.FullPush {
@@ -76,9 +83,19 @@ func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, n
 		// Trigger a push
 		s.ConfigUpdate(&model.PushRequest{
 			ConfigsUpdated: sets.New(model.ConfigKey{Kind: configKind, Name: serviceName, Namespace: namespace}),
-			Reason:         model.NewReasonStats(model.EndpointUpdate),
+			Reason:         reason,
 		})
 	}
+}
+
+// infersMTLSFromEndpoints mirrors the passthrough check in PushContext.BestEffortInferServiceMTLSMode.
+func (s *DiscoveryServer) infersMTLSFromEndpoints(serviceName, namespace string) bool {
+	ps := s.globalPushContext()
+	svc := ps.ServiceIndex.HostnameAndNamespace[host.Name(serviceName)][namespace]
+	if svc == nil || svc.MeshExternal {
+		return false
+	}
+	return svc.Resolution == model.Passthrough || ps.HasPassthroughDestinationRule(svc.Hostname)
 }
 
 // EDSCacheUpdate computes destination address membership across all clusters and networks.
@@ -92,8 +109,9 @@ func (s *DiscoveryServer) EDSCacheUpdate(shard model.ShardKey, serviceName strin
 	istioEndpoints []*model.IstioEndpoint,
 ) {
 	inboundEDSUpdates.Increment()
-	// Update the endpoint shards
-	s.Env.EndpointIndex.UpdateServiceEndpoints(shard, serviceName, namespace, istioEndpoints, false)
+	// The caller handles pushing, so there is no need to diff endpoints to determine the push type.
+	s.Env.EndpointIndex.ReplaceServiceEndpoints(shard, serviceName, namespace, istioEndpoints, false)
+	s.Env.EndpointIndex.UpdateInferredMTLS(serviceName, namespace)
 }
 
 func (s *DiscoveryServer) RemoveShard(shardKey model.ShardKey) {
@@ -252,6 +270,7 @@ func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,
 	empty := 0
 	cached := 0
 	regenerated := 0
+	unknownIdentity := 0
 
 	for clusterName := range w.ResourceNames {
 		affected := affectedService(proxy, edsUpdatedServices, clusterName)
@@ -306,6 +325,15 @@ func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,
 		}
 
 		l := builder.BuildClusterLoadAssignment(eds.EndpointIndex)
+		if builder.HasUnknownIdentity() {
+			// The endpoint index changed identity after this push context was built, so
+			// this push's CDS would reject the new endpoints' certificates. Keep Envoy's
+			// previous, consistent endpoints; the service account change already queued
+			// a full push that sends matching CDS and EDS. Do not cache this result.
+			unknownIdentity++
+			log.Debugf("skipping EDS for %s: endpoints use identities not yet in this push's SAN list", clusterName)
+			continue
+		}
 		regenerated++
 
 		if len(l.Endpoints) == 0 {
@@ -320,7 +348,7 @@ func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,
 	}
 	return resources, model.XdsLogDetails{
 		Incremental:    len(edsUpdatedServices) != 0,
-		AdditionalInfo: fmt.Sprintf("empty:%v cached:%v/%v", empty, cached, cached+regenerated),
+		AdditionalInfo: fmt.Sprintf("empty:%v cached:%v/%v unknown-identity:%v", empty, cached, cached+regenerated, unknownIdentity),
 	}
 }
 
