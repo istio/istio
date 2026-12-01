@@ -18,9 +18,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -113,13 +113,10 @@ This is a testing to send a request to the server using
 the client cert authenticator instead of mock authenticator
 */
 func TestCreateCertificateE2EUsingClientCertAuthenticator(t *testing.T) {
-	callerID := "test.identity"
-	ids := []util.Identity{
-		{Type: util.TypeURI, Value: []byte(callerID)},
-	}
-	sanExt, err := util.BuildSANExtension(ids)
+	callerID := "spiffe://cluster.local/ns/foo/sa/bar"
+	callerURI, err := url.Parse(callerID)
 	if err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
 	auth := &authenticate.ClientCertAuthenticator{}
 
@@ -179,7 +176,7 @@ func TestCreateCertificateE2EUsingClientCertAuthenticator(t *testing.T) {
 			certChain: [][]*x509.Certificate{
 				{
 					{
-						Extensions: []pkix.Extension{*sanExt},
+						URIs: []*url.URL{callerURI},
 					},
 				},
 			},
