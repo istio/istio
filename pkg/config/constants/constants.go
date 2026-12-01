@@ -227,3 +227,14 @@ const (
 	// TODO: think about a better name?
 	ConfigExtraPerRouteRuleInferencePoolConfigs = "perRouteRuleInferencePoolConfigs"
 )
+
+// UserForbiddenInternalAnnotations are annotations that are generated internally by Istio controllers (such as the
+// Kubernetes Gateway API controller) and escalate privileges if honored. They must never be accepted from
+// user-authored resources: they are rejected at validation time, and stripped when ingesting external CRDs so that
+// resources persisted before validation was enforced (or while the webhook was unavailable) are neutralized.
+var UserForbiddenInternalAnnotations = []string{
+	InternalParentNamespace,
+	InternalParentNames,
+	InternalGatewaySemantics,
+	InternalServiceAccount,
+}
