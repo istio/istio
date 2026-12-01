@@ -177,9 +177,20 @@ func addBranchENIRules(podIP netip.Addr, info *branchENIRoute) error {
 		family = unix.AF_INET6
 	}
 
-	// Older versions added the forward rule without "iif lo"; remove it so upgraded
-	// nodes don't keep catching forwarded traffic.
-	delForwardRules(podIP, info.table)
+	// Older versions added the forward rule without "iif lo"; replace it so upgraded
+	// nodes don't keep catching forwarded traffic. Only delete when a legacy rule
+	// actually exists: the delete request matches any forward rule for the pod (the
+	// kernel ignores iif on delete), so deleting unconditionally would tear down a
+	// correct rule on every reconcile and leave a window with no rule at all.
+	hasLegacy, err := hasLegacyForwardRule(podIP, info.table)
+	if err != nil {
+		return fmt.Errorf("failed to list ip rules for branch ENI pod %s: %w", podIP, err)
+	}
+	if hasLegacy {
+		if err := delForwardRules(podIP, info.table); err != nil {
+			return fmt.Errorf("failed to remove legacy forward rule for branch ENI pod %s: %w", podIP, err)
+		}
+	}
 
 	// Forward path: route host-originated traffic to pod via veth
 	fwdRule := forwardRule(podIP, info.table)
@@ -233,7 +244,9 @@ func delBranchENIRules(podIP netip.Addr, info *branchENIRoute) {
 		family = unix.AF_INET6
 	}
 
-	delForwardRules(podIP, info.table)
+	if err := delForwardRules(podIP, info.table); err != nil {
+		log.Warnf("failed to remove branch ENI forward rule for %s: %v", podIP, err)
+	}
 
 	retPriority := info.iifPriority - 1
 	if retPriority < 0 {
@@ -268,18 +281,39 @@ func forwardRule(podIP netip.Addr, table int) *netlink.Rule {
 	return rule
 }
 
+// hasLegacyForwardRule reports whether a forward rule for the pod exists without
+// "iif lo", as added by versions that predate the iif scoping.
+func hasLegacyForwardRule(podIP netip.Addr, table int) (bool, error) {
+	family := unix.AF_INET
+	if podIP.Is6() {
+		family = unix.AF_INET6
+	}
+	ip := net.IP(podIP.AsSlice())
+	rules, err := netlink.RuleList(family)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rules {
+		if r.Priority == 512 && r.Table == table && r.IifName == "" && r.Dst != nil && r.Dst.IP.Equal(ip) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // delForwardRules removes all forward rules for the pod, with or without "iif lo".
 // The kernel ignores iif on delete when the request doesn't set it, so deleting
 // without an iif matches both the current rule and the legacy dst-only rule.
-func delForwardRules(podIP netip.Addr, table int) {
+func delForwardRules(podIP netip.Addr, table int) error {
 	rule := forwardRule(podIP, table)
 	// at most two rules can exist (legacy + current), bound the loop anyway
 	for range 4 {
 		if err := netlink.RuleDel(rule); err != nil {
-			if !errors.Is(err, unix.ENOENT) {
-				log.Debugf("failed to remove branch ENI forward rule for %s: %v", podIP, err)
+			if errors.Is(err, unix.ENOENT) {
+				return nil
 			}
-			return
+			return err
 		}
 	}
+	return nil
 }
