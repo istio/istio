@@ -344,12 +344,17 @@ func TestKubeRegistryOrder(t *testing.T) {
 	}
 	clusterA := kubeRegistry("cluster-a", "10.0.0.10", model.ClientSideLB)
 	clusterB := kubeRegistry("cluster-b", "0.0.0.0", model.Passthrough)
+	clusterC := kubeRegistry("cluster-c", "10.0.0.30", model.DNSLB)
 
 	cases := []struct {
-		name           string
-		configCluster  cluster.ID
-		wantOrder      []cluster.ID
-		wantResolution model.Resolution
+		name                      string
+		configCluster             cluster.ID
+		initialRegistries         []serviceregistry.Simple
+		wantOrder                 []cluster.ID
+		wantResolution            model.Resolution
+		update                    func(*Controller)
+		wantOrderAfterUpdate      []cluster.ID
+		wantResolutionAfterUpdate model.Resolution
 	}{
 		{
 			name:           "ordered by cluster ID",
@@ -363,32 +368,80 @@ func TestKubeRegistryOrder(t *testing.T) {
 			wantOrder:      []cluster.ID{"cluster-b", "cluster-a"},
 			wantResolution: model.Passthrough,
 		},
+		{
+			name:           "add config cluster",
+			configCluster:  "cluster-c",
+			wantOrder:      []cluster.ID{"cluster-a", "cluster-b"},
+			wantResolution: model.ClientSideLB,
+			update: func(ctrl *Controller) {
+				ctrl.AddRegistry(clusterC)
+			},
+			wantOrderAfterUpdate:      []cluster.ID{"cluster-c", "cluster-a", "cluster-b"},
+			wantResolutionAfterUpdate: model.DNSLB,
+		},
+		{
+			name:              "delete config cluster",
+			configCluster:     "cluster-b",
+			initialRegistries: []serviceregistry.Simple{clusterC},
+			wantOrder:         []cluster.ID{"cluster-b", "cluster-a", "cluster-c"},
+			wantResolution:    model.Passthrough,
+			update: func(ctrl *Controller) {
+				ctrl.DeleteRegistry(clusterB.Cluster(), clusterB.Provider())
+			},
+			wantOrderAfterUpdate:      []cluster.ID{"cluster-a", "cluster-c"},
+			wantResolutionAfterUpdate: model.ClientSideLB,
+		},
+	}
+	checkRegistryOrder := func(t *testing.T, ctrl *Controller, want []cluster.ID) {
+		t.Helper()
+		registries := ctrl.GetRegistries()
+		if len(registries) != len(want)+1 || registries[len(want)].Provider() != provider.External {
+			t.Fatalf("expected %d Kubernetes registries followed by the external registry, got %v", len(want), registries)
+		}
+		for i, id := range want {
+			r := registries[i]
+			if r.Provider() != provider.Kubernetes || r.Cluster() != id {
+				t.Errorf("registry %d = %s/%s, want %s/%s", i, r.Provider(), r.Cluster(), provider.Kubernetes, id)
+			}
+		}
+	}
+	checkResolution := func(t *testing.T, ctrl *Controller, want model.Resolution) {
+		t.Helper()
+		svc := ctrl.GetService(hostname)
+		if svc == nil {
+			t.Fatalf("GetService: expected service %s", hostname)
+		}
+		if got := svc.Resolution; got != want {
+			t.Errorf("GetService: expected resolution %v, got %v", want, got)
+		}
+		services := ctrl.Services()
+		if len(services) != 1 {
+			t.Fatalf("expected 1 service, got %d", len(services))
+		}
+		if got := services[0].Resolution; got != want {
+			t.Errorf("Services: expected resolution %v, got %v", want, got)
+		}
 	}
 	for _, tt := range cases {
-		for _, added := range [][]serviceregistry.Simple{{external, clusterA, clusterB}, {external, clusterB, clusterA}} {
-			t.Run(fmt.Sprintf("%s/added %s then %s", tt.name, added[1].ClusterID, added[2].ClusterID), func(t *testing.T) {
+		for _, added := range [][]serviceregistry.Simple{{clusterA, clusterB}, {clusterB, clusterA}} {
+			t.Run(fmt.Sprintf("%s/added %s then %s", tt.name, added[0].ClusterID, added[1].ClusterID), func(t *testing.T) {
 				ctrl := NewController(Options{ConfigClusterID: tt.configCluster})
+				ctrl.AddRegistry(external)
+				for _, r := range tt.initialRegistries {
+					ctrl.AddRegistry(r)
+				}
 				for _, r := range added {
 					ctrl.AddRegistry(r)
 				}
 
-				registries := ctrl.GetRegistries()
-				if len(registries) != 3 || registries[2].Provider() != provider.External {
-					t.Fatalf("expected the external registry after the 2 Kubernetes registries, got %v", registries)
-				}
-				if got := []cluster.ID{registries[0].Cluster(), registries[1].Cluster()}; !reflect.DeepEqual(got, tt.wantOrder) {
-					t.Errorf("expected Kubernetes registry order %v, got %v", tt.wantOrder, got)
-				}
-
-				if got := ctrl.GetService(hostname).Resolution; got != tt.wantResolution {
-					t.Errorf("GetService: expected resolution %v, got %v", tt.wantResolution, got)
-				}
-				services := ctrl.Services()
-				if len(services) != 1 {
-					t.Fatalf("expected 1 merged service, got %d", len(services))
-				}
-				if got := services[0].Resolution; got != tt.wantResolution {
-					t.Errorf("Services: expected resolution %v, got %v", tt.wantResolution, got)
+				checkRegistryOrder(t, ctrl, tt.wantOrder)
+				checkResolution(t, ctrl, tt.wantResolution)
+				if tt.update != nil {
+					t.Run("after update", func(t *testing.T) {
+						tt.update(ctrl)
+						checkRegistryOrder(t, ctrl, tt.wantOrderAfterUpdate)
+						checkResolution(t, ctrl, tt.wantResolutionAfterUpdate)
+					})
 				}
 			})
 		}
