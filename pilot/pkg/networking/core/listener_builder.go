@@ -506,8 +506,10 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 		// TODO: these feel like the wrong place to insert, but this retains backwards compatibility with the original implementation
 		filters = extension.PopAppendHTTPTrafficExtension(filters, trafficExtensions, extensions.TrafficExtension_STATS)
 		filters = extension.PopAppendHTTPTrafficExtension(filters, trafficExtensions, extensions.TrafficExtension_UNSPECIFIED)
-		// Add ExtProc per listener only if the Gateway has any inferencePool attached to it
-		if kubeGwName, ok := lb.node.Labels[label.IoK8sNetworkingGatewayGatewayName.Name]; ok {
+		// Add ExtProc per listener only if the Gateway has any inferencePool attached to it.
+		// GatewayAPIController is nil when PILOT_ENABLE_GATEWAY_API is disabled, in which case no
+		// inference pools can exist; guard against it since the gateway-name label is attacker-settable.
+		if kubeGwName, ok := lb.node.Labels[label.IoK8sNetworkingGatewayGatewayName.Name]; ok && lb.push.GatewayAPIController != nil {
 			if lb.push.GatewayAPIController.HasInferencePool(types.NamespacedName{Name: kubeGwName, Namespace: lb.node.GetNamespace()}) {
 				filters = append(filters, xdsfilters.InferencePoolExtProc)
 			}
