@@ -130,12 +130,12 @@ type Server struct {
 	secureGrpcAddress string
 	// secureGrpcReady reports whether the secure gRPC discovery service is accepting connections.
 	secureGrpcReady atomic.Bool
+	// grpcStopMu guards the two fields below. See addLateCertGrpcServer.
+	grpcStopMu sync.Mutex
+	// grpcStopping is set once shutdown has started stopping the gRPC servers.
+	grpcStopping bool
 	// lateCertGrpcServer is the secure gRPC server created when the certificate arrives after startup.
-	// grpcStopping is set once shutdown has started stopping the gRPC servers. lateCertGrpcServerMu
-	// guards both. See addLateCertGrpcServer.
-	lateCertGrpcServerMu sync.Mutex
-	lateCertGrpcServer   *grpc.Server
-	grpcStopping         bool
+	lateCertGrpcServer *grpc.Server
 
 	// monitoringMux listens on monitoringAddr(:15014).
 	// Currently runs prometheus monitoring and debug (if enabled).
@@ -754,10 +754,10 @@ func (s *Server) waitForShutdown(stop <-chan struct{}) {
 // stopGrpcServers stops all gRPC servers and returns once they have stopped, so that no xDS stream
 // is open anymore. Stopping a gRPC server waits for its handshakes in progress.
 func (s *Server) stopGrpcServers() {
-	s.lateCertGrpcServerMu.Lock()
+	s.grpcStopMu.Lock()
 	s.grpcStopping = true
 	lateCertGrpcServer := s.lateCertGrpcServer
-	s.lateCertGrpcServerMu.Unlock()
+	s.grpcStopMu.Unlock()
 
 	var wg sync.WaitGroup
 	for _, srv := range []*grpc.Server{s.grpcServer, s.secureGrpcServer, lateCertGrpcServer} {
@@ -771,8 +771,8 @@ func (s *Server) stopGrpcServers() {
 // addLateCertGrpcServer registers the secure gRPC server created after startup, so that shutdown
 // stops it. It returns false if shutdown has started; the server must then not serve.
 func (s *Server) addLateCertGrpcServer(srv *grpc.Server) bool {
-	s.lateCertGrpcServerMu.Lock()
-	defer s.lateCertGrpcServerMu.Unlock()
+	s.grpcStopMu.Lock()
+	defer s.grpcStopMu.Unlock()
 	if s.grpcStopping {
 		return false
 	}
