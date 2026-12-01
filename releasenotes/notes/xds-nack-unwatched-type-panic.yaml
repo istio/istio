@@ -1,0 +1,20 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** a nil pointer dereference in istiod's xDS server that allowed a client to crash the control
+    plane by sending a NACK (a discovery request with `error_detail` set) for a type the stream had never
+    subscribed to. Both the state-of-the-world and delta ADS paths are fixed.
+
+securityNotes:
+  - |
+    __[GHSA-r567-vfff-9c27](https://github.com/istio/istio/security/advisories/GHSA-r567-vfff-9c27)__:
+    an xDS NACK for a type the stream had never subscribed to caused istiod to dereference a nil watched
+    resource and exit. The request requires no credentials on port 15010 (or any workload identity on
+    port 15012), and repeating it kept the control plane down, disrupting configuration distribution,
+    certificate issuance, and the injection/validation webhooks mesh-wide. Both the state-of-the-world
+    and delta ADS paths are fixed.
+    - CVSS Score: 8.6 [AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator?vector=AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H&version=3.1)
+
+    **Credit**: This vulnerability was discovered and reported by ryu11235 (https://github.com/ryu11235).
