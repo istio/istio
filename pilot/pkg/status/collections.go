@@ -29,27 +29,64 @@ import (
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/revisions"
 	"istio.io/istio/pkg/slices"
+	"istio.io/istio/pkg/util/sets"
 )
 
-type StatusRegistration = func(statusWriter Queue) krt.HandlerRegistration
+type statusRegistration struct {
+	subscribe func(*activeStatusQueue) krt.HandlerRegistration
+	replay    func(Queue)
+}
+
+// Use a separate identity for each activation so an in-flight handler from a previous
+// activation cannot enqueue on either the old or the current queue.
+type activeStatusQueue struct{ Queue }
 
 // StatusCollections stores a variety of collections that can write status.
 // These can be fed into a queue which can be dynamically changed (to handle leader election)
 type StatusCollections struct {
-	mu           sync.Mutex
-	constructors []func(statusWriter Queue) krt.HandlerRegistration
-	active       []krt.HandlerRegistration
-	queue        Queue
+	mu            sync.Mutex
+	registrations []statusRegistration
+	active        []krt.HandlerRegistration
+	queue         *activeStatusQueue
+	tagWatcher    revisions.TagWatcher
+	tagsReady     chan struct{}
+	stop          <-chan struct{}
 }
 
-func (s *StatusCollections) Register(sr StatusRegistration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.constructors = append(s.constructors, sr)
+// NewStatusCollections registers one replay callback before the tag watcher starts.
+func NewStatusCollections(tagWatcher revisions.TagWatcher, stop <-chan struct{}) *StatusCollections {
+	s := &StatusCollections{
+		tagWatcher: tagWatcher,
+		tagsReady:  make(chan struct{}),
+		stop:       stop,
+	}
+	tagWatcher.AddHandler(func(sets.String) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		// TagWatcher also calls us when it has loaded the initial tags. An empty
+		// tag list alone does not mean the ownership decision is unchanged.
+		select {
+		case <-s.tagsReady:
+		default:
+			close(s.tagsReady)
+		}
+		if s.queue != nil {
+			for _, reg := range s.registrations {
+				reg.replay(s.queue.Queue)
+			}
+		}
+	})
+	return s
 }
 
 func (s *StatusCollections) UnsetQueue() {
-	// Now we are disabled
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsetQueue()
+}
+
+func (s *StatusCollections) unsetQueue() {
 	s.queue = nil
 	for _, act := range s.active {
 		act.UnregisterHandler()
@@ -60,11 +97,10 @@ func (s *StatusCollections) UnsetQueue() {
 func (s *StatusCollections) SetQueue(queue Queue) []krt.Syncer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Now we are enabled!
-	s.queue = queue
-	// Register all constructors
-	s.active = slices.Map(s.constructors, func(reg StatusRegistration) krt.HandlerRegistration {
-		return reg(queue)
+	s.unsetQueue()
+	s.queue = &activeStatusQueue{queue}
+	s.active = slices.Map(s.registrations, func(reg statusRegistration) krt.HandlerRegistration {
+		return reg.subscribe(s.queue)
 	})
 	return slices.Map(s.active, func(e krt.HandlerRegistration) krt.Syncer {
 		return e
@@ -75,40 +111,45 @@ func (s *StatusCollections) SetQueue(queue Queue) []krt.Syncer {
 // krt.ObjectWithStatus, in theory, can contain anything in the "object" field. This function requires it to contain
 // the current live *status*, and a passed in getStatus to extract it from the object.
 // It will then compare the live status to the desired status to determine whether to write or not.
-// Status is also reconciled when this revision gains ownership through a tag update. Ownership lives
-// in the status registration so that a tag change can generate a status event even when the resource,
-// desired status and config are identical.
+// A tag change also replays the status collection, because gaining ownership alone does not change its objects.
 func RegisterStatus[I controllers.Object, IS any](
 	s *StatusCollections,
 	statusCol krt.StatusCollection[I, IS],
 	getStatus func(I) IS,
-	tagWatcher krt.RecomputeProtected[revisions.TagWatcher],
-	opts ...krt.CollectionOption,
 ) {
-	withOwnership := krt.NewCollection(statusCol, func(ctx krt.HandlerContext, o krt.ObjectWithStatus[I, IS]) *statusWithOwnership[I, IS] {
-		return &statusWithOwnership[I, IS]{
-			ObjectWithStatus: o,
-			Owned:            ownsStatus(tagWatcher.Get(ctx), o.Obj),
-		}
-	}, opts...)
-	s.Register(func(statusWriter Queue) krt.HandlerRegistration {
-		return withOwnership.Register(func(o krt.Event[statusWithOwnership[I, IS]]) {
-			latest := o.Latest()
-			if !latest.Owned {
-				return
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registrations = append(s.registrations, statusRegistration{
+		subscribe: func(queue *activeStatusQueue) krt.HandlerRegistration {
+			return statusCol.Register(func(o krt.Event[krt.ObjectWithStatus[I, IS]]) {
+				select {
+				case <-s.tagsReady:
+				case <-s.stop:
+					return
+				}
+
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.queue != queue {
+					return
+				}
+
+				// Replay and ordinary events share this lock. Read the current status
+				// so an older event cannot overwrite a newer value replayed from List.
+				latest := o.Latest()
+				if current := statusCol.GetKey(latest.ResourceName()); current != nil {
+					reconcileStatus(queue.Queue, *current, controllers.EventUpdate, getStatus, s.tagWatcher)
+				} else if o.Event == controllers.EventDelete {
+					reconcileStatus(queue.Queue, latest, o.Event, getStatus, s.tagWatcher)
+				}
+			})
+		},
+		replay: func(queue Queue) {
+			for _, desired := range statusCol.List() {
+				reconcileStatus(queue, desired, controllers.EventUpdate, getStatus, s.tagWatcher)
 			}
-			reconcileStatus(statusWriter, latest.ObjectWithStatus, o.Event, getStatus, tagWatcher.AccessUnprotected())
-		})
+		},
 	})
-}
-
-type statusWithOwnership[I controllers.Object, IS any] struct {
-	krt.ObjectWithStatus[I, IS]
-	Owned bool
-}
-
-func (s statusWithOwnership[I, IS]) Equals(other statusWithOwnership[I, IS]) bool {
-	return s.Owned == other.Owned && s.ObjectWithStatus.Equals(other.ObjectWithStatus)
 }
 
 func reconcileStatus[I controllers.Object, IS any](
