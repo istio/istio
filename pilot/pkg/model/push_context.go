@@ -2513,6 +2513,13 @@ func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
 	return mergeGateways(gatewayInstances, proxy, ps)
 }
 
+// isGatewayAPIGateway reports whether the config is an Istio Gateway synthesized from a Kubernetes Gateway API Gateway.
+// The annotation alone is not trusted: annotations can be set by users on resources read from the CRD store, so we
+// additionally require the in-memory provenance marker which only Istio's own controllers set.
+func isGatewayAPIGateway(cfg config.Config) bool {
+	return cfg.Synthesized && cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+}
+
 // filterStrictGatewayMerging filters gateway instances when strict gateway merging is enabled.
 // When managed GatewayAPI gateways are present, Istio gateways from different namespaces are excluded
 // to prevent cross-namespace credential leaking.
@@ -2520,8 +2527,7 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	managedGWAPINamespaces := sets.New[string]()
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		if cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway &&
-			cfg.Annotations[constants.InternalServiceAccount] != "" {
+		if isGatewayAPIGateway(cfg) && cfg.Annotations[constants.InternalServiceAccount] != "" {
 			managedGWAPINamespaces.Insert(cfg.Namespace)
 		}
 	}
@@ -2537,7 +2543,7 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	filtered := make([]gatewayWithInstances, 0, len(instances))
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		isGWAPI := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+		isGWAPI := isGatewayAPIGateway(cfg)
 		if isGWAPI || managedGWAPINamespaces.Contains(cfg.Namespace) {
 			filtered = append(filtered, gwi)
 		} else {
