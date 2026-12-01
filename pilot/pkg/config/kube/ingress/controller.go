@@ -125,7 +125,7 @@ func NewController(
 	c := &Controller{
 		client:     client,
 		stop:       stop,
-		status:     &status.StatusCollections{},
+		status:     status.NewStatusCollections(tw, stop),
 		xdsUpdater: xdsUpdater,
 		tagWatcher: krt.NewRecomputeProtected(tw, false, opts.WithName("tagWatcher")...),
 	}
@@ -175,7 +175,7 @@ func NewController(
 	)
 	status.RegisterStatus(c.status, Status, func(ingress *knetworking.Ingress) knetworking.IngressStatus {
 		return ingress.Status
-	}, c.tagWatcher.AccessUnprotected())
+	})
 
 	_, RuleHostIndex := RuleCollection(
 		SupportedIngresses,
