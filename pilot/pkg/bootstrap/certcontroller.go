@@ -329,16 +329,16 @@ func (s *Server) watchSecureDiscoveryService(args *PilotArgs) {
 				// Also expose the CA API on the newly-available secure port.
 				s.caServer.Register(srv)
 			}
-			if !s.addLateCertGrpcServer(srv) {
-				log.Info("istiod is shutting down, not starting secure discovery service")
-				return
-			}
 			listener, err := net.Listen("tcp", args.ServerOptions.SecureGRPCAddr)
 			if err != nil {
 				log.Errorf("error starting secure discovery service for certificate: %v", err)
 				return
 			}
 			s.secureGrpcReady.Store(true)
+			go func() {
+				<-stop
+				s.gracefulStopGRPCServer(srv)
+			}()
 
 			log.Infof("starting secure gRPC discovery service at %s", listener.Addr())
 			if err := srv.Serve(listener); err != nil {

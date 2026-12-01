@@ -1345,11 +1345,6 @@ func TestSecureDiscoveryService_SecretCreatedLate(t *testing.T) {
 	createLateIstiodCertFiles(t)
 
 	g.Eventually(func() bool { return s.secureGrpcReady.Load() }, "10s", "100ms").Should(BeTrue())
-	// Shutdown has to know about the late server, to stop it before components.
-	s.grpcStopMu.Lock()
-	lateCertGrpcServer := s.lateCertGrpcServer
-	s.grpcStopMu.Unlock()
-	g.Expect(lateCertGrpcServer).NotTo(BeNil())
 }
 
 func TestGetDNSNames(t *testing.T) {
