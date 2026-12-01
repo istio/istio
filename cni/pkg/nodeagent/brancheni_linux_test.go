@@ -241,6 +241,63 @@ func TestAddBranchENIRules_ReplacesLegacyForwardRule(t *testing.T) {
 	}
 }
 
+func TestAddBranchENIRules_ReplacesLegacyForwardRule_IPv6(t *testing.T) {
+	if unix.Getuid() != 0 {
+		t.Skip("requires root for netlink operations")
+	}
+
+	podIP := netip.MustParseAddr("fd99::2")
+	info := &branchENIRoute{
+		table:       196,
+		vethName:    "lo",
+		iifPriority: 10,
+	}
+
+	// legacy forward rule without iif, as added by older versions
+	legacy := forwardRule(podIP, info.table)
+	if err := netlink.RuleAdd(legacy); err != nil {
+		t.Fatalf("failed to add legacy rule: %v", err)
+	}
+
+	countFwd := func() (withIif, withoutIif int) {
+		rules, _ := netlink.RuleList(unix.AF_INET6)
+		for _, r := range rules {
+			if r.Priority == 512 && r.Table == 196 && r.Dst != nil && r.Dst.IP.Equal(net.ParseIP("fd99::2")) {
+				if r.IifName == "lo" {
+					withIif++
+				} else {
+					withoutIif++
+				}
+			}
+		}
+		return withIif, withoutIif
+	}
+
+	if err := addBranchENIRules(podIP, info); err != nil {
+		t.Fatalf("addBranchENIRules failed: %v", err)
+	}
+	if withIif, withoutIif := countFwd(); withIif != 1 || withoutIif != 0 {
+		t.Errorf("after add: got %d iif lo and %d legacy forward rules, want 1 and 0", withIif, withoutIif)
+	}
+
+	// re-adding (e.g. after a restart) must stay idempotent
+	if err := addBranchENIRules(podIP, info); err != nil {
+		t.Fatalf("second addBranchENIRules failed: %v", err)
+	}
+	if withIif, withoutIif := countFwd(); withIif != 1 || withoutIif != 0 {
+		t.Errorf("after re-add: got %d iif lo and %d legacy forward rules, want 1 and 0", withIif, withoutIif)
+	}
+
+	// delete must also clean up a legacy rule left next to the current one
+	if err := netlink.RuleAdd(legacy); err != nil {
+		t.Fatalf("failed to re-add legacy rule: %v", err)
+	}
+	delBranchENIRules(podIP, info)
+	if withIif, withoutIif := countFwd(); withIif != 0 || withoutIif != 0 {
+		t.Errorf("after delete: got %d iif lo and %d legacy forward rules, want 0 and 0", withIif, withoutIif)
+	}
+}
+
 func TestTCPEarlyDemuxIsDisabled(t *testing.T) {
 	// On a stock host, tcp_early_demux defaults to 1, so detection should skip.
 	// This mainly verifies the gate returns without panicking; the actual sysctl
