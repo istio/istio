@@ -115,7 +115,7 @@ func TestComponentsStopAfterSecureGrpc(t *testing.T) {
 	s := newShutdownTestServer(t, time.Hour)
 	streams := make(chan context.Context, 1)
 	s.secureGrpcServer = newHoldServer(t, streams)
-	var streamCtx context.Context
+	streamCtx := context.Background()
 	open := make(chan bool, 1)
 	onComponentStop(s, func() { open <- streamCtx.Err() == nil })
 	stop := startServer(t, s)

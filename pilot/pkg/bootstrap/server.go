@@ -178,11 +178,12 @@ type Server struct {
 	// duration used for graceful shutdown.
 	shutdownDuration time.Duration
 
-	// internalStop is closed when the server is shutdown, after the secure gRPC server has stopped. Components
-	// added with addStartFunc receive it as their stop channel. Using it directly should be avoided as much as possible, in
+	// internalStop is closed when the server is shutdown. This should be avoided as much as possible, in
 	// favor of AddStartFunc. This is only required if we *must* start something outside of this process.
 	// For example, everything depends on mesh config, so we use it there rather than trying to sequence everything
 	// in AddStartFunc
+	// It is closed once the secure gRPC server has stopped or shutdownDuration has elapsed, and is also the stop
+	// channel of the components added with AddStartFunc.
 	internalStop chan struct{}
 
 	webhookInfo *webhookInfo
@@ -479,7 +480,8 @@ func (s *Server) Start(stop <-chan struct{}) error {
 	}
 
 	// Components are stopped by internalStop, which waitForShutdown closes once the secure gRPC server
-	// has stopped. It has to be installed before components start, for a stop during startup to stop them.
+	// has stopped or shutdownDuration has elapsed. It has to be installed before components start, for a
+	// stop during startup to stop them.
 	s.waitForShutdown(stop)
 
 	// Now start all of the components.
@@ -801,7 +803,8 @@ func (s *Server) gracefulStopGRPCServer(srv *grpc.Server) {
 // stopSecureGrpcServer stops the secure gRPC server and waits for it to have stopped, so that the xDS
 // streams of the proxies connected to it are closed before components tear down the state they are
 // served from. Stopping it waits for its handshakes in progress, so the wait is limited to
-// shutdownDuration. After that, shutdown goes on as it did before this wait existed.
+// shutdownDuration. After that, shutdown continues, and its streams may still be open when components
+// are stopped.
 func (s *Server) stopSecureGrpcServer() {
 	if s.secureGrpcServer == nil {
 		return
@@ -815,7 +818,7 @@ func (s *Server) stopSecureGrpcServer() {
 	t := time.NewTimer(s.shutdownDuration)
 	select {
 	case <-t.C:
-		log.Warn("secure gRPC server has not stopped yet, continuing shutdown")
+		log.Warnf("secure gRPC server did not stop within %v, continuing shutdown", s.shutdownDuration)
 	case <-stopped:
 		t.Stop()
 	}

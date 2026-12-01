@@ -5,6 +5,6 @@ issue:
   - 62993
 releaseNotes:
   - |
-    **Fixed** an issue where istiod could send EDS responses with no endpoints to connected proxies while shutting down,
-    causing `503 UH` errors until those proxies reconnected to another istiod instance. Istiod now stops its secure
-    gRPC server before stopping its controllers.
+    **Fixed** an issue where istiod could send EDS responses with no endpoints to proxies connected to its secure gRPC
+    port (15012) while shutting down, causing `503 UH` errors until those proxies reconnected to another istiod instance.
+    Istiod now stops its secure gRPC server before stopping its controllers.
