@@ -1,0 +1,31 @@
+apiVersion: release-notes/v2
+
+kind: security-fix
+
+area: security
+
+releaseNotes:
+- |
+  **Fixed** config validation to reject the internal-only `internal.istio.io/gateway-semantics` and
+  `internal.istio.io/service-account-name` annotations when set by users, matching the existing behavior for
+  the internal parent annotations. These annotations are generated internally by the Kubernetes Gateway API
+  controller and could otherwise be used to alter validation behavior or escalate privileges.
+  These annotations are also now ignored (stripped) when Istiod reads Istio resources from the Kubernetes API, so
+  resources that were persisted with them before upgrading, or while the validation webhook was unavailable, no
+  longer take effect.
+securityNotes:
+- |
+  __[GHSA-94hp-7c48-x2x3](https://github.com/istio/istio/security/advisories/GHSA-94hp-7c48-x2x3)__:
+  Istio resources that carry the internal gateway-semantics or service-account annotations are now rejected by
+  validation and ignored by Istiod when read from the cluster. These annotations are reserved for internal use.
+  - CVSS Score: 6.4 [AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:L/A:L](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator?vector=AV:N%2FAC:L%2FPR:L%2FUI:N%2FS:C%2FC:N%2FI:L%2FA:L&version=3.1)
+
+  **Credit**: This vulnerability was discovered and reported by Maoyi Xie (https://github.com/maoyixie).
+upgradeNotes:
+- title: Istio Gateways carrying the internal gateway-semantics or service-account annotations are now rejected
+  content: |
+    Config validation now rejects the `internal.istio.io/gateway-semantics` and `internal.istio.io/service-account-name`
+    annotations when they are set on Istio resources. Previously they were accepted,
+    whereas `internal.istio.io/parents` and `internal.istio.io/parent-namespace` were already rejected.
+    Existing resources that already carry either annotation will fail validation, and therefore be rejected,
+    the next time they are updated.

@@ -518,11 +518,11 @@ func TestMergeGatewaysHttpsFirstBug(t *testing.T) {
 	})
 }
 
-func makeInternalConfig(name, namespace, host, portName, portProtocol string, portNumber uint32, gw, bind string,
-	mode networking.ServerTLSSettings_TLSmode, credNames []string, sa string,
-) config.Config {
-	c := makeConfig(name, namespace, host, portName, portProtocol, portNumber, gw, bind, mode, credNames, sa)
+func makeInternalConfig(name, namespace, host, sa string) config.Config {
+	c := makeConfig(name, namespace, host, "http", "HTTP", 80, "ingressgateway", "",
+		networking.ServerTLSSettings_SIMPLE, []string{}, sa)
 	c.Meta.Annotations[constants.InternalGatewaySemantics] = constants.GatewaySemanticsGateway
+	c.Meta.Synthesized = true
 	return c
 }
 
@@ -537,16 +537,18 @@ func TestFilterStrictGatewayMerging(t *testing.T) {
 		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "sa")
 
 	// Managed GatewayAPI gateway (has InternalGatewaySemantics + non-empty service account)
-	managedGwapiNsA := makeInternalConfig("gwapi-gw1", "ns-a", "baz.example.com",
-		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "sa")
+	managedGwapiNsA := makeInternalConfig("gwapi-gw1", "ns-a", "baz.example.com", "sa")
 
 	// Unmanaged GatewayAPI gateway (has InternalGatewaySemantics but empty service account = manual deployment)
-	unmanagedGwapiNsB := makeInternalConfig("gwapi-gw2", "ns-b", "qux.example.com",
-		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "")
+	unmanagedGwapiNsB := makeInternalConfig("gwapi-gw2", "ns-b", "qux.example.com", "")
 
 	// Managed GatewayAPI gateway in ns-b
-	managedGwapiNsB := makeInternalConfig("gwapi-gw3", "ns-b", "quux.example.com",
-		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "sa")
+	managedGwapiNsB := makeInternalConfig("gwapi-gw3", "ns-b", "quux.example.com", "sa")
+
+	// Forged: carries the internal annotations (as if persisted by a user in the CRD store) but was not synthesized
+	// in-memory, so it must not be treated as a managed Gateway API gateway.
+	forgedNsB := makeInternalConfig("forged", "ns-b", "evil.example.com", "sa")
+	forgedNsB.Meta.Synthesized = false
 
 	toInstances := func(configs ...config.Config) []gatewayWithInstances {
 		var out []gatewayWithInstances
@@ -569,6 +571,16 @@ func TestFilterStrictGatewayMerging(t *testing.T) {
 		input    []gatewayWithInstances
 		expected []string
 	}{
+		{
+			name:     "forged annotations without provenance do not grant managed status",
+			input:    toInstances(forgedNsB, istioGwNsA, istioGwNsB),
+			expected: []string{"ns-b/forged", "ns-a/istio-gw1", "ns-b/istio-gw2"},
+		},
+		{
+			name:     "forged annotations do not escape namespace filtering when a real managed gwapi exists",
+			input:    toInstances(managedGwapiNsA, forgedNsB, istioGwNsA),
+			expected: []string{"ns-a/gwapi-gw1", "ns-a/istio-gw1"},
+		},
 		{
 			name:     "no gwapi gateways - no filtering",
 			input:    toInstances(istioGwNsA, istioGwNsB),
