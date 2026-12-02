@@ -35,6 +35,7 @@ import (
 	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/multicluster"
+	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
@@ -1070,4 +1071,190 @@ func TestMulticlusterAmbientIndex_ClusterLifecycleNoLeak(t *testing.T) {
 		s.DeleteSecret("s2")
 		waitRemoteClusters(t, 1)
 	})
+}
+
+// TestMulticlusterAmbientIndex_CredentialRotationNetworkGateways verifies that a remote cluster's
+// network gateways keep following the cluster after the cluster's credentials are rotated.
+//
+// A rotation replaces the cluster with a new generation (new client, informers and stop channel) and then
+// stops the previous one. The network gateways are built from the cluster's gateways, so if they were built
+// on the previous generation's collection, they would be frozen at the time of the rotation, or empty once
+// that generation is stopped.
+func TestMulticlusterAmbientIndex_CredentialRotationNetworkGateways(t *testing.T) {
+	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+	s := newAmbientTestServer(t, testC, testNW, "")
+	s.meshConfig.Mesh().TrustDomain = s.DomainSuffix
+	s.AddSecret("s1", "remote-cluster")
+	stop := test.NewStop(t)
+	cc := s.newClusterClients(t, stop)
+
+	generationStop := s.remoteGenerationStop(stop, "remote-cluster")
+
+	const remoteNetwork = "remote-network"
+	const svcName = "ns1/svc2.ns1.svc.company.com"
+	networkGatewayIP := "172.0.1.2"
+	splitHorizonName := fmt.Sprintf("%s/SplitHorizonWorkload/ns1/east-west/%s/%s",
+		remoteNetwork, networkGatewayIP, s.svcXdsName("svc2"))
+
+	// populate creates what the remote cluster holds in the given generation's client: its network, a global
+	// service, a network gateway and a pod.
+	populate := func(remote *remoteAmbientClients) {
+		remote.ns.Create(&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   systemNS,
+				Labels: map[string]string{label.TopologyNetwork.Name: remoteNetwork},
+			},
+		})
+		remote.ns.Create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}})
+		s.addNetworkGatewayForClient(t, networkGatewayIP, remoteNetwork, remote.grc)
+		s.addServiceForClient(t, "svc2", map[string]string{"istio.io/global": "true"}, map[string]string{},
+			[]int32{80}, map[string]string{"app": "a"}, "127.1.0.1", remote.sc)
+		s.addPodsForClient(t, "127.0.0.1", "pod1-abc", "sa1",
+			map[string]string{"app": "a"}, nil, true, corev1.PodRunning, remote.pc)
+	}
+	assertSplitHorizon := func() {
+		t.Helper()
+		retry.UntilSuccessOrFail(t, func() error {
+			if s.lookupService(svcName) == nil {
+				return fmt.Errorf("service not found")
+			}
+			if ptr.Flatten(s.workloads.GetKey(splitHorizonName)) == nil {
+				return fmt.Errorf("expected split horizon workload to exist, but it does not")
+			}
+			return nil
+		}, retry.Timeout(10*time.Second))
+	}
+
+	s.addServiceForClient(t, "svc2", map[string]string{"istio.io/global": "true"}, map[string]string{},
+		[]int32{80}, map[string]string{"app": "a"}, "10.0.0.1", cc.local.sc)
+	remote := cc.waitForRemotes(t, 1)[0]
+	populate(remote)
+	assertSplitHorizon()
+
+	// The rotation races with the building of the new generation's collections, so rotate a few times.
+	for i := 0; i < 5; i++ {
+		remote = s.rotateRemoteCluster(t, cc, remote, generationStop)
+		populate(remote)
+		assertSplitHorizon()
+
+		// The new generation must follow changes in its own cluster. If its network gateways were built on the
+		// previous generation's frozen collection, the deleted gateway would still be served.
+		s.deleteNetworkGatewayForClient(t, "east-west", remote.grc)
+		retry.UntilSuccessOrFail(t, func() error {
+			if s.workloads.GetKey(splitHorizonName) != nil {
+				return fmt.Errorf("expected split horizon workload to be removed, but it still exists")
+			}
+			return nil
+		}, retry.Timeout(10*time.Second))
+	}
+}
+
+// TestMulticlusterAmbientIndex_CredentialRotationWorkloads verifies that the workloads of a remote cluster
+// keep following the cluster's services and waypoints after the cluster's credentials are rotated. The
+// workloads are built from the cluster's services and waypoints, so if they were built on the previous
+// generation's collections, a service or waypoint created after the rotation would never be attached.
+func TestMulticlusterAmbientIndex_CredentialRotationWorkloads(t *testing.T) {
+	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+	s := newAmbientTestServer(t, testC, testNW, "")
+	s.AddSecret("s1", "remote-cluster")
+	stop := test.NewStop(t)
+	cc := s.newClusterClients(t, stop)
+	generationStop := s.remoteGenerationStop(stop, "remote-cluster")
+
+	podName := s.podXdsNameForCluster("pod1", "remote-cluster")
+	assertWorkload := func(svcName string, wantWaypoint bool) {
+		t.Helper()
+		retry.UntilSuccessOrFail(t, func() error {
+			w := ptr.Flatten(s.workloads.GetKey(podName))
+			if w == nil {
+				return fmt.Errorf("workload %s not found", podName)
+			}
+			if _, ok := w.Workload.Services[s.svcXdsName(svcName)]; !ok {
+				return fmt.Errorf("workload %s has services %v, expected %s", podName, maps.Keys(w.Workload.Services), svcName)
+			}
+			if got := w.Workload.Waypoint != nil; got != wantWaypoint {
+				return fmt.Errorf("workload %s has waypoint %v, expected one: %v", podName, w.Workload.Waypoint, wantWaypoint)
+			}
+			return nil
+		}, retry.Timeout(10*time.Second))
+	}
+	// populate creates what the remote cluster holds in the given generation's client: a namespace on the
+	// local network, a global service and a pod that uses the waypoint "wp", which does not exist yet.
+	populate := func(remote *remoteAmbientClients) {
+		remote.ns.Create(&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: systemNS, Labels: map[string]string{label.TopologyNetwork.Name: testNW}},
+		})
+		remote.ns.Create(&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: testNS, Labels: map[string]string{label.TopologyNetwork.Name: testNW}},
+		})
+		s.addServiceForClient(t, "svc2", map[string]string{"istio.io/global": "true"}, map[string]string{},
+			[]int32{80}, map[string]string{"app": "a"}, "10.0.0.2", remote.sc)
+		s.addPodsForClient(t, "127.0.0.1", "pod1", "sa1",
+			map[string]string{"app": "a", label.IoIstioUseWaypoint.Name: "wp"}, nil, true, corev1.PodRunning, remote.pc)
+	}
+
+	remote := cc.waitForRemotes(t, 1)[0]
+	populate(remote)
+	assertWorkload("svc2", false)
+
+	// The rotation races with the building of the new generation's collections, so rotate a few times.
+	for i := 0; i < 5; i++ {
+		remote = s.rotateRemoteCluster(t, cc, remote, generationStop)
+		populate(remote)
+		assertWorkload("svc2", false)
+
+		svcName := fmt.Sprintf("svc-after-rotation-%d", i)
+		s.addServiceForClient(t, svcName, map[string]string{"istio.io/global": "true"}, map[string]string{},
+			[]int32{80}, map[string]string{"app": "a"}, fmt.Sprintf("10.0.1.%d", i+1), remote.sc)
+		s.addWaypointForClient(t, "10.0.2.1", "wp", constants.WorkloadTraffic, true, remote.grc)
+		assertWorkload(svcName, true)
+	}
+}
+
+// remoteGenerationStop returns a function that reports the stop channel of the current generation of the
+// remote cluster, or nil if the cluster is not served.
+func (s *ambientTestServer) remoteGenerationStop(stop <-chan struct{}, clusterID cluster.ID) func() <-chan struct{} {
+	generations := multicluster.NestedCollectionFromLocalAndRemote(
+		s.mcController,
+		krt.NewStaticCollection[clusterGeneration](nil, nil, krt.WithName("LocalGenerations"), krt.WithStop(stop)),
+		func(ctx krt.HandlerContext, c multicluster.ClusterCollections) *krt.Collection[clusterGeneration] {
+			col := krt.NewStaticCollection(nil,
+				[]clusterGeneration{{id: c.ID(), stop: c.GetStop()}},
+				krt.WithName(fmt.Sprintf("Generation[%s]", c.ID())), krt.WithStop(c.GetStop()))
+			return &col
+		},
+		"GlobalClusterGenerations",
+		krt.NewOptionsBuilder(stop, "TestGenerations", nil),
+	)
+	return func() <-chan struct{} {
+		for _, col := range generations.List() {
+			for _, g := range col.List() {
+				if g.id == clusterID {
+					return g.stop
+				}
+			}
+		}
+		return nil
+	}
+}
+
+// rotateRemoteCluster rotates the credentials of the only remote cluster, waits for the previous generation
+// to be stopped, and returns the clients of the new generation. Each generation has its own fake client, so
+// the caller recreates the cluster's objects.
+func (s *ambientTestServer) rotateRemoteCluster(
+	t *testing.T, cc *clusterClients, prev *remoteAmbientClients, generationStop func() <-chan struct{},
+) *remoteAmbientClients {
+	t.Helper()
+	oldStop := generationStop()
+	if oldStop == nil {
+		t.Fatal("the remote cluster is not served")
+	}
+	s.AddSecret("s1", string(prev.clusterID))
+	assert.EventuallyEqual(t, func() bool {
+		current := cc.remotes()
+		return len(current) == 1 && current[0] != prev
+	}, true)
+	// The previous generation is stopped once the new one has synced.
+	<-oldStop
+	return cc.remotes()[0]
 }

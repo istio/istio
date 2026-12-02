@@ -36,7 +36,14 @@ func NewEndpointIndexUpdater(ei *EndpointIndex) *FakeEndpointIndexUpdater {
 func (f *FakeEndpointIndexUpdater) ConfigUpdate(*PushRequest) {}
 
 func (f *FakeEndpointIndexUpdater) EDSUpdate(shard ShardKey, serviceName string, namespace string, eps []*IstioEndpoint) {
-	pushType := f.Index.UpdateServiceEndpoints(shard, serviceName, namespace, eps, true)
+	f.push(f.Index.UpdateServiceEndpoints(shard, serviceName, namespace, eps, true), serviceName, namespace)
+}
+
+func (f *FakeEndpointIndexUpdater) EDSReplace(shard ShardKey, serviceName string, namespace string, eps []*IstioEndpoint) {
+	f.push(f.Index.ReplaceServiceEndpoints(shard, serviceName, namespace, eps, true), serviceName, namespace)
+}
+
+func (f *FakeEndpointIndexUpdater) push(pushType PushType, serviceName string, namespace string) {
 	if pushType == NoPush {
 		return
 	}
@@ -54,7 +61,7 @@ func (f *FakeEndpointIndexUpdater) EDSUpdate(shard ShardKey, serviceName string,
 }
 
 func (f *FakeEndpointIndexUpdater) EDSCacheUpdate(shard ShardKey, serviceName string, namespace string, eps []*IstioEndpoint) {
-	f.Index.UpdateServiceEndpoints(shard, serviceName, namespace, eps, false)
+	f.Index.ReplaceServiceEndpoints(shard, serviceName, namespace, eps, false)
 }
 
 func (f *FakeEndpointIndexUpdater) SvcUpdate(shard ShardKey, hostname string, namespace string, event Event) {

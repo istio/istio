@@ -531,6 +531,27 @@ func TestGetAutoPassthroughSNIHosts(t *testing.T) {
 	}
 }
 
+func TestContainsIstioMutualTLSGatewayServer(t *testing.T) {
+	cases := []struct {
+		name     string
+		protocol string
+		mode     networking.ServerTLSSettings_TLSmode
+		want     bool
+	}{
+		{"TLS ISTIO_MUTUAL", "TLS", networking.ServerTLSSettings_ISTIO_MUTUAL, true},
+		{"HTTPS ISTIO_MUTUAL", "HTTPS", networking.ServerTLSSettings_ISTIO_MUTUAL, false},
+		{"TLS PASSTHROUGH", "TLS", networking.ServerTLSSettings_PASSTHROUGH, false},
+		{"HTTPS SIMPLE", "HTTPS", networking.ServerTLSSettings_SIMPLE, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := makeConfig("gateway", "istio-system", "*.example.com", "tls", tt.protocol, 443, "egressgateway", "", tt.mode, nil, "sa")
+			mgw := mergeGateways([]gatewayWithInstances{{gw, true, nil}}, &Proxy{}, makePushContext())
+			assert.Equal(t, mgw.ContainsIstioMutualTLSGatewayServer, tt.want)
+		})
+	}
+}
+
 // TestMergeGatewaysHttpsFirstBug tests the bug where creating HTTPS server first
 // on a port prevents HTTP server from building correct routes on the same port but different bind.
 // This follows the existing test naming conventions: foo-*, not-default namespace, example.com hosts, standard ports.
@@ -646,6 +667,12 @@ func TestFilterStrictGatewayMerging(t *testing.T) {
 	managedGwapiNsB := makeInternalConfig("gwapi-gw3", "ns-b", "quux.example.com",
 		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "sa")
 
+	// Listener from a ListenerSet in ns-b attached to the managed GatewayAPI gateway in ns-a
+	listenerSetNsB := makeConfig("ls-gw", "ns-b", "corge.example.com",
+		"http", "HTTP", 80, "ingressgateway", "", tlsSimple, noCreds, "sa")
+	listenerSetNsB.Meta.Annotations[constants.InternalGatewaySemantics] = constants.GatewaySemanticsGateway
+	listenerSetNsB.Meta.Annotations[constants.InternalParentNamespace] = "ns-a"
+
 	toInstances := func(configs ...config.Config) []gatewayWithInstances {
 		var out []gatewayWithInstances
 		for _, c := range configs {
@@ -696,6 +723,11 @@ func TestFilterStrictGatewayMerging(t *testing.T) {
 			name:     "only managed gwapi - keep all",
 			input:    toInstances(managedGwapiNsA, managedGwapiNsB),
 			expected: []string{"ns-a/gwapi-gw1", "ns-b/gwapi-gw3"},
+		},
+		{
+			name:     "listenerset in ns-b counts as its parent's namespace - drop istio in ns-b",
+			input:    toInstances(managedGwapiNsA, listenerSetNsB, istioGwNsA, istioGwNsB),
+			expected: []string{"ns-a/gwapi-gw1", "ns-b/ls-gw", "ns-a/istio-gw1"},
 		},
 		{
 			name:     "order does not matter",

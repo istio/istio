@@ -745,6 +745,7 @@ func TestConvertResources(t *testing.T) {
 		{name: "weighted"},
 		{name: "zero"},
 		{name: "mesh"},
+		{name: "mesh-port-selector"},
 		{name: "foreign-waypoint"},
 		{
 			name: "invalid",
@@ -796,6 +797,10 @@ func TestConvertResources(t *testing.T) {
 			),
 		},
 		{name: "mix-backend-policy"},
+		{
+			name:              "backend-policy-port-retry-budget",
+			validationIgnorer: crdvalidation.NewValidationIgnorer("default/echo-port-budget"),
+		},
 		{name: "backend-tls-policy-ignored"},
 		{name: "backend-traffic-policy-ignored"},
 		{name: "listenerset"},
@@ -836,6 +841,12 @@ func TestConvertResources(t *testing.T) {
 			),
 		},
 		{name: "backend-tls-client-cert"},
+		{
+			name: "backend-tls-client-cert-refgrant",
+			validationIgnorer: crdvalidation.NewValidationIgnorer(
+				"certs/^existing-",
+			),
+		},
 		{name: "xbackend"},
 	}
 	test.SetForTest(t, &features.EnableGatewayAPIGatewayClassController, false)
@@ -1819,6 +1830,29 @@ func TestCreateHeadersFilter(t *testing.T) {
 			name: "tab in header value is valid",
 			filter: &k8s.HTTPHeaderFilter{
 				Set: []k8s.HTTPHeader{{Name: "x-foo", Value: "bar\tbaz"}},
+			},
+			wantErr: false,
+		},
+		{
+			name: "un-escaped percent in set header value",
+			filter: &k8s.HTTPHeaderFilter{
+				Set: []k8s.HTTPHeader{{Name: "x-foo", Value: "100%"}},
+			},
+			wantErr:   true,
+			errReason: InvalidFilter,
+		},
+		{
+			name: "un-terminated command operator in add header value",
+			filter: &k8s.HTTPHeaderFilter{
+				Add: []k8s.HTTPHeader{{Name: "x-foo", Value: "%START_TIME%%"}},
+			},
+			wantErr:   true,
+			errReason: InvalidFilter,
+		},
+		{
+			name: "escaped percent in header value is valid",
+			filter: &k8s.HTTPHeaderFilter{
+				Set: []k8s.HTTPHeader{{Name: "x-foo", Value: "100%%"}},
 			},
 			wantErr: false,
 		},

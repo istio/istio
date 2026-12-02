@@ -43,6 +43,24 @@ func NestedCollectionIndexByCluster[T any](
 	})
 }
 
+// FetchClusterCollection returns the collection for cc's cluster generation, or nil if it
+// has not been built yet. It does not return a collection from a previous generation.
+//
+// Use this when per-cluster transformations depend on one another. Reading a previous
+// generation would keep the transformation tied to stopped informers.
+func FetchClusterCollection[T any](
+	ctx krt.HandlerContext,
+	cc ClusterCollections,
+	collections krt.Collection[krt.Collection[T]],
+	byCluster krt.Index[cluster.ID, krt.Collection[T]],
+) *krt.Collection[T] {
+	col := krt.FetchOne(ctx, collections, krt.FilterIndex(byCluster, cc.ID()))
+	if col == nil || (*col).Metadata()[clusterGenerationKRTMetadataKey] != cc.cluster.kubeConfigSha {
+		return nil
+	}
+	return col
+}
+
 // NestedCollectionFromLocalAndRemote builds a collection of collections that merges
 // a local collection with per-cluster remote collections derived from the Controller's clusters
 // collection.
@@ -82,9 +100,9 @@ func NestedCollectionFromLocalAndRemote[T any](
 //     it makes on the cluster's informer-backed collections are released when the cluster goes away.
 //     Using a process-wide stop channel instead leaks the registration, the informers and the cluster
 //     itself;
-//   - return nil if it cannot build the collections yet (for example a krt.Fetch on another
-//     per-cluster collection that has not been computed yet). The cluster is then omitted until the
-//     transformation is recomputed;
+//   - return nil if it cannot build the collections yet (for example FetchClusterCollection on another
+//     per-cluster collection that has not been computed yet). Until the transformation is recomputed, a
+//     new cluster is omitted and an updated one keeps its previous generation's collections;
 //   - not retain the ClusterCollections, or the collections it returns, past the call.
 //
 // The returned collections are cached per (cluster ID, kubeconfig SHA) so that unrelated recomputes
@@ -129,7 +147,8 @@ func NestedManyCollectionsFromLocalAndRemote[T any](
 		cols := clusterToCollections(ctx, ClusterCollections{cluster: c})
 		if cols == nil {
 			log.Warnf("no collections for %s returned for cluster %v", name, c.ID)
-			return nil
+			// Keep serving the previous generation, if any, rather than dropping the cluster's contents.
+			return cache.Latest(c.ID)
 		}
 		cache.Insert(c.ID, c.kubeConfigSha, cols)
 		return cols
@@ -168,6 +187,13 @@ func (c *collectionCacheByClusterMany[T]) Get(clusterID cluster.ID, kubeConfigSh
 		return nil
 	}
 	return existing.collections
+}
+
+// Latest returns the most recently cached collections for the cluster, regardless of generation.
+func (c *collectionCacheByClusterMany[T]) Latest(clusterID cluster.ID) []krt.Collection[T] {
+	c.RLock()
+	defer c.RUnlock()
+	return c.collections[clusterID].collections
 }
 
 func (c *collectionCacheByClusterMany[T]) Insert(clusterID cluster.ID, kubeConfigSha [sha256.Size]byte, cols []krt.Collection[T]) {

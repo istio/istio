@@ -4075,12 +4075,89 @@ func TestBuildNameToServiceMapForHttpRoutes(t *testing.T) {
 }
 
 func TestBuildGatewayListenersFilters(t *testing.T) {
+	wildcardPassthroughConfigs := []config.Config{
+		{
+			Meta: config.Meta{Name: "gateway", Namespace: "testns", GroupVersionKind: gvk.Gateway},
+			Spec: &networking.Gateway{
+				Servers: []*networking.Server{
+					{
+						Port:  &networking.Port{Name: "tls", Number: 443, Protocol: "TLS"},
+						Tls:   &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_PASSTHROUGH},
+						Hosts: []string{"*.example.com"},
+					},
+				},
+			},
+		},
+		{
+			Meta: config.Meta{Name: "wildcard", Namespace: "testns", GroupVersionKind: gvk.ServiceEntry},
+			Spec: &networking.ServiceEntry{
+				Hosts:      []string{"*.example.com"},
+				Ports:      []*networking.ServicePort{{Number: 443, Name: "tls", Protocol: "TLS"}},
+				Location:   networking.ServiceEntry_MESH_EXTERNAL,
+				Resolution: networking.ServiceEntry_DYNAMIC_DNS,
+			},
+		},
+		{
+			Meta: config.Meta{Name: "wildcard", Namespace: "testns", GroupVersionKind: gvk.VirtualService},
+			Spec: &networking.VirtualService{
+				Gateways: []string{"testns/gateway"},
+				Hosts:    []string{"*.example.com"},
+				Tls: []*networking.TLSRoute{
+					{
+						Match: []*networking.TLSMatchAttributes{{Port: 443, SniHosts: []string{"*.example.com"}}},
+						Route: []*networking.RouteDestination{
+							{Destination: &networking.Destination{Host: "*.example.com", Port: &networking.PortSelector{Number: 443}}},
+						},
+					},
+				},
+			},
+		},
+		{
+			Meta: config.Meta{Name: uuid.NewString(), Namespace: "istio-system", GroupVersionKind: gvk.AuthorizationPolicy},
+			Spec: &security.AuthorizationPolicy{},
+		},
+	}
 	cases := []struct {
 		name             string
 		configs          []config.Config
 		proxyConfig      *pilot_model.NodeMetaProxyConfig
+		wildcardTLS      bool
 		expectedListener listenertest.ListenerTest
 	}{
+		{
+			// RBAC runs before the SNI DFP filter and tcp_proxy, so no data of a denied connection is forwarded.
+			name:        "TLS passthrough to wildcard DYNAMIC_DNS with RBAC",
+			configs:     wildcardPassthroughConfigs,
+			wildcardTLS: true,
+			expectedListener: listenertest.ListenerTest{
+				Filters: []string{wellknown.TLSInspector},
+				FilterChains: []listenertest.FilterChainTest{
+					{
+						TotalMatch: true,
+						NetworkFilters: []string{
+							wellknown.RoleBasedAccessControl,
+							wellknown.SNIDynamicForwardProxy,
+							wellknown.TCPProxy,
+						},
+					},
+				},
+			},
+		},
+		{
+			name:    "TLS passthrough to wildcard DYNAMIC_DNS with RBAC, wildcard TLS disabled",
+			configs: wildcardPassthroughConfigs,
+			expectedListener: listenertest.ListenerTest{
+				FilterChains: []listenertest.FilterChainTest{
+					{
+						TotalMatch: true,
+						NetworkFilters: []string{
+							wellknown.RoleBasedAccessControl,
+							wellknown.TCPProxy,
+						},
+					},
+				},
+			},
+		},
 		{
 			name: "http server",
 			configs: []config.Config{
@@ -4785,6 +4862,7 @@ func TestBuildGatewayListenersFilters(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableWildcardHostServiceEntriesForTLS, tt.wildcardTLS)
 			mc := mesh.DefaultMeshConfig()
 			mc.ExtensionProviders = append(mc.ExtensionProviders, &meshconfig.MeshConfig_ExtensionProvider{
 				Name: "extauthz",
@@ -5426,6 +5504,108 @@ func TestGatewayListenerConnectionSettings(t *testing.T) {
 			}
 			hcmFilter := xdstest.ExtractHTTPConnectionManager(t, l.GetFilterChains()[0])
 			tc.verifyHCM(t, hcmFilter)
+		})
+	}
+}
+
+func TestGatewayFileCRLSDS(t *testing.T) {
+	const (
+		caOnly = "file-root:/ca.pem"
+		caCRL  = "file-root-crl:L2NhLnBlbQ~L2NybC5wZW0"
+	)
+	cases := []struct {
+		name           string
+		version        *pilot_model.IstioVersion
+		mode           networking.ServerTLSSettings_TLSmode
+		ca             string
+		crl            string
+		credentialName string
+		fileSDS        bool
+		wantRoot       string
+		wantCRL        string
+	}{
+		{
+			name: "supported mutual", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "supported optional mutual", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_OPTIONAL_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "future version", version: pilot_model.ParseIstioVersion("1.34.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "older agent", version: pilot_model.ParseIstioVersion("1.32.9"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caOnly, wantCRL: "/crl.pem",
+		},
+		{
+			name: "nil version", mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caOnly, wantCRL: "/crl.pem",
+		},
+		{
+			name: "unknown version follows latest convention", version: pilot_model.ParseIstioVersion("unknown"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "different CRL same CA", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/other.pem", wantRoot: "file-root-crl:L2NhLnBlbQ~L290aGVyLnBlbQ",
+		},
+		{
+			name: "no CRL", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", wantRoot: caOnly,
+		},
+		{
+			name: "no explicit CA", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			crl: "/crl.pem", wantRoot: "ROOTCA", wantCRL: "/crl.pem",
+		},
+		{
+			name: "file SDS socket", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", fileSDS: true, wantRoot: caCRL,
+		},
+		{
+			name: "istio mutual unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_ISTIO_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: "ROOTCA", wantCRL: "/crl.pem",
+		},
+		{
+			name: "credential name unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			credentialName: "gateway-cert", wantRoot: "kubernetes://gateway-cert-cacert",
+		},
+		{
+			name: "simple unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_SIMPLE,
+			ca: "/ca.pem", crl: "/crl.pem",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := map[string]any{}
+			if tt.fileSDS {
+				raw["file-credential"] = "true"
+			}
+			node := &pilot_model.Proxy{IstioVersion: tt.version, Metadata: &pilot_model.NodeMetadata{Raw: raw}}
+			settings := &networking.ServerTLSSettings{
+				Mode: tt.mode, CaCertificates: tt.ca, CaCrl: tt.crl, CredentialName: tt.credentialName,
+			}
+			if tt.credentialName == "" {
+				settings.ServerCertificate = "/cert.pem"
+				settings.PrivateKey = "/key.pem"
+			}
+			ctx := BuildListenerTLSContext(settings, node, &pilot_model.PushContext{Mesh: mesh.DefaultMeshConfig()}, istionetworking.TransportProtocolTCP, false)
+			validation := ctx.CommonTlsContext.GetCombinedValidationContext()
+			assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tt.wantRoot)
+			assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tt.wantCRL)
+			if tt.wantRoot != "" && tt.credentialName == "" {
+				wantCluster := "sds-grpc"
+				if tt.fileSDS {
+					wantCluster = "sds-files-grpc"
+				}
+				assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetSdsConfig().GetApiConfigSource().
+					GetGrpcServices()[0].GetEnvoyGrpc().GetClusterName(), wantCluster)
+			}
+			if tt.mode != networking.ServerTLSSettings_ISTIO_MUTUAL && tt.credentialName == "" {
+				assert.Equal(t, ctx.CommonTlsContext.TlsCertificateSdsSecretConfigs[0].Name, "file-cert:/cert.pem~/key.pem")
+			}
 		})
 	}
 }

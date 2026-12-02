@@ -471,7 +471,7 @@ func (cb *ClusterBuilder) buildUpstreamTLSSettings(
 			// When building Mutual TLS settings, we should always use user supplied SubjectAltNames and SNI
 			// in destination rule. The Service Accounts and auto computed SNI should only be used for
 			// ISTIO_MUTUAL.
-			return cb.buildMutualTLS(tls.SubjectAltNames, tls.Sni, tls.InsecureSkipVerify), userSupplied
+			return cb.buildMutualTLS(tls.SubjectAltNames, tls.Sni, tls.InsecureSkipVerify, tls.CaCrl), userSupplied
 		}
 		if tls.Mode != networking.ClientTLSSettings_ISTIO_MUTUAL {
 			return tls, userSupplied
@@ -498,7 +498,7 @@ func (cb *ClusterBuilder) buildUpstreamTLSSettings(
 
 	// For backward compatibility, use metadata certs if provided.
 	if cb.hasMetadataCerts() {
-		return cb.buildMutualTLS(serviceAccounts, sni, nil), autoDetected
+		return cb.buildMutualTLS(serviceAccounts, sni, nil, ""), autoDetected
 	}
 
 	return cb.buildIstioMutualTLS(serviceAccounts, sni, nil), autoDetected
@@ -509,7 +509,9 @@ func (cb *ClusterBuilder) hasMetadataCerts() bool {
 }
 
 // buildMutualTLS returns a `TLSSettings` for MUTUAL mode with proxy metadata certificates.
-func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, insecureSkipVerify *wrapperspb.BoolValue) *networking.ClientTLSSettings {
+func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, insecureSkipVerify *wrapperspb.BoolValue,
+	caCrl string,
+) *networking.ClientTLSSettings {
 	return &networking.ClientTLSSettings{
 		Mode:               networking.ClientTLSSettings_MUTUAL,
 		CaCertificates:     cb.metadataCerts.tlsClientRootCert,
@@ -518,6 +520,7 @@ func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, i
 		SubjectAltNames:    serviceAccounts,
 		Sni:                sni,
 		InsecureSkipVerify: insecureSkipVerify,
+		CaCrl:              caCrl,
 	}
 }
 

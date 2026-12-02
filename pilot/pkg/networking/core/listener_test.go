@@ -409,60 +409,27 @@ func TestBuildListener_FactoryKey(t *testing.T) {
 		Labels: map[string]string{
 			label.GatewayManaged.Name: constants.ManagedGatewayMeshControllerLabel,
 		},
-		IstioVersion: &model.IstioVersion{Major: 1, Minor: 29, Patch: 2},
 	})
-	type expectedCounts struct {
-		hashableString int
-		envoyString    int
+	expectedCounts := map[string]int{
+		"connect_terminate":       3,
+		"inner_connect_originate": 1,
 	}
-	for _, tt := range []struct {
-		version  *model.IstioVersion
-		expected map[string]expectedCounts
-	}{
-		{
-			&model.IstioVersion{Major: 1, Minor: 30, Patch: 0},
-			map[string]expectedCounts{
-				"connect_terminate":       {3, 0},
-				"inner_connect_originate": {1, 0},
-			},
-		},
-		{
-			&model.IstioVersion{Major: 1, Minor: 29, Patch: 2},
-			map[string]expectedCounts{
-				"connect_terminate":       {3, 0},
-				"inner_connect_originate": {1, 0},
-			},
-		},
-		{
-			&model.IstioVersion{Major: 1, Minor: 29, Patch: 1},
-			map[string]expectedCounts{
-				"connect_terminate":       {0, 3},
-				"inner_connect_originate": {0, 1},
-			},
-		},
-	} {
-		waypoint.IstioVersion = tt.version
-		listeners := cg.Listeners(waypoint)
+	listeners := cg.Listeners(waypoint)
 
-		if len(listeners) == 0 {
-			t.Errorf("%s: missing listeners", tt.version)
-			continue
-		}
-		names := sets.String{}
-		for _, l := range listeners {
-			names.Insert(l.Name)
-			counts := tt.expected[l.Name]
-			text := l.String()
-			assert.Equal(t, strings.Count(text, `factory_key:"istio.hashable_string"`), counts.hashableString, tt.version.String(),
-				l.Name, "istio.hashable_string")
-			assert.Equal(t, strings.Count(text, `factory_key:"envoy.string"`), counts.envoyString, tt.version.String(),
-				l.Name, "envoy.string")
-		}
+	if len(listeners) == 0 {
+		t.Fatal("missing listeners")
+	}
+	names := sets.String{}
+	for _, l := range listeners {
+		names.Insert(l.Name)
+		count := expectedCounts[l.Name]
+		text := l.String()
+		assert.Equal(t, strings.Count(text, `factory_key:"istio.hashable_string"`), count)
+	}
 
-		for k := range tt.expected {
-			if !names.Contains(k) {
-				t.Errorf("%s: no listener for count, %s", tt.version, k)
-			}
+	for k := range expectedCounts {
+		if !names.Contains(k) {
+			t.Errorf("no listener for count, %s", k)
 		}
 	}
 }

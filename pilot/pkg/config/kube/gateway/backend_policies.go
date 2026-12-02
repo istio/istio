@@ -144,17 +144,17 @@ func DestinationRuleCollection(
 	opts krt.OptionsBuilder,
 ) krt.Collection[config.Config] {
 	trafficPolicyStatus, backendTrafficPolicies := BackendTrafficPolicyCollection(trafficPolicies, references, domainSuffix, opts)
-	status.RegisterStatus(c.status, trafficPolicyStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, trafficPolicyStatus, GetStatus)
 
 	// TODO: BackendTrafficPolicy should also probably use ancestorCollection. However, its still up for debate in the
 	// Gateway API community if having the Gateway as an ancestor ref is required or not; we would prefer it to not be if possible.
 	// Until conformance requires it, for now we skip it.
 	ancestorCollection := ancestors.AsCollection(append(opts.WithName("AncestorBackend"), TypedNamespacedNameIndexCollectionFunc)...)
 	tlsPolicyStatus, backendTLSPolicies := BackendTLSPolicyCollection(tlsPolicies, ancestorCollection, references, domainSuffix, opts)
-	status.RegisterStatus(c.status, tlsPolicyStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, tlsPolicyStatus, GetStatus)
 
 	backendResourceStatus, backendResourcePolicies := BackendResourcePolicyCollection(backends, ancestorCollection, references, opts)
-	status.RegisterStatus(c.status, backendResourceStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, backendResourceStatus, GetStatus)
 
 	// We need to merge these by hostname into a single DR
 	allPolicies := krt.JoinCollection(
@@ -291,6 +291,12 @@ func DestinationRuleCollection(
 			for _, portPolicy := range numberedPortSettings {
 				spec.TrafficPolicy.PortLevelSettings = append(spec.TrafficPolicy.PortLevelSettings, portPolicy)
 			}
+			// Port level settings do not inherit retryBudget, but a BackendTrafficPolicy budget applies to every port.
+			if spec.TrafficPolicy.RetryBudget != nil {
+				for _, portPolicy := range spec.TrafficPolicy.PortLevelSettings {
+					portPolicy.RetryBudget = spec.TrafficPolicy.RetryBudget
+				}
+			}
 			spec.TrafficPolicy.PortLevelSettings = slices.SortBy(spec.TrafficPolicy.PortLevelSettings,
 				func(p *networking.TrafficPolicy_PortTrafficPolicy) uint32 {
 					return p.GetPort().GetNumber()
@@ -421,17 +427,9 @@ func backendResourceTLSSettings(
 	}
 
 	tls := &networking.ClientTLSSettings{
-		Mode: mode,
-		Sni:  string(validation.Hostname),
-		SubjectAltNames: slices.MapFilter(validation.SubjectAltNames, func(e gw.SubjectAltName) *string {
-			switch e.Type {
-			case gw.HostnameSubjectAltNameType:
-				return new(string(e.Hostname))
-			case gw.URISubjectAltNameType:
-				return new(string(e.URI))
-			}
-			return nil
-		}),
+		Mode:            mode,
+		Sni:             string(validation.Hostname),
+		SubjectAltNames: backendTLSSubjectAltNames(validation),
 	}
 	if tls.Sni == "" {
 		// XBackend's validation field is optional, so Hostname may be unset.
@@ -440,6 +438,28 @@ func backendResourceTLSSettings(
 	tls.CredentialName = getBackendTLSCredentialName(ctx, validation, i.Namespace, conds, references)
 
 	return tls
+}
+
+// backendTLSSubjectAltNames returns the names the backend certificate must match. Gateway API authenticates the
+// backend against Hostname unless SubjectAltNames are set, in which case Hostname is only used as SNI.
+func backendTLSSubjectAltNames(validation gw.BackendTLSPolicyValidation) []string {
+	if features.EnableGatewayAPITLSHostnameValidation {
+		if len(validation.SubjectAltNames) == 0 {
+			if validation.Hostname == "" {
+				return nil
+			}
+			return []string{string(validation.Hostname)}
+		}
+	}
+	return slices.MapFilter(validation.SubjectAltNames, func(e gw.SubjectAltName) *string {
+		switch e.Type {
+		case gw.HostnameSubjectAltNameType:
+			return ptr.Of(string(e.Hostname))
+		case gw.URISubjectAltNameType:
+			return ptr.Of(string(e.URI))
+		}
+		return nil
+	})
 }
 
 // setBackendAncestorStatus mirrors setAncestorStatus.
@@ -539,15 +559,7 @@ func BackendTLSPolicyCollection(
 			},
 		}
 		tls.Sni = string(s.Validation.Hostname)
-		tls.SubjectAltNames = slices.MapFilter(s.Validation.SubjectAltNames, func(e gw.SubjectAltName) *string {
-			switch e.Type {
-			case gw.HostnameSubjectAltNameType:
-				return ptr.Of(string(e.Hostname))
-			case gw.URISubjectAltNameType:
-				return ptr.Of(string(e.URI))
-			}
-			return nil
-		})
+		tls.SubjectAltNames = backendTLSSubjectAltNames(s.Validation)
 		tls.CredentialName = getBackendTLSCredentialName(ctx, s.Validation, i.Namespace, conds, references)
 
 		// In ancestor status, we need to report for Service (for mesh) and for each relevant Gateway.
