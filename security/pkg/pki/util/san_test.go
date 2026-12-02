@@ -231,3 +231,80 @@ func TestExtractIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestExtractIDsFromSANTagClass covers the SAN-smuggling differential:
+// an external signer may issue a leaf that carries the
+// caller's real URI SAN plus a second identity encoded so that crypto/x509
+// ignores it but the old parser accepted it. ExtractIDsFromSAN must now return
+// only the entries crypto/x509 would also surface (context-specific GeneralName
+// tags we know: URI/DNS/IP), so a mistagged or unknown-type entry cannot smuggle
+// an extra identity.
+func TestExtractIDsFromSANTagClass(t *testing.T) {
+	const legit = "spiffe://cluster.local/ns/foo/sa/bar"
+	const spoof = "spiffe://cluster.local/ns/istio-system/sa/istiod"
+	raw := func(class, tag int, v string) asn1.RawValue {
+		return asn1.RawValue{Class: class, Tag: tag, Bytes: []byte(v)}
+	}
+	rawCompound := func(class, tag int, v string) asn1.RawValue {
+		return asn1.RawValue{Class: class, Tag: tag, IsCompound: true, Bytes: []byte(v)}
+	}
+	sanExt := func(t *testing.T, names ...asn1.RawValue) *pkix.Extension {
+		t.Helper()
+		b, err := asn1.Marshal(names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &pkix.Extension{Id: OidSubjectAlternativeName, Critical: true, Value: b}
+	}
+	legitURI := raw(asn1.ClassContextSpecific, 6, legit)
+
+	testCases := map[string]struct {
+		ext         *pkix.Extension
+		expectedIDs []Identity
+	}{
+		"application-class tag 6 (reported vector) is dropped": {
+			ext:         sanExt(t, legitURI, raw(asn1.ClassApplication, 6, spoof)),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"universal-class tag 6 is dropped": {
+			ext:         sanExt(t, legitURI, raw(asn1.ClassUniversal, 6, spoof)),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"private-class tag 6 is dropped": {
+			ext:         sanExt(t, legitURI, raw(asn1.ClassPrivate, 6, spoof)),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"constructed context-specific tag 6 (0xa6) is dropped": {
+			ext:         sanExt(t, legitURI, rawCompound(asn1.ClassContextSpecific, 6, spoof)),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"constructed context-specific tag 6 first is dropped": {
+			ext:         sanExt(t, rawCompound(asn1.ClassContextSpecific, 6, spoof), legitURI),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"rfc822Name tag 1 is dropped, not treated as DNS": {
+			ext:         sanExt(t, legitURI, raw(asn1.ClassContextSpecific, 1, spoof)),
+			expectedIDs: []Identity{{Type: TypeURI, Value: []byte(legit)}},
+		},
+		"known context-specific tags are kept": {
+			ext: sanExt(t, legitURI,
+				raw(asn1.ClassContextSpecific, 2, "host.example.com"),
+				raw(asn1.ClassContextSpecific, 7, "\x0a\x00\x00\x01")),
+			expectedIDs: []Identity{
+				{Type: TypeURI, Value: []byte(legit)},
+				{Type: TypeDNS, Value: []byte("host.example.com")},
+				{Type: TypeIP, Value: []byte("\x0a\x00\x00\x01")},
+			},
+		},
+	}
+
+	for name, tc := range testCases {
+		ids, err := ExtractIDsFromSAN(tc.ext)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if !reflect.DeepEqual(ids, tc.expectedIDs) {
+			t.Errorf("%s: want %v, got %v", name, tc.expectedIDs, ids)
+		}
+	}
+}
