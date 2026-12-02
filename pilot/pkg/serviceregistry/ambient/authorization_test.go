@@ -16,6 +16,7 @@ package ambient
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	networkingclient "istio.io/client-go/pkg/apis/networking/v1"
 	securityclient "istio.io/client-go/pkg/apis/security/v1"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
@@ -43,6 +45,7 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/workloadapi"
+	"istio.io/istio/pkg/workloadapi/security"
 )
 
 const (
@@ -51,9 +54,11 @@ const (
 
 func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 	testCases := []struct {
-		name                string
-		inputAuthzPol       *securityclient.AuthorizationPolicy
-		expectStatusMessage *model.StatusMessage
+		name                 string
+		inputAuthzPol        *securityclient.AuthorizationPolicy
+		expectStatusMessage  *model.StatusMessage
+		checkEffectiveRules  bool
+		expectEffectiveRules bool
 	}{
 		{
 			name: "no status - targetRef is not for ztunnel",
@@ -208,12 +213,248 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 					"This will be more restrictive than requested.",
 			},
 		},
+		{
+			name: "DENY policy with only L4 attributes - no status warning",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										Principals: []string{
+											"cluster.local/ns/foo/sa/bar",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: nil,
+		},
+		{
+			name: "DENY policy with only L7 attributes results in no effect at ztunnel",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										NotRequestPrincipals: []string{
+											"example.com/sub-1",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
+					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: false,
+		},
+		{
+			name: "DENY policy with mixed L4 and L7 attributes is enforced without HTTP rules",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										Principals: []string{
+											"cluster.local/ns/foo/sa/bar",
+										},
+										NotRequestPrincipals: []string{
+											"example.com/sub-1",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"This will be more restrictive than requested.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: true,
+		},
+		{
+			name: "DENY policy with L7-only and separate L4 rule is still enforced",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										NotRequestPrincipals: []string{
+											"example.com/sub-1",
+										},
+									},
+								},
+							},
+						},
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										Principals: []string{
+											"cluster.local/ns/foo/sa/bar",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"This will be more restrictive than requested.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: true,
+		},
+		{
+			name: "DENY policy with empty catch-all rule and L7-only rule is still enforced",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{},
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										NotRequestPrincipals: []string{
+											"example.com/sub-1",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"This will be more restrictive than requested.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: true,
+		},
+		{
+			name: "DENY policy with L4 From and L7 When is a no-op due to AND empty clause",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										Principals: []string{
+											"cluster.local/ns/foo/sa/bar",
+										},
+									},
+								},
+							},
+							When: []*v1beta1.Condition{
+								{
+									Key:    "request.headers[x-token]",
+									Values: []string{"secret"},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: request.headers[x-token]). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
+					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: false,
+		},
+		{
+			name: "DENY policy with L4 From and L7-only To methods is a no-op due to AND empty clause",
+			inputAuthzPol: &securityclient.AuthorizationPolicy{
+				Spec: v1beta1.AuthorizationPolicy{
+					Action: v1beta1.AuthorizationPolicy_DENY,
+					Rules: []*v1beta1.Rule{
+						{
+							From: []*v1beta1.Rule_From{
+								{
+									Source: &v1beta1.Source{
+										Principals: []string{
+											"cluster.local/ns/foo/sa/bar",
+										},
+									},
+								},
+							},
+							To: []*v1beta1.Rule_To{
+								{
+									Operation: &v1beta1.Operation{
+										Methods: []string{"GET"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectStatusMessage: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: "ztunnel does not support HTTP attributes (found: methods). " +
+					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
+					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
+					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+			},
+			checkEffectiveRules:  true,
+			expectEffectiveRules: false,
+		},
 	}
 
-	for _, test := range testCases {
-		t.Run(test.name, func(t *testing.T) {
-			_, outStatusMessage := convertAuthorizationPolicy(rootns, test.inputAuthzPol)
-			assert.Equal(t, test.expectStatusMessage, outStatusMessage)
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			outPol, outStatusMessage := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), tt.inputAuthzPol)
+			assert.Equal(t, tt.expectStatusMessage, outStatusMessage)
+			if tt.checkEffectiveRules {
+				if outPol == nil {
+					t.Fatal("expected non-nil authorization policy when checking effective rules")
+				}
+				assert.Equal(t, tt.expectEffectiveRules, hasEffectiveRules(outPol.Groups))
+			}
 		})
 	}
 }
@@ -1250,10 +1491,276 @@ func TestConvertAuthorizationPolicyNilEntries(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, gotStatus := convertAuthorizationPolicy(rootns, policy(tc.rules...))
-			want, wantStatus := convertAuthorizationPolicy(rootns, policy(tc.want...))
+			got, gotStatus := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), policy(tc.rules...))
+			want, wantStatus := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), policy(tc.want...))
 			assert.Equal(t, got, want)
 			assert.Equal(t, gotStatus, wantStatus)
+		})
+	}
+}
+
+func TestConvertAuthorizationPolicyTrustDomains(t *testing.T) {
+	prefix := func(v string) *security.StringMatch {
+		return &security.StringMatch{MatchType: &security.StringMatch_Prefix{Prefix: v}}
+	}
+	exact := func(v string) *security.StringMatch {
+		return &security.StringMatch{MatchType: &security.StringMatch_Exact{Exact: v}}
+	}
+	presence := &security.StringMatch{MatchType: &security.StringMatch_Presence{}}
+	// group builds a group with one clause per match.
+	group := func(m ...*security.Match) *security.Group {
+		g := &security.Group{}
+		for _, match := range m {
+			g.Rules = append(g.Rules, &security.Rules{Matches: []*security.Match{match}})
+		}
+		return g
+	}
+	source := func(s ...*v1beta1.Source) *v1beta1.Rule {
+		r := &v1beta1.Rule{}
+		for _, src := range s {
+			r.From = append(r.From, &v1beta1.Rule_From{Source: src})
+		}
+		return r
+	}
+	when := func(values, notValues []string) *v1beta1.Rule {
+		return &v1beta1.Rule{When: []*v1beta1.Condition{{Key: "source.trustDomain", Values: values, NotValues: notValues}}}
+	}
+	status := func(fields string, boilerplate ...string) *model.StatusMessage {
+		return &model.StatusMessage{
+			Reason:  "UnsupportedValue",
+			Message: fmt.Sprintf(trustDomainFmt, fields, strings.Join(boilerplate, " ")),
+		}
+	}
+	allow, deny := v1beta1.AuthorizationPolicy_ALLOW, v1beta1.AuthorizationPolicy_DENY
+	bundle := trustdomain.NewBundle("cluster.local", nil)
+	aliases := trustdomain.NewBundle("new.td", []string{"old.td"})
+	aliasMatches := []*security.StringMatch{prefix("new.td/"), prefix("old.td/")}
+
+	testCases := []struct {
+		name       string
+		action     v1beta1.AuthorizationPolicy_Action
+		bundle     trustdomain.Bundle
+		rule       *v1beta1.Rule
+		want       []*security.Group
+		wantStatus *model.StatusMessage
+	}{
+		{
+			name:   "deny trustDomains",
+			action: deny,
+			rule:   source(&v1beta1.Source{TrustDomains: []string{"td"}}),
+			want:   []*security.Group{group(&security.Match{Principals: []*security.StringMatch{prefix("td/")}})},
+		},
+		{
+			name:   "deny notTrustDomains",
+			action: deny,
+			rule:   source(&v1beta1.Source{NotTrustDomains: []string{"td"}}),
+			want:   []*security.Group{group(&security.Match{NotPrincipals: []*security.StringMatch{prefix("td/")}})},
+		},
+		{
+			name:   "deny namespaces and trustDomains",
+			action: deny,
+			rule:   source(&v1beta1.Source{Namespaces: []string{"a"}, TrustDomains: []string{"td"}}),
+			want:   []*security.Group{group(&security.Match{Namespaces: []*security.StringMatch{exact("a")}, Principals: []*security.StringMatch{prefix("td/")}})},
+		},
+		{
+			name:   "allow namespaces and notTrustDomains",
+			action: allow,
+			rule:   source(&v1beta1.Source{Namespaces: []string{"a"}, NotTrustDomains: []string{"td"}}),
+			want:   []*security.Group{group(&security.Match{Namespaces: []*security.StringMatch{exact("a")}, NotPrincipals: []*security.StringMatch{prefix("td/")}})},
+		},
+		{
+			name:   "allow notPrincipals and notTrustDomains",
+			action: allow,
+			rule:   source(&v1beta1.Source{NotPrincipals: []string{"x/ns/a/sa/b"}, NotTrustDomains: []string{"td"}}),
+			want:   []*security.Group{group(&security.Match{NotPrincipals: []*security.StringMatch{exact("x/ns/a/sa/b"), prefix("td/")}})},
+		},
+		{
+			name:   "allow wildcards",
+			action: allow,
+			rule:   source(&v1beta1.Source{TrustDomains: []string{"*", "prod-*"}}),
+			want:   []*security.Group{group(&security.Match{Principals: []*security.StringMatch{presence, prefix("prod-")}})},
+		},
+		{
+			name:   "deny when",
+			action: deny,
+			rule:   when([]string{"td"}, []string{"other"}),
+			want: []*security.Group{group(&security.Match{
+				Principals:    []*security.StringMatch{prefix("td/")},
+				NotPrincipals: []*security.StringMatch{prefix("other/")},
+			})},
+		},
+		{
+			name:   "aliases in sources",
+			action: deny,
+			bundle: aliases,
+			rule:   source(&v1beta1.Source{TrustDomains: []string{"old.td"}}, &v1beta1.Source{NotTrustDomains: []string{"new.td"}}),
+			want: []*security.Group{{Rules: []*security.Rules{{Matches: []*security.Match{
+				{Principals: []*security.StringMatch{prefix("new.td/"), prefix("old.td/")}},
+				{NotPrincipals: aliasMatches},
+			}}}}},
+		},
+		{
+			name:   "aliases in when",
+			action: allow,
+			bundle: aliases,
+			rule:   when([]string{"new.td"}, []string{"old.td"}),
+			want:   []*security.Group{group(&security.Match{Principals: aliasMatches, NotPrincipals: aliasMatches})},
+		},
+		{
+			name:   "aliases in source.principal when",
+			action: deny,
+			bundle: aliases,
+			rule: &v1beta1.Rule{When: []*v1beta1.Condition{{
+				Key: "source.principal", Values: []string{"new.td/ns/b/sa/c"}, NotValues: []string{"new.td/ns/b/sa/d"},
+			}}},
+			want: []*security.Group{group(&security.Match{
+				Principals:    []*security.StringMatch{exact("new.td/ns/b/sa/c"), exact("old.td/ns/b/sa/c")},
+				NotPrincipals: []*security.StringMatch{exact("new.td/ns/b/sa/d"), exact("old.td/ns/b/sa/d")},
+			})},
+		},
+		{
+			name:   "principals and trustDomains keep principals in the trust domains",
+			action: allow,
+			rule: source(&v1beta1.Source{
+				Principals:   []string{"td/ns/b/sa/c", "other/ns/b/sa/c", "td2/ns/b/sa/c"},
+				TrustDomains: []string{"td", "td2*"},
+			}),
+			want: []*security.Group{group(&security.Match{Principals: []*security.StringMatch{exact("td/ns/b/sa/c"), exact("td2/ns/b/sa/c")}})},
+		},
+		{
+			name:   "principals and trustDomains match aliases",
+			action: allow,
+			bundle: aliases,
+			rule:   source(&v1beta1.Source{Principals: []string{"old.td/ns/b/sa/c", "x/ns/b/sa/c"}, TrustDomains: []string{"new.td"}}),
+			want:   []*security.Group{group(&security.Match{Principals: []*security.StringMatch{exact("new.td/ns/b/sa/c"), exact("old.td/ns/b/sa/c")}})},
+		},
+		{
+			name:   "principals and notPrincipals expand aliases",
+			action: deny,
+			bundle: aliases,
+			rule:   source(&v1beta1.Source{Principals: []string{"new.td/ns/b/sa/c"}, NotPrincipals: []string{"new.td/ns/b/sa/d"}}),
+			want: []*security.Group{group(&security.Match{
+				Principals:    []*security.StringMatch{exact("new.td/ns/b/sa/c"), exact("old.td/ns/b/sa/c")},
+				NotPrincipals: []*security.StringMatch{exact("new.td/ns/b/sa/d"), exact("old.td/ns/b/sa/d")},
+			})},
+		},
+		{
+			name:       "wildcard principals and trustDomains omits the rule",
+			action:     allow,
+			rule:       source(&v1beta1.Source{Principals: []string{"td/ns/b/sa/*"}, TrustDomains: []string{"td"}}),
+			wantStatus: status("trustDomains", trustDomainAllowBoilerplate),
+		},
+		{
+			name:       "allow principals and trustDomains omits the rule",
+			action:     allow,
+			rule:       source(&v1beta1.Source{Principals: []string{"a/ns/b/sa/c"}, TrustDomains: []string{"td"}}, &v1beta1.Source{Namespaces: []string{"a"}}),
+			wantStatus: status("trustDomains", trustDomainAllowBoilerplate),
+		},
+		{
+			name:       "deny principals and trustDomains keeps principals",
+			action:     deny,
+			rule:       source(&v1beta1.Source{Principals: []string{"a/ns/b/sa/c"}, TrustDomains: []string{"td"}}),
+			want:       []*security.Group{group(&security.Match{Principals: []*security.StringMatch{exact("a/ns/b/sa/c")}})},
+			wantStatus: status("trustDomains", trustDomainDenyBoilerplate),
+		},
+		{
+			name:       "allow inexpressible trustDomains",
+			action:     allow,
+			rule:       source(&v1beta1.Source{TrustDomains: []string{"td", "*.example.com"}}),
+			wantStatus: status("trustDomains", trustDomainAllowBoilerplate),
+		},
+		{
+			name:       "deny inexpressible trustDomains requires identity and keeps other constraints",
+			action:     deny,
+			rule:       source(&v1beta1.Source{Namespaces: []string{"a"}, TrustDomains: []string{"td", "*.example.com"}}),
+			want:       []*security.Group{group(&security.Match{Namespaces: []*security.StringMatch{exact("a")}, Principals: []*security.StringMatch{presence}})},
+			wantStatus: status("trustDomains", trustDomainDenyBoilerplate),
+		},
+		{
+			name:   "deny HTTP attributes and inexpressible trustDomains requires identity",
+			action: deny,
+			rule:   source(&v1beta1.Source{RequestPrincipals: []string{"r"}, TrustDomains: []string{"*.example.com"}}),
+			want:   []*security.Group{group(&security.Match{Principals: []*security.StringMatch{presence}})},
+			wantStatus: &model.StatusMessage{
+				Reason: "UnsupportedValue",
+				Message: fmt.Sprintf(httpRuleFmt, "requestPrincipals", httpDenyMixedBoilerplate) + " " +
+					fmt.Sprintf(trustDomainFmt, "trustDomains", trustDomainDenyBoilerplate),
+			},
+		},
+		{
+			name:       "deny unconstrained source removes the source restriction",
+			action:     deny,
+			rule:       source(&v1beta1.Source{Namespaces: []string{"a"}}, &v1beta1.Source{NotTrustDomains: []string{"*.example.com"}}),
+			want:       []*security.Group{{}},
+			wantStatus: status("notTrustDomains", trustDomainDenyBoilerplate, trustDomainDenyAllBoilerplate),
+		},
+		{
+			name:   "deny unconstrained source keeps other clauses",
+			action: deny,
+			rule: &v1beta1.Rule{
+				From: []*v1beta1.Rule_From{{Source: &v1beta1.Source{NotTrustDomains: []string{"*.example.com"}}}},
+				To:   []*v1beta1.Rule_To{{Operation: &v1beta1.Operation{Ports: []string{"80"}}}},
+			},
+			want:       []*security.Group{group(&security.Match{DestinationPorts: []uint32{80}})},
+			wantStatus: status("notTrustDomains", trustDomainDenyBoilerplate),
+		},
+		{
+			name:       "deny mixed when values requires identity",
+			action:     deny,
+			rule:       when([]string{"td", "*.example.com"}, nil),
+			want:       []*security.Group{group(&security.Match{Principals: []*security.StringMatch{presence}})},
+			wantStatus: status("source.trustDomain", trustDomainDenyBoilerplate),
+		},
+		{
+			name:       "deny inexpressible when values keeps expressible notValues",
+			action:     deny,
+			rule:       when([]string{"*.example.com"}, []string{"a*b", "td"}),
+			want:       []*security.Group{group(&security.Match{Principals: []*security.StringMatch{presence}, NotPrincipals: []*security.StringMatch{prefix("td/")}})},
+			wantStatus: status("source.trustDomain", trustDomainDenyBoilerplate),
+		},
+		{
+			name:       "allow slash-bearing trailing wildcard in when values is unsupported",
+			action:     allow,
+			rule:       when([]string{"cluster.local/ns/foo/sa/admin*"}, nil),
+			wantStatus: status("source.trustDomain", trustDomainAllowBoilerplate),
+		},
+		{
+			name:       "deny slash-bearing trailing wildcard in when notValues matches all",
+			action:     deny,
+			rule:       when(nil, []string{"cluster.local/ns/foo/sa/admin*"}),
+			want:       []*security.Group{{}},
+			wantStatus: status("source.trustDomain", trustDomainDenyBoilerplate, trustDomainDenyAllBoilerplate),
+		},
+		{
+			name:       "deny only inexpressible when notValues matches all",
+			action:     deny,
+			rule:       when(nil, []string{"*.example.com"}),
+			want:       []*security.Group{{}},
+			wantStatus: status("source.trustDomain", trustDomainDenyBoilerplate, trustDomainDenyAllBoilerplate),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tdBundle := bundle
+			if len(tc.bundle.TrustDomains) > 0 {
+				tdBundle = tc.bundle
+			}
+			got, gotStatus := convertAuthorizationPolicy(rootns, tdBundle, &securityclient.AuthorizationPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"},
+				Spec:       v1beta1.AuthorizationPolicy{Action: tc.action, Rules: []*v1beta1.Rule{tc.rule}},
+			})
+			wantAction := security.Action_ALLOW
+			if tc.action == deny {
+				wantAction = security.Action_DENY
+			}
+			assert.Equal(t, got, &security.Authorization{
+				Name:      "p",
+				Namespace: "ns",
+				Scope:     security.Scope_NAMESPACE,
+				Action:    wantAction,
+				Groups:    tc.want,
+			})
+			assert.Equal(t, gotStatus, tc.wantStatus)
 		})
 	}
 }
