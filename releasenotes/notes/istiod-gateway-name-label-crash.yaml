@@ -1,0 +1,23 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** istiod crashes when Kubernetes Gateway API support is disabled (`PILOT_ENABLE_GATEWAY_API=false`)
+    and either a workload pod carries the `gateway.networking.k8s.io/gateway-name` label, or an Istio `Gateway`
+    references a TLS credential in another namespace. The InferencePool ExtProc lookup in the sidecar inbound
+    listener is now skipped when the Gateway API controller is not initialized, and cross-namespace secret
+    references are rejected instead of dereferencing a nil controller.
+
+securityNotes:
+  - |
+    __[GHSA-vwc3-94w5-r373](https://github.com/istio/istio/security/advisories/GHSA-vwc3-94w5-r373)__:
+    when Kubernetes Gateway API support was disabled (`PILOT_ENABLE_GATEWAY_API=false`), a user with namespace-scoped
+    permissions could cause istiod to panic with a nil pointer dereference, resulting in a persistent, control-plane-wide
+    crash loop. Two paths reached the uninitialized Gateway API controller: adding the
+    `gateway.networking.k8s.io/gateway-name` label to a mesh workload pod, and creating an Istio `Gateway` whose TLS
+    `credentialName` references a Secret in another namespace. The InferencePool ExtProc lookup is now skipped when the
+    Gateway API controller is not initialized, and cross-namespace secret references fail closed.
+    - CVSS Score: 7.7 [AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator?vector=AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H&version=3.1)
+
+    **Credit**: This vulnerability was discovered and reported by Marco Cadetg (https://github.com/domcyrus).
