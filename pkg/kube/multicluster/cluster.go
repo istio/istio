@@ -41,9 +41,8 @@ import (
 
 var _ krt.ResourceNamer = &Cluster{}
 
-const ClusterKRTMetadataKey = "cluster"
-
-// clusterGenerationKRTMetadataKey identifies the cluster generation a collection was built for.
+// clusterGenerationKRTMetadataKey holds the ClusterGeneration a per-cluster collection was built for.
+// See ClusterCollections.Metadata.
 const clusterGenerationKRTMetadataKey = "clusterGeneration"
 
 // ClusterCollections is a restricted, read-only view over one generation of a Cluster: its ID, its
@@ -82,12 +81,24 @@ func (cc ClusterCollections) ID() cluster.ID {
 	return cc.cluster.ID
 }
 
-// Metadata returns the metadata identifying this cluster generation. It must be set on any collection
-// that is later looked up with FetchClusterCollection.
+// Key identifies this cluster generation. It is the key to look up, in an index built by
+// NestedCollectionIndexByCluster, the collections built for the same generation of the cluster.
+func (cc ClusterCollections) Key() ClusterGeneration {
+	return cc.cluster.generation()
+}
+
+// Metadata returns the krt metadata that marks a collection as built for this cluster generation. Every
+// collection handed to NestedCollectionFromLocalAndRemote and NestedManyCollectionsFromLocalAndRemote
+// must carry it, whether it is returned from their callbacks or is one of the local collections (which
+// carry the metadata of Controller.ConfigCluster()):
+//
+//	krt.NewCollection(c.Pods(), ..., krt.WithStop(c.GetStop()), krt.WithMetadata(c.Metadata()))
+//
+// The collections of this view (Pods, Services, ...) already do, and so does a krt.MapCollection of a
+// collection that does, unless it is given other metadata.
 func (cc ClusterCollections) Metadata() krt.Metadata {
 	return krt.Metadata{
-		ClusterKRTMetadataKey:           cc.cluster.ID,
-		clusterGenerationKRTMetadataKey: cc.cluster.kubeConfigSha,
+		clusterGenerationKRTMetadataKey: cc.cluster.generation(),
 	}
 }
 
@@ -189,6 +200,35 @@ type Cluster struct {
 
 	// remoteClusterCollections holds the KRT collections for remote cluster informers.
 	remoteClusterCollections *atomic.Pointer[remoteClusterCollections]
+}
+
+// ClusterGeneration identifies one generation of a cluster: a cluster keeps its ID when its credentials
+// are rotated, but it is then served by a new client and new informers, and so is a new generation.
+// It is a plain value, so it can be compared and used as a krt index key; see
+// NestedCollectionIndexByCluster.
+type ClusterGeneration struct {
+	// ID of the cluster.
+	ID cluster.ID
+	// KubeConfigSha is the hash of the kubeconfig the cluster was built from. It is what changes when
+	// the cluster's credentials are rotated, and it is empty for the config cluster.
+	KubeConfigSha [sha256.Size]byte
+}
+
+// String implements fmt.Stringer, which krt requires of index keys.
+func (g ClusterGeneration) String() string {
+	return fmt.Sprintf("%s/%x", g.ID, g.KubeConfigSha)
+}
+
+// clusterGenerationFromMetadata returns the cluster generation recorded in the metadata of a
+// collection, if any; see ClusterCollections.Metadata.
+func clusterGenerationFromMetadata(metadata krt.Metadata) (ClusterGeneration, bool) {
+	generation, ok := metadata[clusterGenerationKRTMetadataKey].(ClusterGeneration)
+	return generation, ok
+}
+
+// generation returns the generation of this cluster. It is the same pair Equals compares.
+func (c *Cluster) generation() ClusterGeneration {
+	return ClusterGeneration{ID: c.ID, KubeConfigSha: c.kubeConfigSha}
 }
 
 // remoteClusterCollections holds per-cluster KRT collections.
@@ -349,7 +389,7 @@ func (c *Cluster) Run(mesh meshwatcher.WatcherCollection, handlers []handler, ac
 	filter := filter.NewDiscoveryNamespacesFilter(namespaces, mesh, c.stop)
 	kube.SetObjectFilter(c.Client, filter)
 
-	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, c.ID, false, c.buildMeshConfigCollection(mesh, meshFactory, opts), opts))
+	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, ClusterCollections{cluster: c}, false, c.buildMeshConfigCollection(mesh, meshFactory, opts), opts))
 
 	// Invoke handler callbacks (clusterAdded/clusterUpdated)
 	syncers := make([]ComponentConstraint, 0, len(handlers))
@@ -429,20 +469,19 @@ func (c *Cluster) buildMeshConfigCollection(
 // except that the remote Gateway informer is created only when ambient multi-network is enabled.
 func buildClusterCollections(
 	client kube.Client,
-	clusterID cluster.ID,
+	cc ClusterCollections,
 	configCluster bool,
 	meshConfig krt.Singleton[meshwatcher.RestrictedMeshConfig],
 	opts krt.OptionsBuilder,
 ) *remoteClusterCollections {
+	clusterID := cc.ID()
 	defaultFilter := kclient.Filter{
 		ObjectFilter: client.ObjectFilter(),
 	}
 
 	Namespaces := krt.NewInformer[*corev1.Namespace](client, opts.With(
 		krt.WithName(fmt.Sprintf("informer/Namespaces[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)...)
 	Pods := krt.NewFilteredInformer[*corev1.Pod](client, kclient.Filter{
 		ObjectFilter:    client.ObjectFilter(),
@@ -450,16 +489,12 @@ func buildClusterCollections(
 		FieldSelector:   "status.phase!=Failed",
 	}, opts.With(
 		krt.WithName(fmt.Sprintf("informer/Pods[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)...)
 
 	gatewayOpts := opts.With(
 		krt.WithName(fmt.Sprintf("informer/Gateways[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)
 	var Gateways krt.Collection[*gatewayv1.Gateway]
 	if configCluster || features.EnableAmbientMultiNetwork {
@@ -471,9 +506,7 @@ func buildClusterCollections(
 	servicesClient := kclient.NewFiltered[*corev1.Service](client, defaultFilter)
 	Services := krt.WrapClient(servicesClient, opts.With(
 		krt.WithName(fmt.Sprintf("informer/Services[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)...)
 
 	Nodes := krt.NewFilteredInformer[*corev1.Node](client, kclient.Filter{
@@ -481,18 +514,14 @@ func buildClusterCollections(
 		ObjectTransform: kube.StripNodeUnusedFields,
 	}, opts.With(
 		krt.WithName(fmt.Sprintf("informer/Nodes[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)...)
 
 	EndpointSlices := krt.NewFilteredInformer[*discovery.EndpointSlice](client, kclient.Filter{
 		ObjectFilter: client.ObjectFilter(),
 	}, opts.With(
 		krt.WithName(fmt.Sprintf("informer/EndpointSlices[%s]", clusterID)),
-		krt.WithMetadata(krt.Metadata{
-			ClusterKRTMetadataKey: clusterID,
-		}),
+		krt.WithMetadata(cc.Metadata()),
 	)...)
 
 	return &remoteClusterCollections{
