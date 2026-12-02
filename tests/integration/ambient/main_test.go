@@ -27,6 +27,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/test/framework"
 	"istio.io/istio/pkg/test/framework/components/ambient"
+	"istio.io/istio/pkg/test/framework/components/crd"
 	"istio.io/istio/pkg/test/framework/components/echo"
 	cdeployment "istio.io/istio/pkg/test/framework/components/echo/common/deployment"
 	"istio.io/istio/pkg/test/framework/components/echo/common/ports"
@@ -184,6 +185,12 @@ const (
 var inMesh = match.Matcher(func(instance echo.Instance) bool {
 	return instance.Config().HasProxyCapabilities()
 })
+
+func skipIfGatewayAPIUnsupported(t framework.TestContext) {
+	if !crd.SupportsGatewayAPI(t) {
+		t.Skip("requires gateway API (k8s 1.31+)")
+	}
+}
 
 func SetupApps(t resource.Context, i istio.Instance, apps *EchoDeployments) error {
 	var err error

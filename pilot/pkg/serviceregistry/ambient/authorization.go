@@ -25,6 +25,8 @@ import (
 	securityclient "istio.io/client-go/pkg/apis/security/v1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/security/trustdomain"
+	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/maps"
@@ -394,7 +396,11 @@ func convertPeerAuthentication(rootNamespace string, cfg, nsCfg, rootCfg *securi
 	return opol
 }
 
-func convertAuthorizationPolicy(rootns string, obj *securityclient.AuthorizationPolicy) (*security.Authorization, *model.StatusMessage) {
+func convertAuthorizationPolicy(
+	rootns string,
+	tdBundle trustdomain.Bundle,
+	obj *securityclient.AuthorizationPolicy,
+) (*security.Authorization, *model.StatusMessage) {
 	pol := &obj.Spec
 
 	var dryRun bool
@@ -431,12 +437,10 @@ func convertAuthorizationPolicy(rootns string, obj *securityclient.Authorization
 		}
 	}
 	action := security.Action_ALLOW
-	boilerplate := httpAllowRuleBoilerplate
 	switch pol.Action {
 	case v1beta1.AuthorizationPolicy_ALLOW:
 	case v1beta1.AuthorizationPolicy_DENY:
 		action = security.Action_DENY
-		boilerplate = httpDenyRuleBoilerplate
 	default:
 		return nil, &model.StatusMessage{
 			Reason:  "UnsupportedValue",
@@ -453,12 +457,13 @@ func convertAuthorizationPolicy(rootns string, obj *securityclient.Authorization
 	}
 
 	rulesWithL7 := sets.New[string]()
+	unsupportedTrustDomains := sets.New[string]()
 
 	for _, rule := range pol.Rules {
 		if rule == nil {
 			continue
 		}
-		rules, foundL7 := handleRule(action, rule, obj.Namespace)
+		rules, foundL7, foundTrustDomains := handleRule(action, rule, obj.Namespace, tdBundle)
 		if rules != nil {
 			rg := &security.Group{
 				Rules: rules,
@@ -466,15 +471,42 @@ func convertAuthorizationPolicy(rootns string, obj *securityclient.Authorization
 			opol.Groups = append(opol.Groups, rg)
 		}
 		rulesWithL7.InsertAll(foundL7...)
+		unsupportedTrustDomains.InsertAll(foundTrustDomains...)
 	}
+	// these are accepted with warning conditions
+	var messages []string
 	if len(rulesWithL7) > 0 {
-		// this is an accepted with warning condition
+		var boilerplate string
+		switch {
+		case action == security.Action_DENY && !hasEffectiveRules(opol.Groups):
+			// After omitting L7 fields, no group can match (empty matches are
+			// skipped by ztunnel), so the DENY is a no-op.
+			boilerplate = httpDenyNoEffectBoilerplate
+		case action == security.Action_DENY:
+			boilerplate = httpDenyMixedBoilerplate
+		default:
+			boilerplate = httpAllowRuleBoilerplate
+		}
 
 		warnings := slices.Join(", ", sets.SortedList(rulesWithL7)...)
-
+		messages = append(messages, fmt.Sprintf(httpRuleFmt, warnings, boilerplate))
+	}
+	if len(unsupportedTrustDomains) > 0 {
+		boilerplate := trustDomainAllowBoilerplate
+		if action == security.Action_DENY {
+			boilerplate = trustDomainDenyBoilerplate
+			// A group without clauses matches every connection at ztunnel.
+			if slices.FindFunc(opol.Groups, func(g *security.Group) bool { return len(g.Rules) == 0 }) != nil {
+				boilerplate += " " + trustDomainDenyAllBoilerplate
+			}
+		}
+		fields := slices.Join(", ", sets.SortedList(unsupportedTrustDomains)...)
+		messages = append(messages, fmt.Sprintf(trustDomainFmt, fields, boilerplate))
+	}
+	if len(messages) > 0 {
 		return opol, &model.StatusMessage{
 			Reason:  "UnsupportedValue",
-			Message: fmt.Sprintf(httpRuleFmt, warnings, boilerplate),
+			Message: strings.Join(messages, " "),
 		}
 	}
 
@@ -485,10 +517,23 @@ const (
 	httpRuleFmt string = "ztunnel does not support HTTP attributes (found: %s). " +
 		"In ambient mode you must use a waypoint proxy to enforce HTTP rules. %s"
 
-	httpDenyRuleBoilerplate string = "DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+	httpDenyNoEffectBoilerplate string = "After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel " +
+		"and will have no effect. Deploy a waypoint proxy and use a targetRef to enforce this policy."
+	httpDenyMixedBoilerplate string = "DENY policy with HTTP attributes is enforced without the HTTP rules. " +
 		"This will be more restrictive than requested."
 	httpAllowRuleBoilerplate string = "Within an ALLOW policy, rules matching HTTP attributes are omitted. " +
 		"This will be more restrictive than requested."
+
+	trustDomainFmt string = "ztunnel cannot enforce some trust domain restrictions as written (fields: %s). " +
+		"It supports only \"*\" or a single trailing wildcard in a trust domain, and cannot combine principals and " +
+		"trustDomains in one source. %s"
+
+	trustDomainAllowBoilerplate string = "Within an ALLOW policy, rules with these restrictions are omitted. " +
+		"This will be more restrictive than requested."
+	trustDomainDenyBoilerplate string = "Within a DENY policy, an unenforceable trustDomains field or values list " +
+		"is replaced by requiring any peer identity (trustDomains next to principals is dropped), and unsupported " +
+		"notTrustDomains and notValues entries are dropped."
+	trustDomainDenyAllBoilerplate string = "This DENY policy now matches all traffic in its scope, including plaintext traffic."
 )
 
 func httpOperations(op *v1beta1.Operation) []string {
@@ -533,9 +578,55 @@ func httpSources(s *v1beta1.Source) []string {
 	return foundUnsupportedSources
 }
 
-func handleRule(action security.Action, rule *v1beta1.Rule, ruleNamespace string) ([]*security.Rules, []string) {
+// isMatchEmpty reports whether a Match has no fields populated.
+// An empty match sent to ztunnel is skipped (match-none), not match-all.
+func isMatchEmpty(m *security.Match) bool {
+	return m == nil || protoconv.Equals(m, &security.Match{})
+}
+
+// hasEffectiveRules reports whether the policy has at least one group that will
+// fire at ztunnel. Groups with only empty matches are skipped by ztunnel and
+// will never trigger.
+func hasEffectiveRules(groups []*security.Group) bool {
+	for _, g := range groups {
+		if g == nil {
+			continue
+		}
+		// Empty Authz rule → Group with no clauses → match-all at ztunnel.
+		if len(g.Rules) == 0 {
+			return true
+		}
+		groupEffective := true
+		for _, clause := range g.Rules {
+			hasNonEmpty := false
+			for _, m := range clause.GetMatches() {
+				if !isMatchEmpty(m) {
+					hasNonEmpty = true
+					break
+				}
+			}
+			if !hasNonEmpty {
+				groupEffective = false
+				break
+			}
+		}
+		if groupEffective {
+			return true
+		}
+	}
+	return false
+}
+
+// handleRule converts a rule, and returns the HTTP attributes and the trust domain fields it cannot enforce.
+func handleRule(
+	action security.Action,
+	rule *v1beta1.Rule,
+	ruleNamespace string,
+	tdBundle trustdomain.Bundle,
+) ([]*security.Rules, []string, []string) {
 	l7RuleFound := false
 	httpMatch := sets.New[string]()
+	unsupportedTrustDomains := sets.New[string]()
 	toMatches := []*security.Match{}
 	for _, to := range rule.To {
 		op := to.GetOperation()
@@ -551,6 +642,7 @@ func handleRule(action security.Action, rule *v1beta1.Rule, ruleNamespace string
 		toMatches = append(toMatches, match)
 	}
 	fromMatches := []*security.Match{}
+	anySource := false
 	for _, from := range rule.From {
 		op := from.GetSource()
 		problems := httpSources(op)
@@ -565,8 +657,14 @@ func handleRule(action security.Action, rule *v1beta1.Rule, ruleNamespace string
 			NotNamespaces:      stringToMatch(op.GetNotNamespaces()),
 			ServiceAccounts:    stringToServiceAccountMatch(op.GetServiceAccounts(), ruleNamespace),
 			NotServiceAccounts: stringToServiceAccountMatch(op.GetNotServiceAccounts(), ruleNamespace),
-			Principals:         stringToMatch(op.GetPrincipals()),
-			NotPrincipals:      stringToMatch(op.GetNotPrincipals()),
+			Principals:         stringToMatch(tdBundle.ReplaceTrustDomainAliases(op.GetPrincipals())),
+			NotPrincipals:      stringToMatch(tdBundle.ReplaceTrustDomainAliases(op.GetNotPrincipals())),
+		}
+		if unsupported := applyTrustDomains(match, op, tdBundle); len(unsupported) > 0 {
+			unsupportedTrustDomains.InsertAll(unsupported...)
+			// ztunnel skips an empty match, which would disable a DENY. Without any constraint left,
+			// as can happen when only negated values are dropped, the source matches every peer.
+			anySource = anySource || isMatchEmpty(match)
 		}
 		fromMatches = append(fromMatches, match)
 	}
@@ -575,7 +673,8 @@ func handleRule(action security.Action, rule *v1beta1.Rule, ruleNamespace string
 	if len(toMatches) > 0 {
 		rules = append(rules, &security.Rules{Matches: toMatches})
 	}
-	if len(fromMatches) > 0 {
+	// Sources are OR-ed, so if one of them matches every peer there is no source restriction.
+	if len(fromMatches) > 0 && !anySource {
 		rules = append(rules, &security.Rules{Matches: fromMatches})
 	}
 	for _, when := range rule.When {
@@ -589,35 +688,149 @@ func handleRule(action security.Action, rule *v1beta1.Rule, ruleNamespace string
 		}
 		positiveMatch := &security.Match{
 			Namespaces:       whenMatch("source.namespace", when, false, stringToMatch),
-			Principals:       whenMatch("source.principal", when, false, stringToMatch),
+			Principals:       whenMatch("source.principal", when, false, aliasedPrincipals(tdBundle)),
 			SourceIps:        whenMatch("source.ip", when, false, stringToIP),
 			DestinationPorts: whenMatch("destination.port", when, false, stringToPort),
 			DestinationIps:   whenMatch("destination.ip", when, false, stringToIP),
 
 			NotNamespaces:       whenMatch("source.namespace", when, true, stringToMatch),
-			NotPrincipals:       whenMatch("source.principal", when, true, stringToMatch),
+			NotPrincipals:       whenMatch("source.principal", when, true, aliasedPrincipals(tdBundle)),
 			NotSourceIps:        whenMatch("source.ip", when, true, stringToIP),
 			NotDestinationPorts: whenMatch("destination.port", when, true, stringToPort),
 			NotDestinationIps:   whenMatch("destination.ip", when, true, stringToIP),
 		}
+		if when.Key == "source.trustDomain" {
+			pos, okPos := positiveTrustDomainMatches(tdBundle.ExpandTrustDomainAliases(when.Values))
+			neg, okNeg := trustDomainsToPrincipalMatches(tdBundle.ExpandTrustDomainAliases(when.NotValues))
+			// Expressible negated values can be kept, as that does not narrow a DENY.
+			positiveMatch.Principals, positiveMatch.NotPrincipals = pos, neg
+			if !okPos || !okNeg {
+				unsupportedTrustDomains.Insert(when.Key)
+				// ztunnel skips an empty match, which would disable a DENY.
+				if isMatchEmpty(positiveMatch) {
+					continue
+				}
+			}
+		}
 		rules = append(rules, &security.Rules{Matches: []*security.Match{positiveMatch}})
 	}
-	if action == security.Action_ALLOW && l7RuleFound {
-		// L7 policies never match for ALLOW
-		// For DENY they will always match, so it is more restrictive
+	if action == security.Action_ALLOW && (l7RuleFound || len(unsupportedTrustDomains) > 0) {
+		// L7 policies, and unsupported trust domain restrictions, never match for ALLOW
+		// For DENY, empty matches from L7 attributes are still emitted; ztunnel skips them (no-op).
 		rules = nil
 	}
 	// we will sort later, don't spend effort sorting now
-	return rules, httpMatch.UnsortedList()
+	return rules, httpMatch.UnsortedList(), unsupportedTrustDomains.UnsortedList()
 }
 
 var l4WhenAttributes = sets.New(
 	"source.ip",
 	"source.namespace",
 	"source.principal",
+	"source.trustDomain",
 	"destination.ip",
 	"destination.port",
 )
+
+// applyTrustDomains converts trust domain constraints to principal matches. It reports
+// constraints that cannot be enforced, so callers can omit ALLOW rules and avoid broadening DENY rules.
+func applyTrustDomains(m *security.Match, s *v1beta1.Source, tdBundle trustdomain.Bundle) []string {
+	var unsupported []string
+	if tds := s.GetTrustDomains(); len(tds) > 0 {
+		pm, ok := positiveTrustDomainMatches(tdBundle.ExpandTrustDomainAliases(tds))
+		// Principal values are OR-ed, so the trust domain can only be expressed when no principals are set,
+		// or by keeping the exact principals that belong to one of the trust domains.
+		switch {
+		case len(m.Principals) == 0:
+			m.Principals = pm
+		case ok:
+			if kept, intersected := intersectPrincipals(m.Principals, pm); intersected {
+				m.Principals = kept
+				break
+			}
+			ok = false
+		}
+		if !ok {
+			unsupported = append(unsupported, "trustDomains")
+		}
+	}
+	if ntds := s.GetNotTrustDomains(); len(ntds) > 0 {
+		pm, ok := trustDomainsToPrincipalMatches(tdBundle.ExpandTrustDomainAliases(ntds))
+		// NOT(any notPrincipals) AND NOT(any notTrustDomains) == NOT(any of the union).
+		m.NotPrincipals = append(m.NotPrincipals, pm...)
+		if !ok {
+			unsupported = append(unsupported, "notTrustDomains")
+		}
+	}
+	return unsupported
+}
+
+// intersectPrincipals keeps the exact principals whose trust domain matches one of the trust domain matches.
+// It returns false if the intersection cannot be expressed: a non-exact principal, or no principal left.
+func intersectPrincipals(principals, tdMatches []*security.StringMatch) ([]*security.StringMatch, bool) {
+	var kept []*security.StringMatch
+	for _, p := range principals {
+		exact, isExact := p.GetMatchType().(*security.StringMatch_Exact)
+		if !isExact {
+			return nil, false
+		}
+		// Trust domain matches are presence or a prefix, which hold for the principal if they hold for its trust domain.
+		for _, tm := range tdMatches {
+			var matches bool
+			switch t := tm.GetMatchType().(type) {
+			case *security.StringMatch_Presence:
+				matches = true
+			case *security.StringMatch_Prefix:
+				matches = strings.HasPrefix(exact.Exact, t.Prefix)
+			}
+			if matches {
+				kept = append(kept, p)
+				break
+			}
+		}
+	}
+	return kept, len(kept) > 0
+}
+
+// positiveTrustDomainMatches converts trust domain values of which one must match. If any of them cannot
+// be expressed, it returns false and a match for any identity: a superset of the values, which unlike
+// dropping them does not match plaintext peers.
+func positiveTrustDomainMatches(tds []string) ([]*security.StringMatch, bool) {
+	res, ok := trustDomainsToPrincipalMatches(tds)
+	if !ok {
+		return []*security.StringMatch{{MatchType: &security.StringMatch_Presence{}}}, false
+	}
+	return res, true
+}
+
+// trustDomainsToPrincipalMatches converts trust domain values into principal matches.
+// Values that cannot be expressed as a single principal match are skipped, and false is returned.
+func trustDomainsToPrincipalMatches(tds []string) ([]*security.StringMatch, bool) {
+	res := make([]*security.StringMatch, 0, len(tds))
+	ok := true
+	for _, td := range tds {
+		var sm *security.StringMatch
+		switch {
+		case td == "*":
+			sm = &security.StringMatch{MatchType: &security.StringMatch_Presence{}}
+		case strings.Contains(strings.TrimSuffix(td, "*"), "*"):
+			// Any other wildcard would require matching the middle of the principal.
+			ok = false
+			continue
+		case strings.HasSuffix(td, "*"):
+			if strings.Contains(td, "/") {
+				// A principal prefix cannot preserve the wildcard's component boundary.
+				ok = false
+				continue
+			}
+			sm = &security.StringMatch{MatchType: &security.StringMatch_Prefix{Prefix: strings.TrimSuffix(td, "*")}}
+		default:
+			sm = &security.StringMatch{MatchType: &security.StringMatch_Prefix{Prefix: td + "/"}}
+		}
+		res = append(res, sm)
+	}
+	return res, ok
+}
 
 func whenMatch[T any](s string, when *v1beta1.Condition, invert bool, f func(v []string) []T) []T {
 	if when.Key != s {
@@ -627,6 +840,13 @@ func whenMatch[T any](s string, when *v1beta1.Condition, invert bool, f func(v [
 		return f(when.NotValues)
 	}
 	return f(when.Values)
+}
+
+// aliasedPrincipals expands principals with the trust domain aliases, like sidecars do.
+func aliasedPrincipals(tdBundle trustdomain.Bundle) func([]string) []*security.StringMatch {
+	return func(v []string) []*security.StringMatch {
+		return stringToMatch(tdBundle.ReplaceTrustDomainAliases(v))
+	}
 }
 
 func stringToMatch(rules []string) []*security.StringMatch {

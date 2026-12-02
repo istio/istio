@@ -5953,6 +5953,18 @@ func TestValidateAuthorizationPolicy(t *testing.T) {
 			valid:   true,
 			Warning: false,
 		},
+		{
+			name: "deny with only trust domains is a TCP rule, no warning",
+			in: &security_beta.AuthorizationPolicy{
+				Action: security_beta.AuthorizationPolicy_DENY,
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{TrustDomains: []string{"td"}}}}},
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{NotTrustDomains: []string{"td"}}}}},
+				},
+			},
+			valid:   true,
+			Warning: false,
+		},
 	}
 
 	for _, c := range cases {
