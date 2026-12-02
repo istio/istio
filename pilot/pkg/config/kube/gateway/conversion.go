@@ -57,6 +57,7 @@ import (
 	"istio.io/istio/pkg/config/schema/kind"
 	schematypes "istio.io/istio/pkg/config/schema/kubetypes"
 	"istio.io/istio/pkg/config/security"
+	"istio.io/istio/pkg/config/validation"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/proto"
@@ -1573,6 +1574,14 @@ func createHeadersFilter(filter *k8s.HTTPHeaderFilter) (*istio.Headers_HeaderOpe
 			return nil, &ConfigError{
 				Reason:  InvalidFilter,
 				Message: fmt.Sprintf("header %q value contains invalid characters", h.Name),
+			}
+		}
+		// Envoy parses header values as format strings (%VAR% operators, %% escapes) and rejects the whole
+		// RouteConfiguration when the syntax is invalid, so apply the same check VirtualService already does.
+		if err := validation.ValidateHTTPHeaderValue(h.Value); err != nil {
+			return nil, &ConfigError{
+				Reason:  InvalidFilter,
+				Message: fmt.Sprintf("header %q value is invalid: %v", h.Name, err),
 			}
 		}
 	}
