@@ -26,6 +26,7 @@ import (
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/analysis/diag"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -38,6 +39,9 @@ type Task func(entry cacheEntry)
 type WorkerQueue interface {
 	// Push a task.
 	Push(target Resource, controller *Controller, context any)
+	// PushObject pushes a task which writes onto obj, the object the status was computed from, rather than the
+	// object retrieved from the store.
+	PushObject(target Resource, controller *Controller, context any, obj *config.Config)
 	// Run the loop until a signal on the context
 	Run(ctx context.Context)
 	// Delete a task
@@ -49,6 +53,10 @@ type cacheEntry struct {
 	cacheResource Resource
 	// the perControllerStatus represents the latest version of the ResourceStatus
 	perControllerStatus map[*Controller]any
+	// object, if set, is the object to write status onto. Otherwise, the object is retrieved from the store.
+	object *config.Config
+	// objectController is the controller that pushed object.
+	objectController *Controller
 }
 
 type lockResource struct {
@@ -77,18 +85,31 @@ type WorkQueue struct {
 }
 
 func (wq *WorkQueue) Push(target Resource, ctl *Controller, progress any) {
+	wq.PushObject(target, ctl, progress, nil)
+}
+
+func (wq *WorkQueue) PushObject(target Resource, ctl *Controller, progress any, obj *config.Config) {
 	wq.lock.Lock()
 	key := convert(target)
 	if item, inqueue := wq.cache[key]; inqueue {
 		// The object may have been updated since it was queued. Carry the newer resource forward,
 		// otherwise the worker compares a stale generation against the live object and drops the write.
 		item.cacheResource = target
+		if obj != nil && item.object != nil && (item.objectController == ctl || item.object.ResourceVersion == obj.ResourceVersion) {
+			item.object, item.objectController = obj, ctl
+		} else {
+			// Controllers pushed different versions of the object. Writing onto an older one would conflict and drop
+			// the status of controllers that already observed the newer one, as they won't push again. Use the store.
+			item.object, item.objectController = nil, nil
+		}
 		item.perControllerStatus[ctl] = progress
 		wq.cache[key] = item
 	} else {
 		wq.cache[key] = cacheEntry{
 			cacheResource:       target,
 			perControllerStatus: map[*Controller]any{ctl: progress},
+			object:              obj,
+			objectController:    ctl,
 		}
 		wq.tasks = append(wq.tasks, key)
 	}
@@ -99,7 +120,7 @@ func (wq *WorkQueue) Push(target Resource, ctl *Controller, progress any) {
 }
 
 // Pop returns the first item in the queue not in exclusion, along with it's latest progress
-func (wq *WorkQueue) Pop(exclusion sets.Set[lockResource]) (target Resource, progress map[*Controller]any) {
+func (wq *WorkQueue) Pop(exclusion sets.Set[lockResource]) (target Resource, progress map[*Controller]any, obj *config.Config) {
 	wq.lock.Lock()
 	defer wq.lock.Unlock()
 	for i := 0; i < len(wq.tasks); i++ {
@@ -108,12 +129,12 @@ func (wq *WorkQueue) Pop(exclusion sets.Set[lockResource]) (target Resource, pro
 			t, ok := wq.cache[wq.tasks[i]]
 			wq.tasks = append(wq.tasks[:i], wq.tasks[i+1:]...)
 			if !ok {
-				return Resource{}, nil
+				return Resource{}, nil, nil
 			}
-			return t.cacheResource, t.perControllerStatus
+			return t.cacheResource, t.perControllerStatus, t.object
 		}
 	}
-	return Resource{}, nil
+	return Resource{}, nil, nil
 }
 
 func (wq *WorkQueue) Length() int {
@@ -167,6 +188,11 @@ func (wp *WorkerPool) Push(target Resource, controller *Controller, context any)
 	wp.maybeAddWorker()
 }
 
+func (wp *WorkerPool) PushObject(target Resource, controller *Controller, context any, obj *config.Config) {
+	wp.q.PushObject(target, controller, context, obj)
+	wp.maybeAddWorker()
+}
+
 func (wp *WorkerPool) Run(ctx context.Context) {
 	context.AfterFunc(ctx, func() {
 		wp.lock.Lock()
@@ -194,7 +220,7 @@ func (wp *WorkerPool) maybeAddWorker() {
 				return
 			}
 
-			target, perControllerWork := wp.q.Pop(wp.currentlyWorking)
+			target, perControllerWork, obj := wp.q.Pop(wp.currentlyWorking)
 
 			if target == (Resource{}) {
 				// could have been deleted, or could be no items in queue not currently worked on
@@ -205,7 +231,14 @@ func (wp *WorkerPool) maybeAddWorker() {
 			wp.currentlyWorking.Insert(convert(target))
 			wp.lock.Unlock()
 			// work should be done without holding the lock
-			cfg := wp.get(target)
+			cfg := obj
+			if cfg != nil {
+				// The generation check below always passes for a pushed object, since target was pushed along with it.
+				// Copy, so writing the status below does not modify the pushed object.
+				cfg = ptr.Of(*cfg)
+			} else {
+				cfg = wp.get(target)
+			}
 			if cfg != nil {
 				// Check that generation matches
 				if strconv.FormatInt(cfg.Generation, 10) == target.Generation {

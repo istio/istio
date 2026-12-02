@@ -122,6 +122,13 @@ func (c *Controller) EnqueueStatusUpdateResource(context any, target Resource) {
 	c.workers.Push(target, c, context)
 }
 
+// EnqueueStatusUpdateObject is like EnqueueStatusUpdateResource, but the status is written onto obj, the object
+// it was computed from, instead of the object retrieved from the store. The store may not have observed obj yet.
+// The write is conditional on obj's resourceVersion, so a stale obj results in a conflict rather than lost updates.
+func (c *Controller) EnqueueStatusUpdateObject(context any, target Resource, obj *config.Config) {
+	c.workers.PushObject(target, c, context, obj)
+}
+
 func (c *Controller) Delete(r Resource) {
 	c.workers.Delete(r)
 }

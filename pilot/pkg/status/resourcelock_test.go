@@ -164,9 +164,50 @@ func TestWorkQueuePushUpdatesGeneration(t *testing.T) {
 	gen2.Generation = "2"
 	wq.Push(gen2, ctl, "status for generation 2")
 
-	target, progress := wq.Pop(sets.New[lockResource]())
+	target, progress, _ := wq.Pop(sets.New[lockResource]())
 	g.Expect(target.Generation).To(Equal("2"))
 	g.Expect(progress[ctl]).To(Equal("status for generation 2"))
+}
+
+// TestWorkQueuePushObject verifies which object a coalesced status update is written onto.
+func TestWorkQueuePushObject(t *testing.T) {
+	res := Resource{
+		GroupVersionResource: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "backendtlspolicies"},
+		Namespace:            "default",
+		Name:                 "policy",
+		Generation:           "1",
+	}
+	a, b := &Controller{}, &Controller{}
+	obj := func(rv string) *config.Config {
+		return &config.Config{Meta: config.Meta{ResourceVersion: rv}}
+	}
+	type push struct {
+		ctl *Controller
+		obj *config.Config
+	}
+	cases := []struct {
+		name   string
+		pushes []push
+		want   *config.Config
+	}{
+		{"same controller, newer object", []push{{a, obj("1")}, {a, obj("2")}}, obj("2")},
+		{"other controller, same object", []push{{a, obj("1")}, {b, obj("1")}}, obj("1")},
+		// Writing onto either object could drop the other controller's status, so use the store.
+		{"other controller, other object", []push{{a, obj("2")}, {b, obj("1")}}, nil},
+		{"stays on the store", []push{{a, obj("1")}, {b, obj("2")}, {a, obj("2")}}, nil},
+		{"push without object", []push{{a, obj("1")}, {b, nil}}, nil},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			wq := WorkQueue{cache: map[lockResource]cacheEntry{}}
+			for _, p := range tt.pushes {
+				wq.PushObject(res, p.ctl, nil, p.obj)
+			}
+			_, _, got := wq.Pop(sets.New[lockResource]())
+			g.Expect(got).To(Equal(tt.want))
+		})
+	}
 }
 
 // TestWorkerPoolSkipsStaleGeneration verifies the guard that stops a status computed for an old

@@ -23,6 +23,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"istio.io/istio/pilot/pkg/config/kube/crdclient"
+	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/schema/gvk"
 	schematypes "istio.io/istio/pkg/config/schema/kubetypes"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
@@ -177,7 +180,7 @@ func reconcileStatus[I controllers.Object, IS any](
 		var empty IS
 		wanted = &empty
 	}
-	enqueueStatus(statusWriter, desired.Obj, wanted)
+	enqueueStatus(statusWriter, desired.Obj, wanted, event == controllers.EventDelete)
 	log.Debugf("Enqueued status update for %v %v: %v", desired.ResourceName(), desired.Obj.GetResourceVersion(), wanted)
 }
 
@@ -185,14 +188,27 @@ func ownsStatus(watcher revisions.TagWatcher, obj controllers.Object) bool {
 	return watcher.IsMine(metav1.ObjectMeta{Namespace: obj.GetNamespace(), Name: obj.GetName(), Labels: obj.GetLabels()})
 }
 
-func enqueueStatus[T any](sw Queue, obj controllers.Object, ws T) {
-	// TODO: this is a bit awkward since the status controller is reading from crdstore. I suppose it works -- it just means
-	// we cannot remove Gateway API types from there.
+// objectQueue is a Queue that can write status onto the object it was computed from.
+type objectQueue interface {
+	EnqueueStatusUpdateObject(context any, target Resource, obj *config.Config)
+}
+
+func enqueueStatus(sw Queue, obj controllers.Object, ws any, deleted bool) {
 	res := Resource{
 		GroupVersionResource: schematypes.GvrFromObject(obj),
 		Namespace:            obj.GetNamespace(),
 		Name:                 obj.GetName(),
 		Generation:           strconv.FormatInt(obj.GetGeneration(), 10),
+	}
+	// Write onto the object the status was computed from, rather than having the Manager read it from crdclient.
+	// crdclient is a separate cache that may not have observed this object yet, which would drop the write.
+	// On deletion, our snapshot is likely outdated and no further event will follow, so use the store instead.
+	if oq, ok := sw.(objectQueue); ok && !deleted {
+		if k, ok := gvk.FromGVR(res.GroupVersionResource); ok {
+			cfg := crdclient.TranslateObject(obj, k, "")
+			oq.EnqueueStatusUpdateObject(ws, res, &cfg)
+			return
+		}
 	}
 	sw.EnqueueStatusUpdateResource(ws, res)
 }

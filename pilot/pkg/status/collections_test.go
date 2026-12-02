@@ -18,10 +18,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/revisions"
 	"istio.io/istio/pkg/test"
@@ -79,6 +82,47 @@ func TestStatusReplayOnTagChange(t *testing.T) {
 	tw.notify(true)
 	assert.Equal(t, second.values(), []string{"desired", "desired"})
 	assert.Equal(t, first.values(), []string{"desired"})
+}
+
+// TestStatusWrittenOntoComputedObject is a regression test for status being dropped when the store, which is a separate
+// cache from the status collection, has not observed the object yet.
+func TestStatusWrittenOntoComputedObject(t *testing.T) {
+	stop := test.NewStop(t)
+	tw := &replayTagWatcher{}
+	tw.owned.Store(true)
+	collections := NewStatusCollections(tw, stop)
+
+	written := make(chan config.Config, 1)
+	mgr := &Manager{workers: NewWorkerPool(func(c *config.Config) {
+		written <- *c
+	}, func(Resource) *config.Config {
+		return nil
+	}, 10)}
+	mgr.Start(stop)
+
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "route", ResourceVersion: "5", Generation: 2}}
+	desired := gatewayv1.HTTPRouteStatus{RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{{
+		ParentRef:      gatewayv1.ParentReference{Name: "gateway"},
+		ControllerName: "istio.io/test",
+	}}}}
+	type objectStatus = krt.ObjectWithStatus[*gatewayv1.HTTPRoute, gatewayv1.HTTPRouteStatus]
+	statuses := krt.NewMutableCollection(nil, []objectStatus{{Obj: route, Status: desired}}, krt.WithStop(stop))
+	RegisterStatus(collections, statuses.AsCollection(), func(r *gatewayv1.HTTPRoute) gatewayv1.HTTPRouteStatus { return r.Status })
+
+	collections.SetQueue(mgr.CreateGenericController(func(s Manipulator, context any) {
+		s.SetInner(context)
+	}))
+	tw.notify(true)
+
+	var got config.Config
+	select {
+	case got = <-written:
+	case <-time.After(10 * time.Second):
+		t.Fatal("status was not written")
+	}
+	assert.Equal(t, got.ResourceVersion, "5")
+	assert.Equal(t, got.Status, any(&desired))
+	assert.Equal(t, route.Status, gatewayv1.HTTPRouteStatus{})
 }
 
 type replayTagWatcher struct {
