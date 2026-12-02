@@ -318,11 +318,8 @@ func buildWaypointTLSContext(opts *buildClusterOpts, tls *networking.ClientTLSSe
 	case networking.ClientTLSSettings_ISTIO_MUTUAL:
 		// not supported (?)
 		return nil
-	case networking.ClientTLSSettings_SIMPLE:
+	case networking.ClientTLSSettings_SIMPLE, networking.ClientTLSSettings_MUTUAL:
 		tlsContext, err = constructUpstreamTLS(opts, tls, opts.mutable, false)
-
-	case networking.ClientTLSSettings_MUTUAL:
-		tlsContext, err = constructUpstreamTLS(opts, tls, opts.mutable, true)
 	}
 	if err != nil {
 		log.Errorf("failed to build Upstream TLSContext: %s", err.Error())
