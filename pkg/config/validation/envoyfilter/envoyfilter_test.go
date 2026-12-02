@@ -653,6 +653,26 @@ func TestValidateEnvoyFilter(t *testing.T) {
 				},
 			},
 		}, error: "Envoy filter: filter match has no name to match on"},
+		{name: "waypoint with filter match and invalid applyTo", in: &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: networking.EnvoyFilter_CLUSTER,
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						Context: networking.EnvoyFilter_WAYPOINT,
+						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Waypoint{
+							Waypoint: &networking.EnvoyFilter_WaypointMatch{
+								Filter: &networking.EnvoyFilter_WaypointMatch_FilterMatch{
+									Name: wellknown.HTTPConnectionManager,
+								},
+							},
+						},
+					},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_REMOVE,
+					},
+				},
+			},
+		}, error: "Envoy filter: applyTo for CLUSTER cannot have waypoint filter match"},
 		{name: "waypoint with sub filter match and invalid applyTo", in: &networking.EnvoyFilter{
 			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
 				{

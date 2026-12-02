@@ -147,6 +147,14 @@ func validateEnvoyFilter(cfg config.Config, errs Validation) (Warning, error) {
 						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
 						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetSubFilter().GetName()))
 					} else {
+						if cp.ApplyTo != networking.EnvoyFilter_LISTENER &&
+							cp.ApplyTo != networking.EnvoyFilter_FILTER_CHAIN &&
+							cp.ApplyTo != networking.EnvoyFilter_NETWORK_FILTER &&
+							cp.ApplyTo != networking.EnvoyFilter_HTTP_FILTER {
+							errs = validation.AppendValidation(errs,
+								fmt.Errorf("Envoy filter: applyTo for %v cannot have waypoint filter match", cp.ApplyTo)) // nolint: stylecheck
+							continue
+						}
 						errs = validation.AppendValidation(errs, validateListenerMatchName(wp.Filter.GetName()))
 					}
 				}
