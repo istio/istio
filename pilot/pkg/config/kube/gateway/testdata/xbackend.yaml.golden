@@ -233,8 +233,6 @@ spec:
       tls:
         mode: SIMPLE
         sni: cross.example.net
-        subjectAltNames:
-        - cross.example.net
 ---
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
@@ -253,8 +251,6 @@ spec:
         credentialName: configmap://default/auth-cert
         mode: SIMPLE
         sni: auth.example.com
-        subjectAltNames:
-        - auth.example.com
 ---
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
@@ -272,8 +268,6 @@ spec:
       tls:
         mode: SIMPLE
         sni: google.com
-        subjectAltNames:
-        - google.com
 ---
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
@@ -291,6 +285,4 @@ spec:
       tls:
         mode: SIMPLE
         sni: shared.example.net
-        subjectAltNames:
-        - shared.example.net
 ---

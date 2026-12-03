@@ -245,7 +245,7 @@ var (
 
 	EnableGatewayAPITLSHostnameValidation = env.Register(
 		"ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION",
-		true,
+		false,
 		"If enabled, verify the backend certificate against validation.hostname for BackendTLSPolicy and XBackend when no subjectAltNames are specified.",
 	).Get()
 )

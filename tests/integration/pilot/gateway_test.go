@@ -325,7 +325,8 @@ spec:
 		}
 		call(check.And(check.OK(), check.SNI("server.default.svc")))
 
-		// The backend certificate is not valid for the policy hostname, so the connection must fail.
+		// ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION defaults to false on this branch, so the hostname is only used as SNI
+		// and a certificate that is not valid for it is still accepted.
 		t.ConfigIstio().YAML(apps.Namespace.Name(), `
 apiVersion: gateway.networking.k8s.io/v1
 kind: BackendTLSPolicy
@@ -343,7 +344,7 @@ spec:
       name: auth-cert
     hostname: mismatch.example.com
 `).ApplyOrFail(t)
-		call(check.Or(check.Status(500), check.Status(502), check.Status(503), check.Status(504)))
+		call(check.And(check.OK(), check.SNI("mismatch.example.com")))
 	})
 	t.NewSubTest("backend-tls-section-name").Run(func(t framework.TestContext) {
 		ca := file.AsStringOrFail(t, filepath.Join(env.IstioSrc, "tests/testdata/certs/dns/root-cert.pem"))
