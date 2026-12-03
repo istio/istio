@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextensions
 
 import "istio.io/istio/pkg/monitoring"
 
 // Const strings for label value.
 const (
+	// Extension type label values.
+	wasmExtensionType = "wasm"
+
 	// For remote fetch metric.
 	fetchSuccess     = "success"
 	downloadFailure  = "download_failure"
@@ -34,31 +37,32 @@ const (
 )
 
 var (
-	hitTag    = monitoring.CreateLabel("hit")
-	resultTag = monitoring.CreateLabel("result")
+	extensionTypeTag = monitoring.CreateLabel("extension_type")
+	hitTag           = monitoring.CreateLabel("hit")
+	resultTag        = monitoring.CreateLabel("result")
 
-	wasmCacheEntries = monitoring.NewGauge(
-		"wasm_cache_entries",
+	trafficExtensionCacheEntries = monitoring.NewGauge(
+		"traffic_extension_cache_entries",
 		"number of Wasm remote fetch cache entries.",
 	)
 
-	wasmCacheLookupCount = monitoring.NewSum(
-		"wasm_cache_lookup_count",
+	trafficExtensionCacheLookupCount = monitoring.NewSum(
+		"traffic_extension_cache_lookup_count",
 		"number of Wasm remote fetch cache lookups.",
 	)
 
-	wasmRemoteFetchCount = monitoring.NewSum(
-		"wasm_remote_fetch_count",
+	trafficExtensionRemoteFetchCount = monitoring.NewSum(
+		"traffic_extension_remote_fetch_count",
 		"number of Wasm remote fetches and results, including success, download failure, and checksum mismatch.",
 	)
 
-	wasmConfigConversionCount = monitoring.NewSum(
-		"wasm_config_conversion_count",
+	trafficExtensionConfigConversionCount = monitoring.NewSum(
+		"traffic_extension_config_conversion_count",
 		"number of Wasm config conversions and results, including success, no remote load, marshal failure, remote fetch failure, miss remote fetch hint.",
 	)
 
-	wasmConfigConversionDuration = monitoring.NewDistribution(
-		"wasm_config_conversion_duration",
+	trafficExtensionConfigConversionDuration = monitoring.NewDistribution(
+		"traffic_extension_config_conversion_duration",
 		"Total time in milliseconds istio-agent spends on converting remote load in Wasm config.",
 		[]float64{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384},
 	)

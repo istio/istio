@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextensions
 
 import (
 	"fmt"
@@ -95,9 +95,9 @@ func createNetworkDefaultFilter(name string, failOpen bool) (*anypb.Any, error) 
 	return anypb.New(ec)
 }
 
-// MaybeConvertWasmExtensionConfig converts any presence of module remote download to local file.
+// MaybeConvertExtensionConfig converts any presence of module remote download to local file.
 // It downloads the Wasm module and stores the module locally in the file system.
-func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error {
+func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
 	var wg sync.WaitGroup
 
 	numResources := len(resources)
@@ -106,7 +106,7 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 
 	startTime := time.Now()
 	defer func() {
-		wasmConfigConversionDuration.Record(float64(time.Since(startTime).Milliseconds()))
+		trafficExtensionConfigConversionDuration.With(extensionTypeTag.Value(wasmExtensionType)).Record(float64(time.Since(startTime).Milliseconds()))
 	}()
 
 	for i := 0; i < numResources; i++ {
@@ -114,8 +114,8 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 			defer wg.Done()
 			extConfig, wasmHTTPConfig, wasmNetworkConfig, err := tryUnmarshal(resources[i])
 			if err != nil {
-				wasmConfigConversionCount.
-					With(resultTag.Value(unmarshalFailure)).
+				trafficExtensionConfigConversionCount.
+					With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(unmarshalFailure)).
 					Increment()
 				convertErrs[i] = err
 				return
@@ -124,8 +124,8 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 			if extConfig == nil || (wasmHTTPConfig == nil && wasmNetworkConfig == nil) {
 				// If there is no config, it is not wasm config.
 				// Let's bypass the ECDS resource.
-				wasmConfigConversionCount.
-					With(resultTag.Value(noRemoteLoad)).
+				trafficExtensionConfigConversionCount.
+					With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(noRemoteLoad)).
 					Increment()
 				return
 			}
@@ -137,7 +137,7 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 					if failOpen {
 						rbacFilter = "allow"
 					}
-					wasmLog.Errorf("error in converting the wasm config to local: %v. applying %s RBAC filter", err, rbacFilter)
+					trafficextensionLog.Errorf("error in converting the wasm config to local: %v. applying %s RBAC filter", err, rbacFilter)
 					// Use NOOP filter because the download failed.
 					// nolint: staticcheck // FailOpen deprecated
 					newExtensionConfig, err = createHTTPDefaultFilter(extConfig.GetName(), failOpen)
@@ -157,7 +157,7 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 					if failOpen {
 						rbacFilter = "allow"
 					}
-					wasmLog.Errorf("error in converting the wasm config to local: %v. applying %s RBAC filter", err, rbacFilter)
+					trafficextensionLog.Errorf("error in converting the wasm config to local: %v. applying %s RBAC filter", err, rbacFilter)
 
 					// Use NOOP filter because the download failed.
 					newExtensionConfig, err = createNetworkDefaultFilter(extConfig.GetName(), failOpen)
@@ -176,7 +176,7 @@ func MaybeConvertWasmExtensionConfig(resources []*anypb.Any, cache Cache) error 
 	wg.Wait()
 	err := multierror.Append(istiomultierror.New(), convertErrs...).ErrorOrNil()
 	if err != nil {
-		wasmLog.Errorf("error in applying failopen rbac config: %v", err)
+		trafficextensionLog.Errorf("error in applying failopen rbac config: %v", err)
 	}
 	return err
 }
@@ -242,12 +242,12 @@ func tryUnmarshal(resource *anypb.Any) (*core.TypedExtensionConfig, *httpwasm.Wa
 			}
 		} else {
 			// This is not a Wasm filter.
-			wasmLog.Debugf("typed extension config %+v does not contain wasm http filter", typedStruct)
+			trafficextensionLog.Debugf("typed extension config %+v does not contain wasm http filter", typedStruct)
 			return nil, nil, nil, nil
 		}
 	default:
 		// This is not a Wasm filter.
-		wasmLog.Debugf("cannot find typed config or typed struct in %+v", ec)
+		trafficextensionLog.Debugf("cannot find typed config or typed struct in %+v", ec)
 		return nil, nil, nil, nil
 	}
 
@@ -258,7 +258,7 @@ func tryUnmarshal(resource *anypb.Any) (*core.TypedExtensionConfig, *httpwasm.Wa
 				return nil, nil, nil, fmt.Errorf("no remote and local load found in Wasm Network filter %+v", wasmNetworkFilterConfig)
 			}
 			// This has a local Wasm. Let's bypass it.
-			wasmLog.Debugf("no remote load found in Wasm Network filter %+v", wasmNetworkFilterConfig)
+			trafficextensionLog.Debugf("no remote load found in Wasm Network filter %+v", wasmNetworkFilterConfig)
 			return nil, nil, nil, nil
 		}
 		return ec, nil, wasmNetworkFilterConfig, nil
@@ -268,7 +268,7 @@ func tryUnmarshal(resource *anypb.Any) (*core.TypedExtensionConfig, *httpwasm.Wa
 			return nil, nil, nil, fmt.Errorf("no remote and local load found in Wasm HTTP filter %+v", wasmHTTPFilterConfig)
 		}
 		// This has a local Wasm. Let's bypass it.
-		wasmLog.Debugf("no remote load found in Wasm HTTP filter %+v", wasmHTTPFilterConfig)
+		trafficextensionLog.Debugf("no remote load found in Wasm HTTP filter %+v", wasmHTTPFilterConfig)
 		return nil, nil, nil, nil
 	}
 
@@ -278,8 +278,8 @@ func tryUnmarshal(resource *anypb.Any) (*core.TypedExtensionConfig, *httpwasm.Wa
 func convertHTTPWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmHTTPFilterConfig *httpwasm.Wasm, cache Cache) (*anypb.Any, error) {
 	status := conversionSuccess
 	defer func() {
-		wasmConfigConversionCount.
-			With(resultTag.Value(status)).
+		trafficExtensionConfigConversionCount.
+			With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(status)).
 			Increment()
 	}()
 
@@ -296,7 +296,7 @@ func convertHTTPWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmH
 		return nil, fmt.Errorf("failed to marshal new wasm HTTP filter %+v to protobuf Any: %w", wasmHTTPFilterConfig, err)
 	}
 	ec.TypedConfig = wasmTypedConfig
-	wasmLog.Debugf("new extension config resource %+v", ec)
+	trafficextensionLog.Debugf("new extension config resource %+v", ec)
 
 	nec, err := anypb.New(ec)
 	if err != nil {
@@ -312,8 +312,8 @@ func convertHTTPWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmH
 func convertNetworkWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmNetworkFilterConfig *networkwasm.Wasm, cache Cache) (*anypb.Any, error) {
 	status := conversionSuccess
 	defer func() {
-		wasmConfigConversionCount.
-			With(resultTag.Value(status)).
+		trafficExtensionConfigConversionCount.
+			With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(status)).
 			Increment()
 	}()
 
@@ -329,7 +329,7 @@ func convertNetworkWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wa
 		return nil, fmt.Errorf("failed to marshal new wasm Network filter %+v to protobuf Any: %w", wasmNetworkFilterConfig, err)
 	}
 	ec.TypedConfig = wasmTypedConfig
-	wasmLog.Debugf("new extension config resource %+v", ec)
+	trafficextensionLog.Debugf("new extension config resource %+v", ec)
 
 	nec, err := anypb.New(ec)
 	if err != nil {

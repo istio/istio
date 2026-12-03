@@ -93,7 +93,7 @@ meshConfig:
         text: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %FILTER_STATE(upstream_peer)% %FILTER_STATE(downstream_peer)%\n"
 `
 	cfg.RemoteClusterValues = cfg.ControlPlaneValues
-	cfg.Values["global.logging.level"] = "xdsproxy:debug,wasm:debug"
+	cfg.Values["global.logging.level"] = "xdsproxy:debug,trafficextension:debug"
 }
 
 // SetupSuite set up echo app for stats testing.

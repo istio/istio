@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextensions
 
 import (
 	"archive/tar"
@@ -65,7 +65,7 @@ func (o ImageFetcherOption) String() string {
 type ImageFetcher struct {
 	fetchOpts []remote.Option
 	// allowInsecureHTTPDowngrade mirrors ImageFetcherOption.Insecure: whether the operator has
-	// explicitly allowlisted this registry (via WASM_INSECURE_REGISTRIES) to be accessed without
+	// explicitly allowlisted this registry (via TRAFFIC_EXTENSION_INSECURE_REGISTRIES) to be accessed without
 	// transport security. This is what gates PrepareFetch's HTTPS-to-HTTP retry.
 	allowInsecureHTTPDowngrade bool
 }
@@ -214,7 +214,7 @@ func (o *ImageFetcher) PrepareFetch(url string) (binaryFetcher func() ([]byte, e
 		err = fmt.Errorf("could not parse url in image reference: %v", err)
 		return binaryFetcher, actualDigest, err
 	}
-	wasmLog.Infof("fetching image %s from registry %s with tag %s", ref.Context().RepositoryStr(),
+	trafficextensionLog.Infof("fetching image %s from registry %s with tag %s", ref.Context().RepositoryStr(),
 		ref.Context().RegistryStr(), ref.Identifier())
 
 	// Fallback to a plaintext HTTP request, inspired by helm's registry client
@@ -223,7 +223,7 @@ func (o *ImageFetcher) PrepareFetch(url string) (binaryFetcher func() ([]byte, e
 	// already allowlisted as insecure, never on the base of the registry's response alone.
 	desc, err := remote.Get(ref, o.fetchOpts...)
 	if shouldRetryPlaintext(o.allowInsecureHTTPDowngrade, err) {
-		wasmLog.Infof("fetching image with plain text from %s", url)
+		trafficextensionLog.Infof("fetching image with plain text from %s", url)
 		ref, err = name.ParseReference(url, name.Insecure)
 		if err == nil {
 			desc, err = remote.Get(ref, o.fetchOpts...)
