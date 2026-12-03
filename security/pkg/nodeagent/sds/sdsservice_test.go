@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	cryptomb "github.com/envoyproxy/go-control-plane/contrib/envoy/extensions/private_key_providers/cryptomb/v3alpha"
+	qat "github.com/envoyproxy/go-control-plane/contrib/envoy/extensions/private_key_providers/qat/v3alpha"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/google/go-cmp/cmp"
@@ -377,6 +378,114 @@ func TestRootSecretWithoutMountedCRL(t *testing.T) {
 			ctx := secret.GetValidationContext()
 			if string(ctx.GetTrustedCa().GetInlineBytes()) != "ca bytes" || ctx.GetCrl() != nil {
 				t.Fatalf("unexpected CA validation context: %v", ctx)
+			}
+		})
+	}
+}
+
+func TestToEnvoySecretPrivateKeyProviderPollDelay(t *testing.T) {
+	cases := []struct {
+		name             string
+		pkp              *meshconfig.PrivateKeyProvider
+		wantProviderName string
+		wantPollDelay    *durationpb.Duration
+	}{
+		{
+			name: "qat with nil poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{
+					Qat: &meshconfig.PrivateKeyProvider_QAT{},
+				},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "qat with nil config",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "qat with seconds and nanos poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{
+					Qat: &meshconfig.PrivateKeyProvider_QAT{
+						PollDelay: &durationpb.Duration{Seconds: 1, Nanos: 5000000},
+					},
+				},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    &durationpb.Duration{Seconds: 1, Nanos: 5000000},
+		},
+		{
+			name: "cryptomb with nil poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{
+					Cryptomb: &meshconfig.PrivateKeyProvider_CryptoMb{},
+				},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "cryptomb with nil config",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "cryptomb with seconds and nanos poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{
+					Cryptomb: &meshconfig.PrivateKeyProvider_CryptoMb{
+						PollDelay: &durationpb.Duration{Seconds: 2, Nanos: 1000000},
+					},
+				},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    &durationpb.Duration{Seconds: 2, Nanos: 1000000},
+		},
+	}
+
+	item := &ca2.SecretItem{
+		ResourceName:     testResourceName,
+		CertificateChain: fakeCertificateChain,
+		PrivateKey:       fakePrivateKey,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := toEnvoySecret(item, "", tc.pkp)
+			pkp := secret.GetTlsCertificate().GetPrivateKeyProvider()
+			if pkp == nil {
+				t.Fatal("expect private key provider in secret")
+			}
+			if pkp.GetProviderName() != tc.wantProviderName {
+				t.Fatalf("got provider %q, want %q", pkp.GetProviderName(), tc.wantProviderName)
+			}
+			var gotPollDelay *durationpb.Duration
+			switch tc.wantProviderName {
+			case "qat":
+				var cfg qat.QatPrivateKeyMethodConfig
+				if err := pkp.GetTypedConfig().UnmarshalTo(&cfg); err != nil {
+					t.Fatalf("failed to unmarshal qat config: %v", err)
+				}
+				gotPollDelay = cfg.GetPollDelay()
+			case "cryptomb":
+				var cfg cryptomb.CryptoMbPrivateKeyMethodConfig
+				if err := pkp.GetTypedConfig().UnmarshalTo(&cfg); err != nil {
+					t.Fatalf("failed to unmarshal cryptomb config: %v", err)
+				}
+				gotPollDelay = cfg.GetPollDelay()
+			}
+			if (gotPollDelay == nil) != (tc.wantPollDelay == nil) ||
+				(gotPollDelay != nil && (gotPollDelay.GetSeconds() != tc.wantPollDelay.GetSeconds() || gotPollDelay.GetNanos() != tc.wantPollDelay.GetNanos())) {
+				t.Fatalf("got poll delay %v, want %v", gotPollDelay, tc.wantPollDelay)
 			}
 		})
 	}
