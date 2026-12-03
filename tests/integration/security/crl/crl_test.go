@@ -66,8 +66,8 @@ func TestPluggedInCACRL(t *testing.T) {
 			opts.Check = check.Error()
 			t.Logf("testing mTLS call after CRL update, expecting failure")
 			retry.UntilSuccessOrFail(t, func() error {
-				client.CallOrFail(t, opts)
-				return nil
+				_, err := client.Call(opts)
+				return err
 			})
 
 			// removing CRL
@@ -80,8 +80,8 @@ func TestPluggedInCACRL(t *testing.T) {
 			util.WaitForCRLUpdate(t, []string{clientNS.Name(), serverNS.Name()}, bundles, apps.All.Instances()...)
 			opts.Check = nil
 			retry.UntilSuccessOrFail(t, func() error {
-				client.CallOrFail(t, opts)
-				return nil
+				_, err := client.Call(opts)
+				return err
 			})
 		})
 }

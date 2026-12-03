@@ -62,6 +62,17 @@ type RootBundle struct {
 	rootKey     *rsa.PrivateKey
 	rootCertPEM []byte
 	bundles     map[string]*IABundle // keyed by cluster name
+
+	allIntermediateCRLs bool
+}
+
+// Option configures GenerateCaCerts.
+type Option func(*RootBundle)
+
+// WithAllIntermediateCRLs puts every cluster's intermediate CRL in each cluster's CRL, so workloads
+// can validate certs issued by another cluster's intermediate. By default only the local one is included.
+func WithAllIntermediateCRLs() Option {
+	return func(rb *RootBundle) { rb.allIntermediateCRLs = true }
 }
 
 // IABundle holds the intermediate CA material and CRL state for a single cluster.
@@ -188,7 +199,7 @@ func signIntermediateCRL(intermediateCert *x509.Certificate, intermediateKey *rs
 
 // GenerateCaCerts creates a shared root CA and one intermediate Bundle per cluster in ctx.
 // Each Bundle is installed into its cluster's cacerts secret.
-func GenerateCaCerts(ctx resource.Context) (*RootBundle, error) {
+func GenerateCaCerts(ctx resource.Context, opts ...Option) (*RootBundle, error) {
 	clusters := ctx.AllClusters()
 
 	rootCert, rootKey, rootCertPEM, err := generateRootCA()
@@ -201,6 +212,9 @@ func GenerateCaCerts(ctx resource.Context) (*RootBundle, error) {
 		rootKey:     rootKey,
 		rootCertPEM: rootCertPEM,
 		bundles:     make(map[string]*IABundle, len(clusters)),
+	}
+	for _, opt := range opts {
+		opt(rb)
 	}
 
 	for i, cl := range clusters {
@@ -230,18 +244,32 @@ func (rb *RootBundle) Bundle(c cluster.Cluster) *IABundle {
 
 // RevokeIntermediates revokes the given clusters' intermediate CAs in the local cluster's
 // root CRL and pushes the update to the local cluster's cacerts secret.
+// It replaces the local cluster's whole revocation set, so a later call un-revokes earlier ones.
 func (rb *RootBundle) RevokeIntermediates(t framework.TestContext, local cluster.Cluster, revoked ...cluster.Cluster) {
 	t.Helper()
-	localBundle := rb.bundles[local.Name()]
-	localBundle.revokedIntermediateSerials = nil
+	if len(revoked) == 0 {
+		t.Fatalf("no intermediates given to revoke in %s root CRL", local.Name())
+	}
+	localBundle := rb.bundleOrFail(t, local)
+	serials := make([]*big.Int, 0, len(revoked))
 	for _, c := range revoked {
 		t.Logf("revoking %s IA in %s root CRL", c.Name(), local.Name())
-		localBundle.revokedIntermediateSerials = append(localBundle.revokedIntermediateSerials, rb.bundles[c.Name()].intermediateSerial)
+		serials = append(serials, rb.bundleOrFail(t, c).intermediateSerial)
 	}
+	localBundle.revokedIntermediateSerials = serials
 	if err := rb.rebuildCRL(localBundle); err != nil {
 		t.Fatalf("failed to rebuild CRL after revoking intermediate: %v", err)
 	}
 	rb.updateCRLInSecret(t, localBundle)
+}
+
+func (rb *RootBundle) bundleOrFail(t framework.TestContext, c cluster.Cluster) *IABundle {
+	t.Helper()
+	b, ok := rb.bundles[c.Name()]
+	if !ok {
+		t.Fatalf("no intermediate bundle for cluster %s", c.Name())
+	}
+	return b
 }
 
 // RevokeRemoteIntermediate revokes the remote cluster's intermediate CA in the local
@@ -283,6 +311,7 @@ func (rb *RootBundle) RemoveCRL(t framework.TestContext, c cluster.Cluster) {
 	t.Helper()
 	b := rb.bundles[c.Name()]
 	t.Logf("removing CRLs on %s", c.Name())
+	b.revokedIntermediateSerials = nil
 	b.crlPEM = []byte{}
 	rb.updateCRLInSecret(t, b)
 }
@@ -317,9 +346,12 @@ func (rb *RootBundle) rebuildCRL(b *IABundle) error {
 	if err != nil {
 		return err
 	}
-	// Workloads present certs from every cluster's intermediate, so each cluster needs all their CRLs.
 	crlPEM := rootCRLPEM
-	for _, name := range slices.Sort(maps.Keys(rb.bundles)) {
+	names := []string{b.c.Name()}
+	if rb.allIntermediateCRLs {
+		names = slices.Sort(maps.Keys(rb.bundles))
+	}
+	for _, name := range names {
 		ib := rb.bundles[name]
 		intermediateCRLPEM, err := signIntermediateCRL(ib.intermediateCert, ib.intermediateKey)
 		if err != nil {
@@ -435,7 +467,7 @@ func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundles []*I
 			}
 		}
 		return nil
-	}, retry.Timeout(waitTimeout))
+	}, retry.Timeout(waitTimeout*time.Duration(max(1, len(bundles)))))
 
 	// force pod annotation update to trigger ConfigMap volume refresh
 	retry.UntilSuccessOrFail(t, func() error {
