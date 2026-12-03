@@ -234,8 +234,8 @@ func (h *LocalDNSServer) UpdateLookupTable(nt *dnsProto.NameTable) {
 	// A full table replaces any Delta NDS state.
 	h.nameIndex = nil
 	h.lookupTable.Store(lookupTable)
-	h.indexMu.Unlock()
 	h.nameTable.Store(nt)
+	h.indexMu.Unlock()
 	log.Debugf("updated lookup table with %d hosts", len(lookupTable.allHosts))
 }
 
