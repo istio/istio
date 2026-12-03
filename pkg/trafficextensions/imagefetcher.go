@@ -184,7 +184,7 @@ func NewImageFetcher(ctx context.Context, opt ImageFetcherOption) *ImageFetcher 
 	// redirects to a hostname that resolves to one (e.g. metadata.google.internal). Checking the
 	// resolved IP at dial time closes that gap for every request this fetcher makes, including
 	// the bearer token fetch and any redirect hop, regardless of what the Location header names.
-	t.DialContext = wasmDialContext()
+	t.DialContext = extensionDialContext()
 	var transport http.RoundTripper = t
 
 	// wrap transport with SSRF protection for CVE-pending bearer realm vulnerability

@@ -44,12 +44,12 @@ func TestWasmBlockedIP(t *testing.T) {
 			if ip == nil {
 				t.Fatalf("failed to parse test IP %s", c.ip)
 			}
-			err := wasmBlockedIP(ip)
+			err := extensionBlockedIP(ip)
 			if c.blocked && err == nil {
-				t.Errorf("wasmBlockedIP(%s) = nil, want blocked", c.ip)
+				t.Errorf("extensionBlockedIP(%s) = nil, want blocked", c.ip)
 			}
 			if !c.blocked && err != nil {
-				t.Errorf("wasmBlockedIP(%s) = %v, want allowed", c.ip, err)
+				t.Errorf("extensionBlockedIP(%s) = %v, want allowed", c.ip, err)
 			}
 		})
 	}
@@ -60,14 +60,14 @@ func TestWasmBlockedIPHonorsConfiguredCIDRs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orig := features.BlockedCIDRsInWasmFetch
-	features.BlockedCIDRsInWasmFetch = []*net.IPNet{cidr}
-	defer func() { features.BlockedCIDRsInWasmFetch = orig }()
+	orig := features.BlockedCIDRsInTrafficExtensionFetch
+	features.BlockedCIDRsInTrafficExtensionFetch = []*net.IPNet{cidr}
+	defer func() { features.BlockedCIDRsInTrafficExtensionFetch = orig }()
 
-	if err := wasmBlockedIP(net.ParseIP("10.1.2.3")); err == nil {
+	if err := extensionBlockedIP(net.ParseIP("10.1.2.3")); err == nil {
 		t.Error("expected 10.1.2.3 to be blocked once configured, got nil error")
 	}
-	if err := wasmBlockedIP(net.ParseIP("192.168.1.1")); err != nil {
+	if err := extensionBlockedIP(net.ParseIP("192.168.1.1")); err != nil {
 		t.Errorf("expected 192.168.1.1 to remain allowed, got %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestWasmBlockedIPHonorsConfiguredCIDRs(t *testing.T) {
 // redirect target, not just the original request URL -- the exact gap left open by
 // go-containerregistry's own checkRedirectSSRF (which only inspects IP-literal redirect
 // targets) and by header/URL string checks in general. It uses the operator-configurable
-// BlockedCIDRsInWasmFetch list (rather than a real link-local address) as the test vehicle,
+// BlockedCIDRsInTrafficExtensionFetch list (rather than a real link-local address) as the test vehicle,
 // since real link-local addresses aren't reliably bindable in a test sandbox.
 //
 // The redirector and the redirect target are bound to distinct loopback addresses
@@ -92,9 +92,9 @@ func TestWasmFetchBlocksRedirectToBlockedHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orig := features.BlockedCIDRsInWasmFetch
-	features.BlockedCIDRsInWasmFetch = []*net.IPNet{cidr}
-	defer func() { features.BlockedCIDRsInWasmFetch = orig }()
+	orig := features.BlockedCIDRsInTrafficExtensionFetch
+	features.BlockedCIDRsInTrafficExtensionFetch = []*net.IPNet{cidr}
+	defer func() { features.BlockedCIDRsInTrafficExtensionFetch = orig }()
 
 	blocked := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("should never be reached"))

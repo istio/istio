@@ -7,6 +7,9 @@ releaseNotes:
   `TRAFFIC_EXTENSION_HTTP_REQUEST_TIMEOUT`, `TRAFFIC_EXTENSION_HTTP_REQUEST_MAX_RETRIES`,
   and `TRAFFIC_EXTENSION_INSECURE_REGISTRIES` agent settings for the extension module cache
   and fetcher. Each defaults to its corresponding `WASM_` setting, which is now deprecated.
+- |
+  **Added** `BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH` to block additional CIDR ranges when fetching
+  extension modules. It defaults to `BLOCKED_CIDRS_IN_WASM_FETCH`, which is now deprecated.
 upgradeNotes:
 - title: Agent Wasm metrics and log scope renamed
   content: |

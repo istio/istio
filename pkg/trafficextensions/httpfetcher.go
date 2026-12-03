@@ -51,7 +51,7 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int) *HTTPFetc
 	if requestTimeout == 0 {
 		requestTimeout = 5 * time.Second
 	}
-	dialContext := wasmDialContext()
+	dialContext := extensionDialContext()
 
 	secureTransport := http.DefaultTransport.(*http.Transport).Clone()
 	secureTransport.DialContext = dialContext
