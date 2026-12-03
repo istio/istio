@@ -42,6 +42,7 @@ import (
 	dnsProto "istio.io/istio/pkg/dns/proto"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -304,17 +305,22 @@ func testNDSDeltaIncrementalPushes(t *testing.T, nodeType model.NodeType) {
 	ads := s.ConnectDeltaADS().WithType(v3.NameTableType).WithNodeType(nodeType).WithMetadata(deltaNDSMetadata)
 	assertResourceNames := func(want ...string) {
 		t.Helper()
-		clients := s.Discovery.Clients()
-		if len(clients) != 1 {
-			t.Fatalf("expected one client, got %d", len(clients))
-		}
-		proxy := clients[0].Proxy()
-		proxy.RLock()
-		watched, found := proxy.DeepCloneWatchedResourcesLocked()[v3.NameTableType]
-		proxy.RUnlock()
-		if !found || !watched.ResourceNames.Equals(sets.New(want...)) {
-			t.Fatalf("unexpected NDS resource names %v, want %v", watched.ResourceNames, want)
-		}
+		wantNames := sets.New(want...)
+		// The server records watched names after sending the response, so the client can observe the response first.
+		retry.UntilSuccessOrFail(t, func() error {
+			clients := s.Discovery.Clients()
+			if len(clients) != 1 {
+				return fmt.Errorf("expected one client, got %d", len(clients))
+			}
+			proxy := clients[0].Proxy()
+			proxy.RLock()
+			watched, found := proxy.DeepCloneWatchedResourcesLocked()[v3.NameTableType]
+			proxy.RUnlock()
+			if !found || !watched.ResourceNames.Equals(wantNames) {
+				return fmt.Errorf("unexpected NDS resource names %v, want %v", watched.ResourceNames, want)
+			}
+			return nil
+		}, retry.Timeout(5*time.Second))
 	}
 	ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
 	assertResourceNames("a.example.com")
