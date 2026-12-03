@@ -15,7 +15,9 @@
 package xds_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,15 +25,26 @@ import (
 	"strings"
 	"testing"
 
+	udpa "github.com/cncf/xds/go/udpa/type/v1"
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
+	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"google.golang.org/protobuf/types/known/anypb"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	extensions "istio.io/api/extensions/v1alpha1"
 	"istio.io/istio/istioctl/pkg/util/configdump"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	xdsfake "istio.io/istio/pilot/test/xds"
+	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -226,6 +239,94 @@ func getConfigDump(t *testing.T, s *xds.DiscoveryServer, proxyID string, wantCod
 		t.Fatal(err.Error())
 	}
 	return got
+}
+
+// fixedIdentityAuthenticator authenticates every XDS client with the given identity.
+type fixedIdentityAuthenticator string
+
+func (a fixedIdentityAuthenticator) AuthenticatorType() string { return "fixed" }
+
+func (a fixedIdentityAuthenticator) Authenticate(security.AuthContext) (*security.Caller, error) {
+	return &security.Caller{Identities: []string{string(a)}}, nil
+}
+
+// dynamicModulePullSecret returns the image pull secret that a DynamicModule ECDS resource carries for the agent.
+func dynamicModulePullSecret(t *testing.T, resource *anypb.Any) string {
+	t.Helper()
+	tce := &core.TypedExtensionConfig{}
+	if err := resource.UnmarshalTo(tce); err != nil {
+		t.Fatal(err)
+	}
+	var filterConfig *anypb.Any
+	httpFilter, networkFilter := &httpdynamic.DynamicModuleFilter{}, &networkdynamic.DynamicModuleNetworkFilter{}
+	switch {
+	case tce.GetTypedConfig().MessageIs(httpFilter):
+		if err := tce.GetTypedConfig().UnmarshalTo(httpFilter); err != nil {
+			t.Fatal(err)
+		}
+		filterConfig = httpFilter.FilterConfig
+	case tce.GetTypedConfig().MessageIs(networkFilter):
+		if err := tce.GetTypedConfig().UnmarshalTo(networkFilter); err != nil {
+			t.Fatal(err)
+		}
+		filterConfig = networkFilter.FilterConfig
+	default:
+		t.Fatalf("not a DynamicModule filter: %v", tce.GetTypedConfig().GetTypeUrl())
+	}
+	envelope := &udpa.TypedStruct{}
+	if err := filterConfig.UnmarshalTo(envelope); err != nil {
+		t.Fatal(err)
+	}
+	return envelope.GetValue().GetFields()["pullSecret"].GetStringValue()
+}
+
+// The image pull secret istiod sends to the agent with a DynamicModule filter must not be served by the config dump.
+func TestConfigDumpRedactsDynamicModulePullSecret(t *testing.T) {
+	// Pull secrets are only sent to authenticated proxies, and the test server is not served over TLS.
+	test.SetForTest(t, &security.AuthPlaintext, true)
+	pullSecret := defaultPullSecret.Data[corev1.DockerConfigJsonKey]
+	// The agent receives the secret base64 encoded.
+	encodedPullSecret := base64.StdEncoding.EncodeToString(pullSecret)
+	for name, pluginType := range map[string]extensions.PluginType{"http": extensions.PluginType_HTTP, "network": extensions.PluginType_NETWORK} {
+		t.Run(name, func(t *testing.T) {
+			s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{
+				KubernetesObjects: []runtime.Object{defaultPullSecret},
+				Configs: []config.Config{{
+					Meta: config.Meta{Name: "native", Namespace: "default", GroupVersionKind: gvk.TrafficExtension},
+					Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{
+						Url: "oci://example.com/module:v1", ImagePullSecret: defaultPullSecret.Name, PluginName: "plugin", Type: pluginType,
+					}}},
+				}},
+			})
+			s.Discovery.Authenticators = []security.Authenticator{
+				fixedIdentityAuthenticator(spiffe.Identity{TrustDomain: "cluster.local", Namespace: "default", ServiceAccount: "default"}.String()),
+			}
+			ads := s.ConnectADS().WithType(v3.ExtensionConfigurationType).WithMetadata(model.NodeMetadata{ClusterID: constants.DefaultClusterName})
+			sent := ads.RequestResponseAck(t, &discovery.DiscoveryRequest{
+				ResourceNames: []string{"extensions.istio.io/trafficextension/default.native"},
+			})
+			// The agent must receive the secret, otherwise the checks on the dump prove nothing.
+			if len(sent.Resources) != 1 {
+				t.Fatalf("expected one extension config, got %d", len(sent.Resources))
+			}
+			assert.Equal(t, dynamicModulePullSecret(t, sent.Resources[0]), encodedPullSecret)
+
+			dump, err := getConfigDump(t, s.Discovery, "test.default", 200).GetEcdsConfigDump()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(dump.EcdsFilters) != 1 {
+				t.Fatalf("expected one extension config in the dump, got %d", len(dump.EcdsFilters))
+			}
+			dumped := dump.EcdsFilters[0].EcdsFilter
+			assert.Equal(t, dynamicModulePullSecret(t, dumped), "<Redacted>")
+			for _, secret := range [][]byte{pullSecret, []byte(encodedPullSecret)} {
+				if bytes.Contains(dumped.Value, secret) {
+					t.Fatal("config dump contains the pull secret")
+				}
+			}
+		})
+	}
 }
 
 func TestDebugHandlers(t *testing.T) {

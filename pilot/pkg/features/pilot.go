@@ -462,6 +462,12 @@ var (
 		"Maximum size of a Wasm binary in bytes. Default is 256MB.",
 	).Get()
 
+	MaxDynamicModuleBinarySizeBytes = env.Register[int64](
+		"ISTIO_DYNAMIC_MODULE_MAX_BINARY_SIZE_BYTES",
+		1024*1024*256,
+		"Maximum size of a DynamicModule binary in bytes. Default is 256MB.",
+	).Get()
+
 	SidecarPickBestServiceNamespace = env.Register(
 		"PILOT_SIDECAR_PICK_BEST_SERVICE_NAMESPACE",
 		true,

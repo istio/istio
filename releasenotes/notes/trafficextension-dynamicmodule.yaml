@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: feature
+area: extensibility
+releaseNotes:
+- |
+  **Added** support for HTTP and Network DynamicModule filters in TrafficExtension.
+  The agent downloads native libraries from HTTP or OCI sources. OCI images must
+  identify a matching Linux architecture; multi-platform images are selected for
+  the agent's architecture. Images package the library as `plugin.so` in the final tar layer.
+  The maximum DynamicModule binary size is configured with
+  `ISTIO_DYNAMIC_MODULE_MAX_BINARY_SIZE_BYTES` (default 256MB), separately from
+  `ISTIO_WASM_MAX_BINARY_SIZE_BYTES`.

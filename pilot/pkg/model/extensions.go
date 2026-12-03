@@ -189,10 +189,26 @@ func (e *TrafficExtensionWrapper) NamespacedName() types.NamespacedName {
 	return types.NamespacedName{Name: e.Name, Namespace: e.Namespace}
 }
 
+// dynamicModuleMinProxyVersion is the first proxy version whose agent understands DynamicModule ECDS resources.
+var dynamicModuleMinProxyVersion = &IstioVersion{Major: 1, Minor: 33, Patch: -1}
+
+// SupportedByProxy reports whether the extension can be sent to the given proxy.
+// Agents older than dynamicModuleMinProxyVersion do not convert DynamicModule resources, so they would
+// forward the remote source and the agent-only envelope, including any image pull secret, to Envoy.
+func (e *TrafficExtensionWrapper) SupportedByProxy(proxy *Proxy) bool {
+	if e.GetDynamicModule() == nil || proxy == nil || proxy.IstioVersion == nil {
+		return true
+	}
+	return proxy.VersionGreaterOrEqual(dynamicModuleMinProxyVersion)
+}
+
 func (e *TrafficExtensionWrapper) MatchType(chainType FilterChainType) bool {
 	if e.GetLua() != nil {
 		// Lua only supports HTTP filters
 		return chainType == FilterChainTypeAny || chainType == FilterChainTypeHTTP
+	}
+	if d := e.GetDynamicModule(); d != nil {
+		return chainType == FilterChainTypeAny || chainType == filterChainTypeFromPluginType(d.Type)
 	}
 	// For WASM, check the type field
 	wasmType := filterChainTypeFromPluginType(e.GetWasm().GetType())
@@ -331,6 +347,27 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 				wasm.ImagePullSecret = sr.KubernetesResourceName()
 			}
 		}
+	} else if d := trafficExt.GetDynamicModule(); d != nil {
+		if d.Url == "" {
+			log.Warnf("trafficextension %v/%v discarded: dynamicModule.url is required", plugin.Namespace, plugin.Name)
+			return nil
+		}
+		if _, err := url.Parse(d.Url); err != nil {
+			log.Warnf("trafficextension %v/%v discarded due to failure to parse DynamicModule URL: %s", plugin.Namespace, plugin.Name, err)
+			return nil
+		}
+		// Normalize the image pull secret to the full resource name
+		if d.ImagePullSecret != "" {
+			sr, err := credentials.ParseResourceName(credentials.ToResourceName(d.ImagePullSecret), plugin.Namespace, "", "")
+			if err != nil {
+				log.Debugf("Failed to parse DynamicModule secret resource name %v", err)
+				d.ImagePullSecret = ""
+			} else {
+				// The secret must be co-located with the TrafficExtension, as for Wasm.
+				sr.Namespace = plugin.Namespace
+				d.ImagePullSecret = sr.KubernetesResourceName()
+			}
+		}
 	} else if lua != nil {
 		// Validate Lua config
 		if len(lua.InlineCode) == 0 {
@@ -342,7 +379,7 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			return nil
 		}
 	} else {
-		log.Warnf("trafficextension %v/%v discarded: neither wasm nor lua is set", plugin.Namespace, plugin.Name)
+		log.Warnf("trafficextension %v/%v discarded: none of wasm, lua or dynamicModule is set", plugin.Namespace, plugin.Name)
 		return nil
 	}
 

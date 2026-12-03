@@ -15,18 +15,24 @@
 package extension
 
 import (
+	"strings"
 	"testing"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	lua "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
+	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	extensions "istio.io/api/extensions/v1alpha1"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/xds"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -895,4 +901,110 @@ func TestMixedWasmLuaPriorityOrdering_PreservesSortedOrder(t *testing.T) {
 	assert.Equal(t, filters[1].GetTypedConfig() != nil, true, "Lua filter should use TypedConfig (inlined)")
 	assert.Equal(t, filters[2].GetTypedConfig() != nil, true, "Lua filter should use TypedConfig (inlined)")
 	assert.Equal(t, filters[3].GetConfigDiscovery() != nil, true, "WASM filter should use ConfigDiscovery")
+}
+
+func TestDynamicModuleECDS(t *testing.T) {
+	pluginConfig, err := structpb.NewStruct(map[string]any{"key": "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []extensions.PluginType{extensions.PluginType_UNSPECIFIED_PLUGIN_TYPE, extensions.PluginType_HTTP, extensions.PluginType_NETWORK} {
+		for _, moduleURL := range []string{"oci://registry/native:v1", "registry:5000/native:v1", "file:///opt/filters/native.so"} {
+			t.Run(typ.String()+"/"+moduleURL, func(t *testing.T) {
+				filter := &model.TrafficExtensionWrapper{ResourceName: "native", ResourceVersion: "42", TrafficExtension: &extensions.TrafficExtension{
+					FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{
+						Url: moduleURL, Sha256: "checksum", ImagePullSecret: "kubernetes://ns/pull", Type: typ, PluginConfig: pluginConfig,
+						ImagePullPolicy: extensions.PullPolicy_Always,
+					}},
+				}}
+				http := toEnvoyHTTPTrafficExtension(filter)
+				network := toEnvoyNetworkTrafficExtension(filter)
+				assert.Equal(t, http.GetConfigDiscovery().TypeUrls, []string{pm.DynamicModuleHTTPFilterType})
+				assert.Equal(t, network.GetConfigDiscovery().TypeUrls, []string{pm.DynamicModuleNetworkFilterType})
+				pullSecrets := map[string][]byte{"kubernetes://ns/pull": []byte("secret")}
+				configs := InsertedTrafficExtensionConfigurations([]*model.TrafficExtensionWrapper{filter}, []string{"native"}, pullSecrets)
+				if len(configs) != 1 {
+					t.Fatal(configs)
+				}
+				var wrappedConfig *anypb.Any
+				var source *core.AsyncDataSource
+				if typ == extensions.PluginType_NETWORK {
+					cfg := &networkdynamic.DynamicModuleNetworkFilter{}
+					if err := configs[0].TypedConfig.UnmarshalTo(cfg); err != nil {
+						t.Fatal(err)
+					}
+					wrappedConfig, source = cfg.FilterConfig, cfg.GetDynamicModuleConfig().GetModule()
+				} else {
+					cfg := &httpdynamic.DynamicModuleFilter{}
+					if err := configs[0].TypedConfig.UnmarshalTo(cfg); err != nil {
+						t.Fatal(err)
+					}
+					wrappedConfig, source = cfg.FilterConfig, cfg.GetDynamicModuleConfig().GetModule()
+				}
+				if strings.HasPrefix(moduleURL, "file://") {
+					assert.Equal(t, source.GetLocal().GetFilename(), "/opt/filters/native.so")
+				} else {
+					expectedURL := moduleURL
+					if !strings.Contains(expectedURL, "://") {
+						expectedURL = "oci://" + expectedURL
+					}
+					assert.Equal(t, source.GetRemote().GetHttpUri().GetUri(), expectedURL)
+					assert.Equal(t, source.GetRemote().GetSha256(), "checksum")
+				}
+				envelope, err := pm.UnmarshalDynamicModuleConfigEnvelope(wrappedConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(moduleURL, "file://") {
+					if envelope != nil {
+						t.Fatal("local module has a download envelope")
+					}
+					assert.Equal(t, wrappedConfig, protoconv.MessageToAny(pluginConfig))
+					return
+				}
+				if envelope == nil {
+					t.Fatal("missing DynamicModule envelope")
+				}
+				assert.Equal(t, string(envelope.PullSecret), "secret")
+				assert.Equal(t, envelope.PullPolicy, "Always")
+				assert.Equal(t, envelope.ResourceVersion, "42")
+				assert.Equal(t, envelope.PullSecretRequired, true)
+				if envelope.FilterConfig == nil {
+					t.Fatal("missing plugin config")
+				}
+			})
+		}
+	}
+}
+
+// Without pluginConfig, Envoy must receive no filter_config rather than an empty JSON object.
+func TestDynamicModuleECDSWithoutPluginConfig(t *testing.T) {
+	for _, moduleURL := range []string{"oci://registry/native:v1", "file:///opt/filters/native.so"} {
+		t.Run(moduleURL, func(t *testing.T) {
+			filter := &model.TrafficExtensionWrapper{ResourceName: "native", TrafficExtension: &extensions.TrafficExtension{
+				FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: moduleURL}},
+			}}
+			configs := InsertedTrafficExtensionConfigurations([]*model.TrafficExtensionWrapper{filter}, []string{"native"}, nil)
+			if len(configs) != 1 {
+				t.Fatal(configs)
+			}
+			cfg := &httpdynamic.DynamicModuleFilter{}
+			if err := configs[0].TypedConfig.UnmarshalTo(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(moduleURL, "file://") {
+				if cfg.FilterConfig != nil {
+					t.Fatalf("unexpected filter config: %v", cfg.FilterConfig)
+				}
+				return
+			}
+			envelope, err := pm.UnmarshalDynamicModuleConfigEnvelope(cfg.FilterConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if envelope == nil || envelope.FilterConfig != nil || envelope.PullPolicy != "" {
+				t.Fatalf("unexpected envelope: %+v", envelope)
+			}
+		})
+	}
 }

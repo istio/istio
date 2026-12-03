@@ -100,7 +100,7 @@ type XdsProxy struct {
 	initialDeltaHealthRequest *discovery.DeltaDiscoveryRequest
 	connectedMutex            sync.RWMutex
 
-	// The extension cache and ECDS channel replace remote extension sources with local files.
+	// The extension cache and ECDS channel replace remote Wasm and DynamicModule sources with local files.
 	extensionCache trafficextension.Cache
 
 	// ecds version and nonce uses atomic only to prevent race in testing.

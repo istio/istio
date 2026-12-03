@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"istio.io/istio/pilot/pkg/features"
 )
 
 func TestWasmHTTPFetch(t *testing.T) {
@@ -93,7 +95,7 @@ func TestWasmHTTPFetch(t *testing.T) {
 			fetcher.initialBackoff = time.Microsecond
 			ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, false)
+			b, err := fetcher.Fetch(ctx, ts.URL, false, features.MaxWasmBinarySizeBytes)
 			if c.wantNumRequest != gotNumRequest {
 				t.Errorf("Wasm download request got %v, want %v", gotNumRequest, c.wantNumRequest)
 			}
@@ -152,7 +154,7 @@ func TestWasmHTTPInsecureServer(t *testing.T) {
 			fetcher.initialBackoff = time.Microsecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, c.insecure)
+			b, err := fetcher.Fetch(ctx, ts.URL, c.insecure, features.MaxWasmBinarySizeBytes)
 			if c.wantNumRequest != gotNumRequest {
 				t.Errorf("Wasm download request got %v, want %v", gotNumRequest, c.wantNumRequest)
 			}
@@ -252,7 +254,7 @@ func TestWasmHTTPFetchCompressedOrTarFile(t *testing.T) {
 			fetcher.initialBackoff = time.Microsecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, false)
+			b, err := fetcher.Fetch(ctx, ts.URL, false, features.MaxWasmBinarySizeBytes)
 			if err != nil {
 				t.Errorf("Wasm download got an unexpected error: %v", err)
 			}
@@ -320,11 +322,11 @@ func TestGetFirstFileFromTarRejectsUnreasonableSize(t *testing.T) {
 			if !isPosixTar(b) {
 				t.Fatal("expected the crafted archive to be detected as a tar")
 			}
-			if got := getFirstFileFromTar(b); got != nil {
+			if got := getFirstFileFromTar(b, features.MaxWasmBinarySizeBytes); got != nil {
 				t.Errorf("expected nil, got %d bytes", len(got))
 			}
 			// unboxIfPossible must fall back to the original bytes rather than loop.
-			if got := unboxIfPossible(b); !bytes.Equal(got, b) {
+			if got := unboxIfPossible(b, features.MaxWasmBinarySizeBytes); !bytes.Equal(got, b) {
 				t.Errorf("expected the original bytes back, got %d bytes", len(got))
 			}
 		})
