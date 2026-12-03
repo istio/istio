@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+- |
+  **Added** the istiod environment variable `ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION` (default `false`). When enabled, Gateway API
+  `BackendTLSPolicy` and `XBackend` TLS validation require the backend certificate to be valid for `hostname` unless
+  `subjectAltNames` is set, as required by the Gateway API specification. When disabled, `hostname` is only used as SNI and any
+  certificate signed by the configured CA is accepted.
