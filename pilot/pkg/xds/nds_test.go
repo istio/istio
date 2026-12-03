@@ -702,8 +702,12 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 		sotwMetadata := metadata
 		sotwMetadata.DeltaNDS = false
 		proxy := s.SetupProxy(&model.Proxy{ConfigNamespace: "app", Metadata: &sotwMetadata})
+		// The last PushContext may include a ServiceEntry that was removed before it was ever pushed.
+		push := model.NewPushContext()
+		push.InitContext(s.Env(), nil, nil)
+		proxy.SetSidecarScope(push)
 		resources, _, err := s.Discovery.Generators[v3.NameTableType].Generate(proxy, nil,
-			&model.PushRequest{Push: s.PushContext(), Forced: true, Start: time.Now()})
+			&model.PushRequest{Push: push, Forced: true, Start: time.Now()})
 		if err != nil || len(resources) != 1 {
 			t.Fatalf("SotW generation failed: resources=%v err=%v", resources, err)
 		}
@@ -718,6 +722,7 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 				t.Logf("step %d: delta tables differ from SotW (-want +got):\n%s", step, diff)
 			}
 		}()
+		deadline := time.Now().Add(5 * time.Second)
 		for {
 			s.EnsureSynced(t)
 			diff = cmp.Diff(sotw(), accumulated(), protocmp.Transform(),
@@ -725,9 +730,13 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 			if diff == "" {
 				return
 			}
-			response := ads.ExpectResponse()
-			apply(response)
-			ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
+			if time.Now().After(deadline) {
+				t.Fatal("delta tables did not converge to SotW")
+			}
+			if response := ads.ResponseWithin(50 * time.Millisecond); response != nil {
+				apply(response)
+				ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
+			}
 		}
 	}
 	apply(ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{}))
