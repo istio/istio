@@ -146,13 +146,18 @@ func TestStatusAfterRevisionTagRepoint(t *testing.T) {
 		}, false)
 
 		// A revision that lost the tag must stop writing status for the tagged namespace.
-		before := len(q.Statuses())
+		// In other words, the canary controller's status queue should have stale data
+		// because it should drop the write for configs it doesn't own. Below we dump the
+		// contents of the status queue, perform an update to one of the configs, ensure
+		// the controller has seen that update, and then ensure the status queue still has
+		// the old stale data from before.
+		before := q.Dump()
 		mutated := gateway.DeepCopy()
 		mutated.Spec.Listeners[0].Name = "renamed"
 		clienttest.NewWriter[*gw.Gateway](t, c.client).Update(mutated)
-		assert.Equal(t, len(q.Statuses()), before)
+		assert.EventuallyEqual(t, listConfigs, gatewayConfigs)
+		assert.Consistently(t, q.Dump, before)
 	})
-	assert.Equal(t, listConfigs(), gatewayConfigs)
 }
 
 func TestStatusCollections(t *testing.T) {
