@@ -52,20 +52,13 @@ func TestPluggedInCACRL(t *testing.T) {
 			t.Logf("initial mTLS call succeeded")
 
 			// Revoke the intermediate certificate in each primary cluster where istiod runs and watches the cacerts secret
+			var bundles []*util.IABundle
 			for _, c := range t.AllClusters().Primaries() {
 				certBundle.RevokeOwnIntermediate(t, c)
-				// wait for the CRL ConfigMap to be updated
-				util.WaitForCRLUpdate(
-					t,
-					[]string{
-						clientNS.Name(),
-						serverNS.Name(),
-					},
-					certBundle.Bundle(c),
-					client,
-					server,
-				)
+				bundles = append(bundles, certBundle.Bundle(c))
 			}
+			// wait for the CRL ConfigMap to be updated
+			util.WaitForCRLUpdate(t, []string{clientNS.Name(), serverNS.Name()}, bundles, client, server)
 
 			// after CRL update, the call should fail
 			opts.Check = check.Error()
@@ -76,20 +69,13 @@ func TestPluggedInCACRL(t *testing.T) {
 			})
 
 			// removing CRL
+			bundles = bundles[:0]
 			for _, c := range t.AllClusters().Primaries() {
 				certBundle.RemoveCRL(t, c)
-				// wait for the CRL ConfigMap to be updated
-				util.WaitForCRLUpdate(
-					t,
-					[]string{
-						clientNS.Name(),
-						serverNS.Name(),
-					},
-					certBundle.Bundle(c),
-					client,
-					server,
-				)
+				bundles = append(bundles, certBundle.Bundle(c))
 			}
+			// wait for the CRL ConfigMap to be updated
+			util.WaitForCRLUpdate(t, []string{clientNS.Name(), serverNS.Name()}, bundles, client, server)
 			opts.Check = nil
 			retry.UntilSuccessOrFail(t, func() error {
 				client.CallOrFail(t, opts)

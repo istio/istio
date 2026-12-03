@@ -406,7 +406,7 @@ func upsertSecret(
 	return nil
 }
 
-func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundle *IABundle, instances ...echo.Instance) {
+func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundles []*IABundle, instances ...echo.Instance) {
 	t.Helper()
 	startTime := time.Now()
 	t.Logf("waiting for CRL update in namespaces: %s", strings.Join(namespaces, ", "))
@@ -414,10 +414,14 @@ func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundle *IABu
 		t.Logf("CRL wait executed in %v", time.Since(startTime))
 	}()
 
-	// verify crl ConfigMaps are updated
-	// istiod distributes ConfigMaps to its config cluster's namespaces, so we poll bundle.c.Config() cluster
+	// istiod distributes ConfigMaps to its config cluster's namespaces, so we poll each bundle's config cluster
 	retry.UntilSuccessOrFail(t, func() error {
-		return verifyCRLConfigMaps(namespaces, bundle.crlPEM, bundle.c.Config())
+		for _, b := range bundles {
+			if err := verifyCRLConfigMaps(namespaces, b.crlPEM, b.c.Config()); err != nil {
+				return err
+			}
+		}
+		return nil
 	}, retry.Timeout(waitTimeout))
 
 	// force pod annotation update to trigger ConfigMap volume refresh
