@@ -22,6 +22,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	tcp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	internalupstream "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
+	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	"google.golang.org/protobuf/proto"
 
 	"istio.io/api/label"
@@ -264,5 +265,68 @@ func TestHBONEOriginationAdapterMetadata(t *testing.T) {
 			assert.NoError(t, protomarshal.StructToMessageSlow(wrapped.Value, decoded))
 			assert.Equal(t, decoded.PassthroughMetadata, original.PassthroughMetadata)
 		}
+	}
+}
+
+func TestWaypointDestinationRuleCRL(t *testing.T) {
+	const (
+		caPath         = "path/to/cacert"
+		crlPath        = "path/to/crl"
+		clientResource = "file-cert:path/to/cert~path/to/key"
+	)
+	port := &model.Port{Name: "http", Port: 80, Protocol: protocol.HTTP}
+	svc := &model.Service{
+		Hostname:   "app.default.svc.cluster.local",
+		Ports:      model.PortList{port},
+		Resolution: model.ClientSideLB,
+		Attributes: model.ServiceAttributes{Name: "app", Namespace: "default"},
+	}
+	for _, mode := range []networking.ClientTLSSettings_TLSmode{
+		networking.ClientTLSSettings_SIMPLE,
+		networking.ClientTLSSettings_MUTUAL,
+	} {
+		t.Run(mode.String(), func(t *testing.T) {
+			settings := &networking.ClientTLSSettings{Mode: mode, CaCertificates: caPath, CaCrl: crlPath}
+			var wantClientResources []string
+			if mode == networking.ClientTLSSettings_MUTUAL {
+				settings.ClientCertificate = "path/to/cert"
+				settings.PrivateKey = "path/to/key"
+				wantClientResources = []string{clientResource}
+			}
+			policy := &networking.TrafficPolicy{Tls: settings}
+			dr := config.Config{
+				Meta: config.Meta{GroupVersionKind: gvk.DestinationRule, Name: "app", Namespace: "default"},
+				Spec: &networking.DestinationRule{Host: string(svc.Hostname), TrafficPolicy: policy},
+			}
+			cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, Configs: []config.Config{dr}})
+			push := cg.PushContext()
+			for _, tc := range []struct {
+				version       string
+				wantRoot      string
+				wantStaticCRL string
+			}{
+				{version: "1.32.9", wantRoot: "file-root:" + caPath, wantStaticCRL: crlPath},
+				{version: "1.33.0", wantRoot: "file-root-crl:cGF0aC90by9jYWNlcnQ~cGF0aC90by9jcmw"},
+			} {
+				t.Run(tc.version, func(t *testing.T) {
+					proxy := cg.SetupProxy(&model.Proxy{
+						Type:     model.Waypoint,
+						Metadata: &model.NodeMetadata{IstioVersion: tc.version},
+					})
+					cb := NewClusterBuilder(proxy, &model.PushRequest{Push: push}, model.DisabledCache{})
+					c := cb.buildWaypointInboundVIPCluster(proxy, svc, *port, "http", push.Mesh, policy, &dr)
+					internal := xdstest.UnmarshalAny[internalupstream.InternalUpstreamTransport](t, c.GetTransportSocket().GetTypedConfig())
+					context := xdstest.UnmarshalAny[tls.UpstreamTlsContext](t, internal.GetTransportSocket().GetTypedConfig()).GetCommonTlsContext()
+					validation := context.GetCombinedValidationContext()
+					assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tc.wantRoot)
+					assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tc.wantStaticCRL)
+					var clientResources []string
+					for _, secret := range context.GetTlsCertificateSdsSecretConfigs() {
+						clientResources = append(clientResources, secret.GetName())
+					}
+					assert.Equal(t, clientResources, wantClientResources)
+				})
+			}
+		})
 	}
 }

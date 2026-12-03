@@ -245,7 +245,7 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 	}
 	transportSocket := util.RawBufferTransport()
 	disableBaggageDiscovery := false
-	if tlsContext := buildWaypointTLSContext(opts, tls); tlsContext != nil {
+	if tlsContext := cb.buildWaypointTLSContext(opts, tls); tlsContext != nil {
 		transportSocket = &core.TransportSocket{
 			Name:       wellknown.TransportSocketTLS,
 			ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.MessageToAny(tlsContext)},
@@ -304,7 +304,7 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 	return localCluster.build()
 }
 
-func buildWaypointTLSContext(opts *buildClusterOpts, tls *networking.ClientTLSSettings) *tlsv3.UpstreamTlsContext {
+func (cb *ClusterBuilder) buildWaypointTLSContext(opts *buildClusterOpts, tls *networking.ClientTLSSettings) *tlsv3.UpstreamTlsContext {
 	if tls == nil {
 		return nil
 	}
@@ -319,7 +319,7 @@ func buildWaypointTLSContext(opts *buildClusterOpts, tls *networking.ClientTLSSe
 		// not supported (?)
 		return nil
 	case networking.ClientTLSSettings_SIMPLE, networking.ClientTLSSettings_MUTUAL:
-		tlsContext, err = constructUpstreamTLS(opts, tls, opts.mutable, false)
+		tlsContext, err = constructUpstreamTLS(opts, tls, opts.mutable, sec_model.SupportsFileCRLRotation(cb.proxyVersion))
 	}
 	if err != nil {
 		log.Errorf("failed to build Upstream TLSContext: %s", err.Error())
