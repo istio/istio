@@ -275,6 +275,13 @@ var (
 	JwksResolverInsecureSkipVerify = env.Register("JWKS_RESOLVER_INSECURE_SKIP_VERIFY", false,
 		"If enabled, istiod will skip verifying the certificate of the JWKS server.").Get()
 
+	JwksResolverMaxResponseBytes = env.Register[int64]("PILOT_JWKS_RESOLVER_MAX_RESPONSE_BYTES",
+		1024*1024,
+		"Maximum size in bytes of a JWKS or OpenID discovery HTTP response that istiod will read into "+
+			"memory. Responses larger than this are rejected. Real JWKS documents are only a few KB; this "+
+			"bound prevents a malicious or compromised JWKS endpoint (referenced by a RequestAuthentication) "+
+			"from exhausting control-plane memory.").Get()
+
 	EnableSelectorBasedK8sGatewayPolicy = env.Register("ENABLE_SELECTOR_BASED_K8S_GATEWAY_POLICY", true,
 		"If disabled, Gateway API gateways will ignore workloadSelector policies, only"+
 			"applying policies that select the gateway with a targetRef.").Get()
