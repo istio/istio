@@ -144,6 +144,7 @@ func TestStatusAfterRevisionTagRepoint(t *testing.T) {
 		assert.EventuallyEqual(t, func() bool {
 			return c.tagWatcher.AccessUnprotected().IsMine(gateway.ObjectMeta)
 		}, false)
+		assert.Equal(t, listConfigs(), gatewayConfigs)
 
 		// A revision that lost the tag must stop writing status for the tagged namespace.
 		before := len(q.Statuses())
@@ -152,7 +153,6 @@ func TestStatusAfterRevisionTagRepoint(t *testing.T) {
 		clienttest.NewWriter[*gw.Gateway](t, c.client).Update(mutated)
 		assert.Equal(t, len(q.Statuses()), before)
 	})
-	assert.Equal(t, listConfigs(), gatewayConfigs)
 }
 
 func TestStatusCollections(t *testing.T) {
