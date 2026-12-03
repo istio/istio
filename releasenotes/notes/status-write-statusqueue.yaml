@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** an issue where status for Gateway API and Ingress resources could be silently dropped and never written,
+    for example when a route was created shortly before or after its Gateway.

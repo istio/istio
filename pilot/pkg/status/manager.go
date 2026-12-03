@@ -77,22 +77,6 @@ func (m *Manager) Start(stop <-chan struct{}) {
 	m.workers.Run(ctx)
 }
 
-// CreateGenericController provides an interface for a status update function to be
-// called in series with other controllers, minimizing the number of actual
-// api server writes sent from various status controllers.  The UpdateFunc
-// must take the target resource status and arbitrary context information as
-// parameters, and return the updated status value.  Multiple controllers
-// will be called in series, so the input status may not have been written
-// to the API server yet, and the output status may be modified by other
-// controllers before it is written to the server.
-func (m *Manager) CreateGenericController(fn UpdateFunc) *Controller {
-	result := &Controller{
-		fn:      fn,
-		workers: m.workers,
-	}
-	return result
-}
-
 func (m *Manager) CreateIstioStatusController(fn func(status Manipulator, context any)) *Controller {
 	result := &Controller{
 		fn:      fn,

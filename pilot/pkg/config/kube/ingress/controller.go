@@ -215,10 +215,7 @@ func NewController(
 
 func (c *Controller) SetStatusWrite(enabled bool, statusManager *status.Manager) {
 	if enabled && statusManager != nil {
-		var q status.Queue = statusManager.CreateGenericController(func(status status.Manipulator, context any) {
-			status.SetInner(context)
-		})
-		c.status.SetQueue(q)
+		c.status.SetWriter(c.client, nil)
 	} else {
 		c.status.UnsetQueue()
 	}
