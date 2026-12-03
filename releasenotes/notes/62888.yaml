@@ -7,7 +7,7 @@ issue:
 
 releaseNotes:
 - |
-  **Extended** experimental support to waypoints for targeting Gateway API
+  **Added** experimental support to waypoints for targeting Gateway API
   `HTTPRoute` resources from an `AuthorizationPolicy` via `targetRefs`,
   allowing `ALLOW` and `DENY` rules to be scoped to an individual route
   rather than all traffic handled by a waypoint. This feature is enabled by
