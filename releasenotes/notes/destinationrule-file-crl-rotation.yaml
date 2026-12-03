@@ -6,5 +6,6 @@ releaseNotes:
 - |
   **Enabled** automatic reload of certificate revocation lists configured with
   `caCrl` in DestinationRules for `SIMPLE` and `MUTUAL` TLS origination with a
-  mounted CA file. Sidecars and egress gateways running Istio 1.33 or later use
-  the updated CRL for new full TLS handshakes after an atomic file replacement.
+  mounted CA file. Sidecars, egress gateways, and waypoints running Istio 1.33
+  or later use the updated CRL for new full TLS handshakes after an atomic file
+  replacement.
