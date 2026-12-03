@@ -2687,6 +2687,11 @@ func (ps *PushContext) initKubernetesGateways(env *Environment) {
 // explicit authorization to be made at all in most cases. Today, this only is for allowing cross-namespace
 // secret access.
 func (ps *PushContext) SecretAllowed(ourKind config.GroupVersionKind, resourceName string, namespace string) bool {
+	// GatewayAPIController is nil when PILOT_ENABLE_GATEWAY_API is disabled. Reference grants are only
+	// implemented by the Gateway API controller, so nothing can be explicitly allowed: fail closed.
+	if ps.GatewayAPIController == nil {
+		return false
+	}
 	return ps.GatewayAPIController.SecretAllowed(ourKind, resourceName, namespace)
 }
 

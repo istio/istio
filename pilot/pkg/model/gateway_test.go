@@ -433,6 +433,32 @@ func TestGetAutoPassthroughSNIHosts(t *testing.T) {
 	}
 }
 
+// TestMergeGatewaysCrossNamespaceCredentialWhenGatewayAPIDisabled is a regression test: when
+// PILOT_ENABLE_GATEWAY_API is disabled the GatewayAPIController is nil. A Gateway whose credentialName
+// references a Secret in another namespace must not cause a nil pointer dereference in SecretAllowed,
+// and the cross-namespace reference must not be treated as verified.
+func TestMergeGatewaysCrossNamespaceCredentialWhenGatewayAPIDisabled(t *testing.T) {
+	proxy := makeProxy(func() *spiffe.Identity {
+		identity, _ := spiffe.ParseIdentity("spiffe://td/ns/ns/sa/sa")
+		return &identity
+	})
+	for _, cred := range []string{
+		"other-ns/foo",
+		"kubernetes://other-ns/foo",
+		fmt.Sprintf("kubernetes-gateway://%s/foo", AllowedNamespace),
+	} {
+		t.Run(cred, func(t *testing.T) {
+			gw := makeConfig("foo1", "ns", "foo.bar.com", "name1", "https", 443, "ingressgateway", "",
+				networking.ServerTLSSettings_MUTUAL, []string{cred}, "sa")
+			// GatewayAPIController is intentionally left nil (as it is when Gateway API is disabled).
+			mgw := mergeGateways([]gatewayWithInstances{{gw, true, nil}}, proxy, &PushContext{})
+			if mgw.VerifiedCertificateReferences.Len() != 0 {
+				t.Errorf("expected no verified certificate references, got %v", mgw.VerifiedCertificateReferences)
+			}
+		})
+	}
+}
+
 // TestMergeGatewaysHttpsFirstBug tests the bug where creating HTTPS server first
 // on a port prevents HTTP server from building correct routes on the same port but different bind.
 // This follows the existing test naming conventions: foo-*, not-default namespace, example.com hosts, standard ports.
