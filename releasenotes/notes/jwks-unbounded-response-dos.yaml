@@ -1,0 +1,26 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: security
+issue: []
+releaseNotes:
+  - |
+    **Fixed** an issue where istiod read JWKS and OpenID discovery HTTP responses without a size
+    limit, allowing a principal able to configure a `RequestAuthentication` to exhaust control-plane
+    memory. Responses are now bounded by `PILOT_JWKS_RESOLVER_MAX_RESPONSE_BYTES` (default 1 MiB).
+securityNotes:
+  - |
+    __[GHSA-7vw6-2xxx-fch6](https://github.com/istio/istio/security/advisories/GHSA-7vw6-2xxx-fch6)__: istiod fetched JWKS and
+    OpenID discovery documents with an unbounded read, buffering the entire HTTP response into memory
+    before validating it. A principal able to create or update a `RequestAuthentication` could point
+    its `jwksUri` (or issuer) at an endpoint returning an arbitrarily large response and exhaust the
+    memory of the shared `istiod` process, causing it to be OOM-killed and disrupting config
+    distribution mesh-wide. The same unbounded read applied to non-2xx responses and to the
+    background key-refresh path.
+    - CVSS Score: 7.7 [AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H)
+
+    **Credit**: This vulnerability was discovered and reported by Reload3d (https://github.com/Reload3d).
+upgradeNotes:
+  - title: istiod now limits the size of JWKS and OpenID discovery responses
+    content: |
+      istiod now rejects a JWKS or OpenID discovery HTTP response larger than
+      `PILOT_JWKS_RESOLVER_MAX_RESPONSE_BYTES` (default 1 MiB).

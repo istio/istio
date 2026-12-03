@@ -401,18 +401,31 @@ func (r *JwksResolver) getRemoteContentWithRetry(uri string, retry int, timeout 
 		}
 		defer resp.Body.Close()
 
-		body, err := io.ReadAll(resp.Body)
+		// Bound the response body.Read at most maxBytes+1 so an oversized response can be detected and rejected.
+		// This covers the main fetch (GetPublicKey), OpenID discovery, and the background refresh,
+		// since all of them go through this method.
+		maxBytes := features.JwksResolverMaxResponseBytes
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
 			return nil, err
 		}
+		oversized := int64(len(body)) > maxBytes
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			message := strconv.Quote(string(body))
+			snippet := body
+			if len(snippet) > 512 {
+				snippet = snippet[:512]
+			}
+			message := strconv.Quote(string(snippet))
 			if len(message) > 100 {
 				message = message[:100]
 				return nil, fmt.Errorf("status %d, message %s(truncated)", resp.StatusCode, message)
 			}
 			return nil, fmt.Errorf("status %d, message %s", resp.StatusCode, message)
+		}
+
+		if oversized {
+			return nil, fmt.Errorf("response from %q exceeds the maximum allowed size of %d bytes", uri, maxBytes)
 		}
 
 		return body, nil

@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
 
 	"istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/util/sets"
@@ -112,6 +114,20 @@ func TestShouldRespond(t *testing.T) {
 				TypeUrl:       model.ClusterType,
 				VersionInfo:   "v1",
 				ResponseNonce: "stale nonce",
+			},
+			response: false,
+		},
+		{
+			// Regression test: a NACK (ErrorDetail set) for a type the stream never
+			// subscribed to must not panic on a nil WatchedResource. See the nil guard
+			// in ShouldRespond's UpdateWatchedResource closure.
+			name: "nack for unwatched type",
+			proxy: &TestProxy{
+				WatchedResources: map[string]*WatchedResource{},
+			},
+			request: &discovery.DiscoveryRequest{
+				TypeUrl:     model.ClusterType,
+				ErrorDetail: &spb.Status{Code: int32(codes.InvalidArgument), Message: "nack"},
 			},
 			response: false,
 		},

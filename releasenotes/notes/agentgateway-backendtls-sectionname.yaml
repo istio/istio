@@ -1,0 +1,20 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue in the agentgateway controller where a `BackendTLSPolicy` targeting a Service `sectionName` that
+    did not match a port name was applied to every port of the Service. Such a policy now fails to attach and reports
+    `Accepted=False` with reason `TargetNotFound`, consistent with the Envoy-based gateways. Multiple `targetRefs`
+    selecting different ports of the same Service no longer overwrite each other. See Upgrade Notes for more information.
+upgradeNotes:
+  - title: "agentgateway: `BackendTLSPolicy` with an unknown Service `sectionName` no longer applies"
+    content: |
+      Previously, the agentgateway controller applied a `BackendTLSPolicy` to every port of a Service when its
+      `targetRefs` `sectionName` did not match the name of a Service port, for example a port number such as `"8443"`
+      or a misspelled port name. Such policies now fail to attach, and traffic to the Service is no longer sent over TLS.
+      Backends that require TLS will reject these connections.
+
+      Before upgrading, check that every `sectionName` in a `BackendTLSPolicy` targeting a Service matches the `name` of
+      one of its ports. To keep applying the policy to all ports, remove `sectionName`. After upgrading, affected
+      policies report `Accepted=False` with reason `TargetNotFound`.
