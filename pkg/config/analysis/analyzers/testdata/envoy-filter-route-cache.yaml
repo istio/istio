@@ -36,17 +36,37 @@ spec:
             inlineCode: |
               function envoy_on_request(handle) end
 ---
-# A sidecar-only patch cannot interact with route-dependent Gateway filters.
+# Inbound patches can affect waypoint application listeners with route-dependent authorization.
 apiVersion: networking.istio.io/v1alpha3
 kind: EnvoyFilter
 metadata:
-  name: sidecar-lua
+  name: inbound-lua
   namespace: testing
 spec:
   configPatches:
     - applyTo: HTTP_FILTER
       match:
         context: SIDECAR_INBOUND
+      patch:
+        operation: INSERT_FIRST
+        value:
+          name: envoy.filters.http.lua
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+            inlineCode: |
+              function envoy_on_request(handle) end
+---
+# Outbound patches do not affect the application listeners enforcing route-dependent authorization.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: outbound-lua
+  namespace: testing
+spec:
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: SIDECAR_OUTBOUND
       patch:
         operation: INSERT_FIRST
         value:
