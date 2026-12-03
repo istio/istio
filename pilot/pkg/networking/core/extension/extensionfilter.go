@@ -26,6 +26,7 @@ import (
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/xds"
 	"istio.io/istio/pkg/log"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -89,7 +90,7 @@ func PopAppendNetworkTrafficExtension(list []*listener.Filter,
 
 // toEnvoyHTTPTrafficExtension converts a TrafficExtensionWrapper to an Envoy HTTP filter.
 // For Lua filters, it inlines the code directly using TypedConfig.
-// For WASM filters, it uses ConfigDiscovery (ECDS).
+// Wasm and DynamicModule filters use ConfigDiscovery (ECDS).
 func toEnvoyHTTPTrafficExtension(filter *model.TrafficExtensionWrapper) *hcm.HttpFilter {
 	if filter == nil {
 		return nil
@@ -121,13 +122,17 @@ func toEnvoyHTTPTrafficExtension(filter *model.TrafficExtensionWrapper) *hcm.Htt
 				},
 			},
 		}
+	} else if filter.GetDynamicModule() != nil {
+		return &hcm.HttpFilter{Name: filter.ResourceName, ConfigType: &hcm.HttpFilter_ConfigDiscovery{ConfigDiscovery: &core.ExtensionConfigSource{
+			ConfigSource: defaultConfigSource, TypeUrls: []string{pm.DynamicModuleHTTPFilterType},
+		}}}
 	}
 	log.Warnf("unknown filter type for TrafficExtension %s", filter.ResourceName)
 	return nil
 }
 
 // toEnvoyNetworkTrafficExtension converts a TrafficExtensionWrapper to an Envoy network filter.
-// Only WASM filters are supported for network (L4) filtering.
+// Wasm and DynamicModule filters support network (L4) filtering.
 // Lua filters do not support network filtering and will return nil with a warning.
 func toEnvoyNetworkTrafficExtension(filter *model.TrafficExtensionWrapper) *listener.Filter {
 	if filter == nil {
@@ -152,13 +157,17 @@ func toEnvoyNetworkTrafficExtension(filter *model.TrafficExtensionWrapper) *list
 				},
 			},
 		}
+	} else if filter.GetDynamicModule() != nil {
+		return &listener.Filter{Name: filter.ResourceName, ConfigType: &listener.Filter_ConfigDiscovery{ConfigDiscovery: &core.ExtensionConfigSource{
+			ConfigSource: defaultConfigSource, TypeUrls: []string{pm.DynamicModuleNetworkFilterType},
+		}}}
 	}
 	log.Warnf("unknown filter type for TrafficExtension %s", filter.ResourceName)
 	return nil
 }
 
 // InsertedTrafficExtensionConfigurations builds ECDS configurations for TrafficExtensions.
-// Only WASM filters are included; Lua filters are already inlined in listeners.
+// Wasm and DynamicModule filters are included; Lua is inlined in listeners.
 func InsertedTrafficExtensionConfigurations(
 	trafficExtensions []*model.TrafficExtensionWrapper,
 	names []string, pullSecrets map[string][]byte,
@@ -176,7 +185,34 @@ func InsertedTrafficExtensionConfigurations(
 		if filter.GetLua() != nil {
 			continue
 		}
-		// Only WASM filters use ECDS
+		if d := filter.GetDynamicModule(); d != nil {
+			ec := &core.TypedExtensionConfig{Name: filter.ResourceName}
+			switch d.Type {
+			case extensions.PluginType_NETWORK:
+				dynamicModuleFilter, err := filter.BuildNetworkDynamicModuleFilter(pullSecrets[d.ImagePullSecret])
+				if err != nil {
+					log.Warnf("cannot build network DynamicModule %s: %v", filter.ResourceName, err)
+					continue
+				}
+				if dynamicModuleFilter == nil {
+					continue
+				}
+				ec.TypedConfig = protoconv.MessageToAny(dynamicModuleFilter)
+			default:
+				dynamicModuleFilter, err := filter.BuildHTTPDynamicModuleFilter(pullSecrets[d.ImagePullSecret])
+				if err != nil {
+					log.Warnf("cannot build HTTP DynamicModule %s: %v", filter.ResourceName, err)
+					continue
+				}
+				if dynamicModuleFilter == nil {
+					continue
+				}
+				ec.TypedConfig = protoconv.MessageToAny(dynamicModuleFilter)
+			}
+			result = append(result, ec)
+			continue
+		}
+		// Build the remaining Wasm configurations.
 		switch filter.GetWasm().Type {
 		case extensions.PluginType_NETWORK:
 			wasmExtensionConfig := filter.BuildNetworkWasmFilter()

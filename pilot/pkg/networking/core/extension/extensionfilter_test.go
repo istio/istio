@@ -19,14 +19,19 @@ import (
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	lua "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
+	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	extensions "istio.io/api/extensions/v1alpha1"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/xds"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -895,4 +900,66 @@ func TestMixedWasmLuaPriorityOrdering_PreservesSortedOrder(t *testing.T) {
 	assert.Equal(t, filters[1].GetTypedConfig() != nil, true, "Lua filter should use TypedConfig (inlined)")
 	assert.Equal(t, filters[2].GetTypedConfig() != nil, true, "Lua filter should use TypedConfig (inlined)")
 	assert.Equal(t, filters[3].GetConfigDiscovery() != nil, true, "WASM filter should use ConfigDiscovery")
+}
+
+func TestDynamicModuleECDS(t *testing.T) {
+	pluginConfig, err := structpb.NewStruct(map[string]any{"key": "value"})
+	assert.NoError(t, err)
+	for _, typ := range []extensions.PluginType{extensions.PluginType_UNSPECIFIED_PLUGIN_TYPE, extensions.PluginType_HTTP, extensions.PluginType_NETWORK} {
+		for _, tc := range []struct {
+			name, url, wantURI string
+			withConfig         bool
+		}{
+			{"oci", "oci://registry:5000/native:v1", "oci://registry:5000/native:v1", true},
+			{"schemeless", "registry/native:v1", "oci://registry/native:v1", true},
+			{"file", "file:///opt/filters/native.so", "", true},
+			{"oci without config", "oci://registry/native:v1", "oci://registry/native:v1", false},
+			{"file without config", "file:///opt/filters/native.so", "", false},
+		} {
+			t.Run(typ.String()+"/"+tc.name, func(t *testing.T) {
+				module := &extensions.DynamicModuleConfig{Type: typ, Url: tc.url, Sha256: "checksum"}
+				want := &pm.DynamicModuleConfigEnvelope{ResourceVersion: "42"}
+				if tc.withConfig {
+					module.PluginConfig = pluginConfig
+					module.ImagePullSecret = "kubernetes://ns/pull"
+					module.ImagePullPolicy = extensions.PullPolicy_Always
+					want.FilterConfig = protoconv.MessageToAny(pluginConfig)
+					want.PullSecret = []byte("secret")
+					want.PullSecretRequired = true
+					want.PullPolicy = "Always"
+				}
+				filter := &model.TrafficExtensionWrapper{ResourceName: "native", ResourceVersion: "42", TrafficExtension: &extensions.TrafficExtension{
+					FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: module},
+				}}
+				http := toEnvoyHTTPTrafficExtension(filter)
+				network := toEnvoyNetworkTrafficExtension(filter)
+				assert.Equal(t, http.GetConfigDiscovery().TypeUrls, []string{pm.DynamicModuleHTTPFilterType})
+				assert.Equal(t, network.GetConfigDiscovery().TypeUrls, []string{pm.DynamicModuleNetworkFilterType})
+				secrets := map[string][]byte{"kubernetes://ns/pull": []byte("secret")}
+				configs := InsertedTrafficExtensionConfigurations([]*model.TrafficExtensionWrapper{filter}, []string{"native"}, secrets)
+				assert.Equal(t, len(configs), 1)
+				var source *core.AsyncDataSource
+				var filterConfig *anypb.Any
+				if typ == extensions.PluginType_NETWORK {
+					f := &networkdynamic.DynamicModuleNetworkFilter{}
+					assert.NoError(t, configs[0].TypedConfig.UnmarshalTo(f))
+					source, filterConfig = f.GetDynamicModuleConfig().GetModule(), f.FilterConfig
+				} else {
+					f := &httpdynamic.DynamicModuleFilter{}
+					assert.NoError(t, configs[0].TypedConfig.UnmarshalTo(f))
+					source, filterConfig = f.GetDynamicModuleConfig().GetModule(), f.FilterConfig
+				}
+				if tc.wantURI == "" {
+					assert.Equal(t, source.GetLocal().GetFilename(), "/opt/filters/native.so")
+					assert.Equal(t, filterConfig, want.FilterConfig)
+					return
+				}
+				assert.Equal(t, source.GetRemote().GetHttpUri().GetUri(), tc.wantURI)
+				assert.Equal(t, source.GetRemote().GetSha256(), "checksum")
+				envelope, err := pm.UnmarshalDynamicModuleConfigEnvelope(filterConfig)
+				assert.NoError(t, err)
+				assert.Equal(t, envelope, want)
+			})
+		}
+	}
 }

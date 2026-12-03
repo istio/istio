@@ -3511,9 +3511,9 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 			validateWorkloadSelector(spec.GetSelector()),
 			validatePolicyTargetReference(spec.GetTargetRef()),
 			validatePolicyTargetReferences(spec.GetTargetRefs()),
-			validateWasmPluginURL(spec.Url),
-			validateWasmPluginSHA(spec),
-			validateWasmPluginImagePullSecret(spec),
+			validateExtensionModuleURL(spec.Url),
+			validateExtensionSHA(spec.Sha256),
+			validateExtensionImagePullSecret(spec.ImagePullSecret),
 			validateWasmPluginName(spec),
 			validateWasmPluginVMConfig(spec.VmConfig),
 			validateWasmPluginMatch(spec.Match),
@@ -3521,7 +3521,7 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 		return errs.Unwrap()
 	})
 
-func validateWasmPluginURL(pluginURL string) error {
+func validateExtensionModuleURL(pluginURL string) error {
 	if pluginURL == "" {
 		return fmt.Errorf("url field needs to be set")
 	}
@@ -3559,14 +3559,15 @@ func strictParseURL(originalURL string) (*url.URL, error) {
 	return ur, nil
 }
 
-func validateWasmPluginSHA(plugin *extensions.WasmPlugin) error {
-	if plugin.Sha256 == "" {
+// validateExtensionSHA validates the optional checksum of a Wasm or DynamicModule binary.
+func validateExtensionSHA(sha256 string) error {
+	if sha256 == "" {
 		return nil
 	}
-	if len(plugin.Sha256) != 64 {
+	if len(sha256) != 64 {
 		return fmt.Errorf("sha256 field must be 64 characters long")
 	}
-	for _, r := range plugin.Sha256 {
+	for _, r := range sha256 {
 		if !('a' <= r && r <= 'f' || '0' <= r && r <= '9') {
 			return fmt.Errorf("sha256 field must match [a-f0-9]{64} pattern")
 		}
@@ -3574,8 +3575,9 @@ func validateWasmPluginSHA(plugin *extensions.WasmPlugin) error {
 	return nil
 }
 
-func validateWasmPluginImagePullSecret(plugin *extensions.WasmPlugin) error {
-	if len(plugin.ImagePullSecret) > 253 {
+// validateExtensionImagePullSecret validates the optional pull secret name of a Wasm or DynamicModule image.
+func validateExtensionImagePullSecret(imagePullSecret string) error {
+	if len(imagePullSecret) > 253 {
 		return fmt.Errorf("imagePullSecret field must be less than 253 characters long")
 	}
 	return nil
@@ -3651,10 +3653,11 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 
 		wasm := spec.GetWasm()
 		lua := spec.GetLua()
+		dynamicModule := spec.GetDynamicModule()
 
-		// Validate exactly one of wasm or lua is set
-		if (wasm != nil && lua != nil) || (wasm == nil && lua == nil) {
-			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm or lua must be set"))
+		// The protobuf oneof permits at most one filter. Require a populated config.
+		if wasm == nil && lua == nil && dynamicModule == nil {
+			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm, lua or dynamicModule must be set"))
 		}
 
 		// Validate selector type
@@ -3672,11 +3675,20 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 		// Validate WASM config if present
 		if wasm != nil {
 			errs = AppendValidation(errs,
-				validateWasmPluginURL(wasm.Url),
-				validateWasmConfigSHA(wasm),
-				validateWasmConfigImagePullSecret(wasm),
-				validateWasmConfigName(wasm),
+				validateExtensionModuleURL(wasm.Url),
+				validateExtensionSHA(wasm.Sha256),
+				validateExtensionImagePullSecret(wasm.ImagePullSecret),
+				validateExtensionPluginName(wasm.PluginName),
 				validateWasmPluginVMConfig(wasm.VmConfig),
+			)
+		}
+
+		if dynamicModule != nil {
+			errs = AppendValidation(errs,
+				validateExtensionModuleURL(dynamicModule.Url),
+				validateExtensionSHA(dynamicModule.Sha256),
+				validateExtensionImagePullSecret(dynamicModule.ImagePullSecret),
+				validateExtensionPluginName(dynamicModule.PluginName),
 			)
 		}
 
@@ -3699,22 +3711,9 @@ func validateLuaConfig(lua *extensions.LuaConfig) error {
 	return nil
 }
 
-func validateWasmConfigSHA(wasm *extensions.WasmConfig) error {
-	if wasm.Sha256 == "" {
-		return nil
-	}
-	return validateWasmPluginSHA(&extensions.WasmPlugin{Sha256: wasm.Sha256})
-}
-
-func validateWasmConfigImagePullSecret(wasm *extensions.WasmConfig) error {
-	if wasm.ImagePullSecret == "" {
-		return nil
-	}
-	return validateWasmPluginImagePullSecret(&extensions.WasmPlugin{ImagePullSecret: wasm.ImagePullSecret})
-}
-
-func validateWasmConfigName(wasm *extensions.WasmConfig) error {
-	if len(wasm.PluginName) > 256 {
+// validateExtensionPluginName validates the optional plugin name of a Wasm or DynamicModule filter.
+func validateExtensionPluginName(pluginName string) error {
+	if len(pluginName) > 256 {
 		return fmt.Errorf("pluginName field must be less than 256 characters long")
 	}
 	return nil

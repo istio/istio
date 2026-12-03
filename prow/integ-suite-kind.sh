@@ -49,6 +49,7 @@ export ISTIO_DOCKER_BUILDER="${ISTIO_DOCKER_BUILDER:-crane}"
 # registry cache. ISTIO_BASE_REGISTRY is consumed by dockerx.pushx.
 export ISTIO_BASE_REGISTRY="${ISTIO_BASE_REGISTRY:-docker.io/istio}"
 export WASM_REGISTRY="${WASM_REGISTRY:-registry.istio.io/testing}"
+export DYNAMIC_MODULE_REGISTRY="${DYNAMIC_MODULE_REGISTRY:-${WASM_REGISTRY}}"
 export METALLB_REGISTRY="${METALLB_REGISTRY:-registry.istio.io/testing}"
 # DEVCONTAINER controls a set of features that allow this script to be run from
 # within a dev container using ghcr.io/devcontainers/features/docker-outside-of-docker
@@ -228,6 +229,12 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
   crane copy "${WASM_REGISTRY}/wasm/attributegen:359dcd3a19f109c50e97517fe6b1e2676e870c4d" "$registry_url/testing/wasm/attributegen:0.0.1" --insecure
   crane copy "${WASM_REGISTRY}/wasm/header-injector:0.0.1" "$registry_url/testing/wasm/header-injector:0.0.1" --insecure
   crane copy "${WASM_REGISTRY}/wasm/header-injector:0.0.2" "$registry_url/testing/wasm/header-injector:0.0.2" --insecure
+
+  # upload dynamic modules to kind-registry
+  crane copy "${DYNAMIC_MODULE_REGISTRY}/dynamic-modules/header-injector:0.0.1" "$registry_url/testing/dynamic-modules/header-injector:0.0.1" --insecure
+  crane copy "${DYNAMIC_MODULE_REGISTRY}/dynamic-modules/header-injector:0.0.2" "$registry_url/testing/dynamic-modules/header-injector:0.0.2" --insecure
+  crane copy "${DYNAMIC_MODULE_REGISTRY}/dynamic-modules/header-injector:0.0.1-amd64" "$registry_url/testing/dynamic-modules/header-injector:0.0.1-amd64" --insecure
+  crane copy "${DYNAMIC_MODULE_REGISTRY}/dynamic-modules/header-injector:0.0.1-arm64" "$registry_url/testing/dynamic-modules/header-injector:0.0.1-arm64" --insecure
 
   # Make "kind-registry" resolvable in IPv6 cluster
   if [[ "$KIND_IP_FAMILY" == "ipv6" ]]; then
