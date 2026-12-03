@@ -15,6 +15,7 @@
 package check
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/hashicorp/go-multierror"
 	"google.golang.org/grpc/codes"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"istio.io/istio/pkg/config/protocol"
 	echoClient "istio.io/istio/pkg/test/echo"
@@ -387,6 +389,207 @@ func PlaintextForHTTP() echo.Checker {
 		}
 		return fmt.Errorf("expected plaintext but found X-Forwarded-Client-Cert header: %v", r)
 	})
+}
+
+// MTLS verifies that traffic used mutual TLS. For L7 proxies (sidecar/waypoint), it checks for
+// X-Forwarded-Client-Cert via MTLSForHTTP. For ambient ztunnel-captured endpoints where HBONE
+// terminates at L4 without mutating HTTP headers, it verifies ztunnel's
+// istio_tcp_connections_opened_total metric reports connection_security_policy="mutual_tls".
+func MTLS(t framework.TestContext) echo.Checker {
+	return func(result echo.CallResult, err error) error {
+		if err != nil {
+			return err
+		}
+		if !isAmbientCall(result) {
+			return MTLSForHTTP()(result, err)
+		}
+		// If an L7 proxy (e.g. waypoint or sidecar) already added XFCC on all responses, mTLS is proven.
+		if allHTTPResponsesHaveMTLSHeader(result.Responses) {
+			return nil
+		}
+		return checkZtunnelSecurity(t, result, "mutual_tls")
+	}
+}
+
+// Plaintext verifies that traffic did not use mutual TLS. For L7 proxies it delegates to
+// PlaintextForHTTP, and for ambient ztunnel-captured endpoints it verifies ztunnel's
+// istio_tcp_connections_opened_total metric reports connection_security_policy="none".
+func Plaintext(t framework.TestContext) echo.Checker {
+	return func(result echo.CallResult, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := PlaintextForHTTP()(result, err); err != nil {
+			return err
+		}
+		if !isAmbientCall(result) {
+			return nil
+		}
+		return checkZtunnelSecurity(t, result, "none")
+	}
+}
+
+func isAmbientCall(result echo.CallResult) bool {
+	if result.Opts.To != nil && result.Opts.To.Config().ZTunnelCaptured() {
+		return true
+	}
+	if inst, ok := result.From.(echo.Instance); ok && inst.Config().ZTunnelCaptured() {
+		return true
+	}
+	return false
+}
+
+func allHTTPResponsesHaveMTLSHeader(responses echoClient.Responses) bool {
+	if len(responses) == 0 {
+		return false
+	}
+	hasHTTP := false
+	for _, r := range responses {
+		if !isHTTPProtocol(r) {
+			continue
+		}
+		hasHTTP = true
+		if !isMTLS(r) {
+			return false
+		}
+	}
+	return hasHTTP
+}
+
+func checkZtunnelSecurity(t framework.TestContext, result echo.CallResult, wantPolicy string) error {
+	t.Helper()
+	ist := istio.GetOrFail(t)
+	ztunnelNS := ist.Settings().ZtunnelNamespace
+
+	var srcSvc, srcNS string
+	if inst, ok := result.From.(echo.Instance); ok {
+		srcSvc = inst.ServiceName()
+		srcNS = inst.NamespaceName()
+	}
+	var dstSvc, dstNS string
+	if result.Opts.To != nil {
+		dstSvc = result.Opts.To.ServiceName()
+		dstNS = result.Opts.To.NamespaceName()
+	}
+
+	var clusters cluster.Clusters
+	if result.Opts.To != nil {
+		clusters = result.Opts.To.Clusters()
+	}
+	if len(clusters) == 0 {
+		if c := clusterFor(result.From); c != nil {
+			clusters = cluster.Clusters{c}
+		}
+	}
+
+	var total float64
+	var found bool
+	for _, c := range clusters {
+		pods, err := c.Kube().CoreV1().Pods(ztunnelNS).List(context.TODO(), metav1.ListOptions{
+			LabelSelector: "app=ztunnel",
+		})
+		if err != nil {
+			return fmt.Errorf("failed to list ztunnel pods in cluster %s: %w", c.Name(), err)
+		}
+		for _, pod := range pods.Items {
+			raw, err := c.Kube().CoreV1().Pods(ztunnelNS).ProxyGet("http", pod.Name, "15020", "/metrics", nil).DoRaw(context.TODO())
+			if err != nil {
+				continue
+			}
+			val, ok := parseZtunnelConnectionSecurityMetric(string(raw), srcSvc, srcNS, dstSvc, dstNS, wantPolicy)
+			if ok {
+				total += val
+				found = true
+			}
+		}
+	}
+	if !found || total <= 0 {
+		return fmt.Errorf("expected ztunnel istio_tcp_connections_opened_total with connection_security_policy=%q for %s/%s -> %s/%s, got total=%v (found=%v)",
+			wantPolicy, srcNS, srcSvc, dstNS, dstSvc, total, found)
+	}
+	return nil
+}
+
+// parseZtunnelConnectionSecurityMetric sums values of istio_tcp_connections_opened_total
+// matching the given source/destination canonical service + namespace and connection_security_policy.
+func parseZtunnelConnectionSecurityMetric(metricsText, srcSvc, srcNS, dstSvc, dstNS, securityPolicy string) (float64, bool) {
+	const metricPrefix = "istio_tcp_connections_opened_total{"
+	var sum float64
+	var matched bool
+	for _, line := range strings.Split(metricsText, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, metricPrefix) {
+			continue
+		}
+		endBrace := strings.LastIndexByte(line, '}')
+		if endBrace == -1 {
+			continue
+		}
+		labelsPart := line[len(metricPrefix):endBrace]
+		valStr := strings.TrimSpace(line[endBrace+1:])
+		if fields := strings.Fields(valStr); len(fields) > 0 {
+			valStr = fields[0]
+		}
+		val, err := strconv.ParseFloat(valStr, 64)
+		if err != nil {
+			continue
+		}
+		labels := parsePromLabels(labelsPart)
+		if labels["connection_security_policy"] != securityPolicy {
+			continue
+		}
+		if srcSvc != "" && labels["source_canonical_service"] != srcSvc {
+			continue
+		}
+		if srcNS != "" && labels["source_workload_namespace"] != srcNS {
+			continue
+		}
+		if dstSvc != "" && labels["destination_canonical_service"] != dstSvc {
+			continue
+		}
+		if dstNS != "" && labels["destination_workload_namespace"] != dstNS {
+			continue
+		}
+		sum += val
+		matched = true
+	}
+	return sum, matched
+}
+
+func parsePromLabels(s string) map[string]string {
+	out := make(map[string]string)
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ',' || s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		eq := strings.IndexByte(s[i:], '=')
+		if eq < 0 {
+			break
+		}
+		key := strings.TrimSpace(s[i : i+eq])
+		i += eq + 1
+		if i >= len(s) || s[i] != '"' {
+			break
+		}
+		i++ // skip opening quote
+		var b strings.Builder
+		for i < len(s) {
+			if s[i] == '\\' && i+1 < len(s) {
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				i++
+				break
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		out[key] = b.String()
+	}
+	return out
 }
 
 func Port(expected int) echo.Checker {
