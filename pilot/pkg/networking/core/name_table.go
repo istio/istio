@@ -38,20 +38,22 @@ var deltaAwareNdsConfigs = sets.New(kind.ServiceEntry, kind.DNSName)
 
 // BuildDeltaNameTable returns one NDS resource per hostname affected by the push, named by that hostname, and the
 // previously sent hostnames that no longer produce any name. If the push can't be limited to the updated hostnames,
-// it returns every hostname in the proxy's scope.
+// it returns every hostname in the proxy's scope, and in ALLOW_ANY_DYNAMIC_DNS mode those routable via DFP.
 func (configgen *ConfigGeneratorImpl) BuildDeltaNameTable(proxy *model.Proxy, updates *model.PushRequest,
 	watched *model.WatchedResource,
 ) ([]*discovery.Resource, []string, model.XdsLogDetails, bool) {
+	cfg := nameTableConfig(proxy, updates.Push)
+	cfg.EndpointIndex = configgen.EndpointIndex
 	if watched == nil || !canSendPartialNdsPush(updates) {
 		// The xDS server removes the previously sent resources that are not part of a full push.
-		tables := dnsServer.BuildNameTablesByHostname(nameTableConfig(proxy, updates.Push), nil)
+		tables := dnsServer.BuildNameTablesByHostname(cfg, nil)
 		return toPerHostResources(tables), nil, model.DefaultXdsLogDetails, false
 	}
 	hostnames := sets.NewWithLength[string](len(updates.ConfigsUpdated))
 	for key := range updates.ConfigsUpdated {
 		hostnames.Insert(key.Name)
 	}
-	tables := dnsServer.BuildNameTablesByHostname(nameTableConfig(proxy, updates.Push), hostnames)
+	tables := dnsServer.BuildNameTablesByHostname(cfg, hostnames)
 	var removed []string
 	for hostname := range hostnames {
 		if _, found := tables[hostname]; !found && watched.ResourceNames.Contains(hostname) {

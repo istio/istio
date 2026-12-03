@@ -30,6 +30,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pilot/pkg/networking/core"
+	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
@@ -1794,4 +1795,43 @@ func TestWaypointScopeFollowsAttachment(t *testing.T) {
 	})
 	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
 	assert.Equal(t, proxy.SidecarScope.GetService(first.Hostname) != nil, true)
+}
+
+func TestOutOfScopePodIPsAfterScopeChange(t *testing.T) {
+	opts := core.TestOptions{
+		Services: []*model.Service{{
+			Hostname: "backend.example.com",
+			Attributes: model.ServiceAttributes{
+				Namespace: "backend", ExportTo: sets.New(visibility.Public), ServiceRegistry: provider.Kubernetes,
+			},
+		}},
+		MeshConfig: &mesh.MeshConfig{OutboundTrafficPolicy: &mesh.MeshConfig_OutboundTrafficPolicy{
+			Mode: mesh.MeshConfig_OutboundTrafficPolicy_ALLOW_ANY_DYNAMIC_DNS,
+		}},
+	}
+	previous := core.NewConfigGenTest(t, opts)
+	opts.ConfigString = `
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata: {name: sidecar, namespace: default}
+spec:
+  egress: [{hosts: ["./*"]}]
+`
+	current := core.NewConfigGenTest(t, opts).PushContext()
+	proxy := previous.SetupProxy(&model.Proxy{
+		Metadata:         &model.NodeMetadata{DeltaNDS: true, IstioVersion: "1.33.0"},
+		WatchedResources: map[string]*model.WatchedResource{v3.NameTableType: {}},
+	})
+	endpoint := model.ConfigKey{Kind: kind.Endpoints, Name: "backend.example.com", Namespace: "backend"}
+	request := &model.PushRequest{Push: current, ConfigsUpdated: sets.New(endpoint)}
+	proxy.SetSidecarScope(current)
+	assert.Equal(t, proxy.SidecarScope.DependsOnConfig(endpoint, current.Mesh.RootNamespace), false)
+	assert.Equal(t, proxy.PrevSidecarScope.DependsOnConfig(endpoint, current.Mesh.RootNamespace), true)
+	filtered, needsPush := DefaultProxyNeedsPush(proxy, request)
+	assert.Equal(t, needsPush, true)
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(endpoint))
+	filtered, podIPUpdate := addOutOfScopePodIPUpdates(proxy, request, filtered)
+	assert.Equal(t, podIPUpdate, true)
+	dnsName := model.ConfigKey{Kind: kind.DNSName, Name: endpoint.Name, Namespace: endpoint.Namespace}
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(endpoint, dnsName))
 }

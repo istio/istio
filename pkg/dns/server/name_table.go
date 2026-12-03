@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
@@ -38,6 +39,9 @@ type Config struct {
 	// MulticlusterHeadlessEnabled if true, the DNS name table for a headless service will resolve to
 	// same-network endpoints in any cluster.
 	MulticlusterHeadlessEnabled bool
+
+	// EndpointIndex provides live endpoints for out-of-scope entries even when the push reuses its PushContext.
+	EndpointIndex *model.EndpointIndex
 }
 
 // nameTableServices returns the services to include in the name table, grouped per egress listener.
@@ -223,7 +227,8 @@ func addServiceToTable(out *dnsProto.NameTable, cfg Config, svc *model.Service) 
 	}
 }
 
-// BuildNameTablesByHostname builds one NameTable per service hostname in the proxy's scope, holding the hostname,
+// BuildNameTablesByHostname builds one NameTable per service hostname in the proxy's scope, and in
+// ALLOW_ANY_DYNAMIC_DNS mode per hostname routable via DFP, holding the hostname,
 // any headless per-pod names it produces, and their aliases. If only is non-empty, other hostnames are skipped.
 // Colliding names across hostnames are left for the agent to resolve.
 func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProto.NameTable {
@@ -231,19 +236,35 @@ func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProt
 		return nil
 	}
 	scope := cfg.Node.SidecarScope
+	includePodIPs := cfg.EndpointIndex != nil && util.IsAllowAnyDynamicDNSOutbound(cfg.Node)
+	hostnames := only
+	if len(hostnames) == 0 && includePodIPs {
+		exportedServices := cfg.Push.ServicesExportedToNamespace(cfg.Node.ConfigNamespace)
+		hostnames = sets.NewWithLength[string](len(exportedServices))
+		for _, svc := range scope.Services() {
+			hostnames.Insert(svc.Hostname.String())
+		}
+		for _, svc := range exportedServices {
+			if svc.Attributes.ServiceRegistry == provider.Kubernetes {
+				hostnames.Insert(svc.Hostname.String())
+			}
+		}
+	}
 	aliases := newAliasContext(cfg.Node)
-	size := len(only)
+	size := len(hostnames)
 	if size == 0 {
 		size = len(scope.Services())
 	}
 	out := make(map[string]*dnsProto.NameTable, size)
 	build := func(hostname host.Name) {
 		services := scope.ServicesForEgressHostname(hostname)
-		if len(services) == 0 {
-			return
+		var nt *dnsProto.NameTable
+		if len(services) > 0 {
+			nt = buildNameTableForServices(cfg, services)
+		} else if includePodIPs {
+			nt = buildOutOfScopePodIPNameTable(cfg, hostname)
 		}
-		nt := buildNameTableForServices(cfg, services)
-		if len(nt.Table) == 0 {
+		if len(nt.GetTable()) == 0 {
 			return
 		}
 		for name, info := range nt.Table {
@@ -251,8 +272,8 @@ func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProt
 		}
 		out[hostname.String()] = nt
 	}
-	if len(only) > 0 {
-		for hostname := range only {
+	if len(hostnames) > 0 {
+		for hostname := range hostnames {
 			build(host.Name(hostname))
 		}
 	} else {
@@ -261,6 +282,66 @@ func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProt
 		}
 	}
 	return out
+}
+
+// IncludesOutOfScopePodIPs reports whether a service outside the sidecar scope resolves to its pod IPs in
+// ALLOW_ANY_DYNAMIC_DNS mode. ServiceEntries are skipped, as their endpoints are not routable pods.
+func IncludesOutOfScopePodIPs(push *model.PushContext, svc *model.Service, proxyNamespace string) bool {
+	return svc != nil && svc.Attributes.ServiceRegistry == provider.Kubernetes && push.IsServiceVisible(svc, proxyNamespace)
+}
+
+// buildOutOfScopePodIPNameTable builds the table of a hostname outside the sidecar scope from every routable pod IP
+// of its services, in any cluster on the proxy's network.
+func buildOutOfScopePodIPNameTable(cfg Config, hostname host.Name) *dnsProto.NameTable {
+	nt := &dnsProto.NameTable{Table: make(map[string]*dnsProto.NameTable_NameInfo)}
+	addIP := func(dnsName, shortname, namespace, ip string) {
+		info := nt.Table[dnsName]
+		if info == nil {
+			info = &dnsProto.NameTable_NameInfo{Registry: string(provider.Kubernetes), Shortname: shortname, Namespace: namespace}
+			nt.Table[dnsName] = info
+		}
+		info.Ips = append(info.Ips, ip)
+	}
+	name := hostname.String()
+	_, domain, hasDomain := strings.Cut(name, ".")
+	for _, svc := range cfg.Push.ServiceIndex.HostnameAndNamespace[hostname] {
+		if !IncludesOutOfScopePodIPs(cfg.Push, svc, cfg.Node.ConfigNamespace) {
+			continue
+		}
+		shards, found := cfg.EndpointIndex.ShardsForService(name, svc.Attributes.Namespace)
+		if !found {
+			continue
+		}
+		ns := svc.Attributes.Namespace
+		shortname, namespace := svc.Attributes.Name, ns
+		if strings.HasSuffix(name, "."+constants.DefaultClusterSetLocalDomain) {
+			shortname, namespace = "", ""
+		}
+		headless := hasDomain && svc.Resolution == model.Passthrough && svc.DefaultAddress == constants.UnspecifiedIP
+		shards.RLock()
+		for _, endpoints := range shards.Shards {
+			for _, ep := range endpoints {
+				if !cfg.Node.InNetwork(ep.Network) || (!svc.Attributes.PublishNotReadyAddresses && ep.HealthStatus != model.Healthy) {
+					continue
+				}
+				for _, ip := range ep.Addresses {
+					if !netutil.IsValidIPAddress(ip) {
+						continue
+					}
+					addIP(name, shortname, namespace, ip)
+					if headless && ep.HostName != "" && ep.SubDomain != "" {
+						podName := ep.HostName + "." + ep.SubDomain
+						addIP(podName+"."+domain, podName, ns, ip)
+					}
+				}
+			}
+		}
+		shards.RUnlock()
+	}
+	for _, info := range nt.Table {
+		info.Ips = sets.SortedList(sets.New(info.Ips...))
+	}
+	return nt
 }
 
 // aliasContext holds the proxy's namespace and domain, parsed the same way as the agent's LocalDNSServer.
