@@ -113,6 +113,10 @@ func compareCRDandWebhookValidation(t *testing.T, fuzz bool, item string, v *crd
 			// EnvoyFilter has CEL validation never implement in webhook.
 			t.Skip(openAPI)
 		}
+		if openAPI != nil && strings.Contains(openAPI.Error(), "must validate one and only one schema (oneOf)") {
+			// Decoding into the proto keeps only the last oneof member, so the webhook cannot see this.
+			t.Skip(openAPI)
+		}
 		if webhook != nil && strings.Contains(webhook.Error(), "jwks parse error") {
 			// We cannot parse this in CEL yet
 			t.Skip(webhook)
