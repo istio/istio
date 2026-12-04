@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextension
 
 import (
 	"archive/tar"
@@ -67,7 +67,7 @@ func TestWasmHTTPFetch(t *testing.T) {
 			},
 			timeout:        5 * time.Second,
 			wantNumRequest: 5,
-			wantErrorRegex: "wasm module download failed after 5 attempts, last error: wasm module download request failed: status code 500",
+			wantErrorRegex: "module download failed after 5 attempts, last error: module download request failed: status code 500",
 		},
 		{
 			name: "download is never tried by immediate context timeout",
@@ -76,7 +76,7 @@ func TestWasmHTTPFetch(t *testing.T) {
 			},
 			timeout:        0, // Immediately timeout in the context level.
 			wantNumRequest: 0, // Should not retried because it is already timed out.
-			wantErrorRegex: "wasm module download failed after 1 attempts, last error: Get \"[^\"]+\": context deadline exceeded",
+			wantErrorRegex: "module download failed after 1 attempts, last error: Get \"[^\"]+\": context deadline exceeded",
 		},
 	}
 
