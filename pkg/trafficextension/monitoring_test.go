@@ -36,3 +36,20 @@ func TestIncRemoteFetchEmitsDeprecatedWasmMetric(t *testing.T) {
 		mt.Assert("wasm_remote_fetch_count", map[string]string{"result": downloadFailure}, monitortest.Exactly(0))
 	})
 }
+
+func TestIncConfigConversionEmitsDeprecatedWasmMetric(t *testing.T) {
+	t.Run("wasm emits new and deprecated metrics", func(t *testing.T) {
+		mt := monitortest.New(t)
+		incConfigConversion(wasmExtensionType, unmarshalFailure)
+		mt.Assert("traffic_extension_config_conversion_count",
+			map[string]string{"result": unmarshalFailure, "extension_type": wasmExtensionType}, monitortest.Exactly(1))
+		mt.Assert("wasm_config_conversion_count", map[string]string{"result": unmarshalFailure}, monitortest.Exactly(1))
+	})
+	t.Run("other extension types only emit the new metric", func(t *testing.T) {
+		mt := monitortest.New(t)
+		incConfigConversion("other", unmarshalFailure)
+		mt.Assert("traffic_extension_config_conversion_count",
+			map[string]string{"result": unmarshalFailure, "extension_type": "other"}, monitortest.Exactly(1))
+		mt.Assert("wasm_config_conversion_count", map[string]string{"result": unmarshalFailure}, monitortest.Exactly(0))
+	})
+}
