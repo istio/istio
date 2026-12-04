@@ -73,10 +73,7 @@ func GlobalNodesCollection(
 	localNodeLocalityWithCluster := krt.MapCollection(
 		localNodeLocality,
 		wrapObjectWithCluster[Node](localCluster.ID()),
-		append(
-			opts.WithName("LocalNodeLocalityWithCluster"),
-			krt.WithMetadata(krt.Metadata{multicluster.ClusterKRTMetadataKey: localCluster.ID()}),
-		)...,
+		append(opts.WithName("LocalNodeLocalityWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 	return multicluster.NestedCollectionFromLocalAndRemote(
 		ctrl,
