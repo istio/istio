@@ -58,7 +58,8 @@ var (
 
 	trafficExtensionConfigConversionCount = monitoring.NewSum(
 		"traffic_extension_config_conversion_count",
-		"number of traffic extension config conversions and results, including success, no remote load, marshal failure, remote fetch failure, miss remote fetch hint.",
+		"number of traffic extension config conversions and results, including success, no remote load, "+
+			"marshal failure, remote fetch failure, miss remote fetch hint.",
 	)
 
 	trafficExtensionConfigConversionDuration = monitoring.NewDistribution(
