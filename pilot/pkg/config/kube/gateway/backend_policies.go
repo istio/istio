@@ -357,6 +357,7 @@ func BackendTLSPolicyCollection(
 			conds = maps.Clone(conds)
 			refo, err := references.LocalPolicyTargetRef(ctx, t.LocalPolicyTargetReference, i.Namespace)
 			var sectionName *string
+			var sectionErr error
 			if err == nil {
 				switch refType := refo.(type) {
 				case *v1.Service:
@@ -370,7 +371,7 @@ func BackendTLSPolicyCollection(
 							}
 						}
 						if !portExists {
-							err = fmt.Errorf("sectionName %q does not exist in Service %s/%s", *sectionName, refType.Namespace, refType.Name)
+							sectionErr = fmt.Errorf("sectionName %q does not exist in Service %s/%s", *sectionName, refType.Namespace, refType.Name)
 						}
 					}
 				case *networkingclient.ServiceEntry:
@@ -384,12 +385,30 @@ func BackendTLSPolicyCollection(
 							}
 						}
 						if !portExists {
-							err = fmt.Errorf("sectionName %q does not exist in ServiceEntry %s/%s", *sectionName, refType.Namespace, refType.Name)
+							sectionErr = fmt.Errorf("sectionName %q does not exist in ServiceEntry %s/%s", *sectionName, refType.Namespace, refType.Name)
 						}
 					}
 				default:
 					err = fmt.Errorf("unsupported reference kind: %v", t.Kind)
 				}
+			}
+			var target TypedNamespacedName
+			if err == nil {
+				target = TypedNamespacedName{
+					NamespacedName: types.NamespacedName{
+						Name:      string(t.Name),
+						Namespace: i.Namespace,
+					},
+					Kind: gvk.MustToKind(schematypes.GvkFromObject(refo.(controllers.Object))),
+				}
+				// Report status on the Gateways using the target, even if the sectionName does not resolve.
+				ancestorBackends := krt.Fetch(ctx, ancestors, krt.FilterKey(target.String()))
+				for _, gwl := range ancestorBackends {
+					for _, ab := range gwl.Objects {
+						uniqueGateways.Insert(ab.Gateway)
+					}
+				}
+				err = sectionErr
 			}
 			if err != nil {
 				conds[string(gw.PolicyConditionAccepted)].error = &ConfigError{
@@ -397,14 +416,7 @@ func BackendTLSPolicyCollection(
 					Message: "targetRefs invalid: " + err.Error(),
 				}
 			} else {
-				targetKind := gvk.MustToKind(schematypes.GvkFromObject(refo.(controllers.Object)))
-				target := TypedNamespacedName{
-					NamespacedName: types.NamespacedName{
-						Name:      string(t.Name),
-						Namespace: i.Namespace,
-					},
-					Kind: targetKind,
-				}
+				targetKind := target.Kind
 				var hosts []string
 				if targetKind == kind.Service {
 					hosts = []string{string(t.Name) + "." + i.Namespace + ".svc." + domainSuffix}
@@ -439,13 +451,6 @@ func BackendTLSPolicyCollection(
 						})
 					}
 				}
-
-				ancestorBackends := krt.Fetch(ctx, ancestors, krt.FilterKey(target.String()))
-				for _, gwl := range ancestorBackends {
-					for _, ab := range gwl.Objects {
-						uniqueGateways.Insert(ab.Gateway)
-					}
-				}
 			}
 			// We add a status for Service (for mesh), and for each Gateway
 			meshPR := gw.ParentReference{
@@ -459,9 +464,10 @@ func BackendTLSPolicyCollection(
 		gwl := slices.SortBy(uniqueGateways.UnsortedList(), types.NamespacedName.String)
 		for _, g := range gwl {
 			pr := gw.ParentReference{
-				Group: ptr.Of(gw.Group(gvk.KubernetesGateway.Group)),
-				Kind:  ptr.Of(gw.Kind(gvk.KubernetesGateway.Kind)),
-				Name:  gw.ObjectName(g.Name),
+				Group:     ptr.Of(gw.Group(gvk.KubernetesGateway.Group)),
+				Kind:      ptr.Of(gw.Kind(gvk.KubernetesGateway.Kind)),
+				Namespace: ptr.Of(gw.Namespace(g.Namespace)),
+				Name:      gw.ObjectName(g.Name),
 			}
 			ancestorStatus = append(ancestorStatus, setAncestorStatus(pr, status, i.Generation, conds, gw.GatewayController(features.ManagedGatewayController)))
 		}
