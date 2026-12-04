@@ -106,7 +106,7 @@ func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
 
 	startTime := time.Now()
 	defer func() {
-		trafficExtensionConfigConversionDuration.With(extensionTypeTag.Value(wasmExtensionType)).Record(float64(time.Since(startTime).Milliseconds()))
+		recordConfigConversionDuration(wasmExtensionType, float64(time.Since(startTime).Milliseconds()))
 	}()
 
 	for i := 0; i < numResources; i++ {
@@ -114,9 +114,7 @@ func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
 			defer wg.Done()
 			extConfig, wasmHTTPConfig, wasmNetworkConfig, err := tryUnmarshal(resources[i])
 			if err != nil {
-				trafficExtensionConfigConversionCount.
-					With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(unmarshalFailure)).
-					Increment()
+				incConfigConversion(wasmExtensionType, unmarshalFailure)
 				convertErrs[i] = err
 				return
 			}
@@ -124,9 +122,7 @@ func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
 			if extConfig == nil || (wasmHTTPConfig == nil && wasmNetworkConfig == nil) {
 				// If there is no config, it is not wasm config.
 				// Let's bypass the ECDS resource.
-				trafficExtensionConfigConversionCount.
-					With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(noRemoteLoad)).
-					Increment()
+				incConfigConversion(wasmExtensionType, noRemoteLoad)
 				return
 			}
 			if wasmHTTPConfig != nil {
@@ -278,9 +274,7 @@ func tryUnmarshal(resource *anypb.Any) (*core.TypedExtensionConfig, *httpwasm.Wa
 func convertHTTPWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmHTTPFilterConfig *httpwasm.Wasm, cache Cache) (*anypb.Any, error) {
 	status := conversionSuccess
 	defer func() {
-		trafficExtensionConfigConversionCount.
-			With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(status)).
-			Increment()
+		incConfigConversion(wasmExtensionType, status)
 	}()
 
 	// ec.Name is resourceName.
@@ -312,9 +306,7 @@ func convertHTTPWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmH
 func convertNetworkWasmConfigFromRemoteToLocal(ec *core.TypedExtensionConfig, wasmNetworkFilterConfig *networkwasm.Wasm, cache Cache) (*anypb.Any, error) {
 	status := conversionSuccess
 	defer func() {
-		trafficExtensionConfigConversionCount.
-			With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(status)).
-			Increment()
+		incConfigConversion(wasmExtensionType, status)
 	}()
 
 	// ec.Name is resourceName.

@@ -23,18 +23,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 
-	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/util/sets"
 )
-
-var trafficextensionLog = log.RegisterScope("trafficextension", "")
 
 const (
 	// oci URL prefix
@@ -241,7 +237,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		// Download the Wasm module with http fetcher.
 		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure)
 		if err != nil {
-			trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(downloadFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, downloadFailure)
 			return nil, err
 		}
 
@@ -259,7 +255,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		fetcher := NewImageFetcher(ctx, imgFetcherOps)
 		binaryFetcher, dChecksum, err = fetcher.PrepareFetch(u.Host + u.Path)
 		if err != nil {
-			trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(manifestFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, manifestFailure)
 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
 		}
 	default:
@@ -273,24 +269,24 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 			return ce, nil
 		}
 	} else if dChecksum != key.checksum {
-		trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(checksumMismatch)).Increment()
+		incRemoteFetch(wasmExtensionType, checksumMismatch)
 		return nil, fmt.Errorf("module downloaded from %v has checksum %v, which does not match: %v", key.downloadURL, dChecksum, key.checksum)
 	}
 
 	if binaryFetcher != nil {
 		b, err = binaryFetcher()
 		if err != nil {
-			trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(downloadFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, downloadFailure)
 			return nil, fmt.Errorf("could not fetch Wasm binary: %v", err)
 		}
 	}
 
 	if !isValidWasmBinary(b) {
-		trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(fetchFailure)).Increment()
+		incRemoteFetch(wasmExtensionType, fetchFailure)
 		return nil, fmt.Errorf("fetched Wasm binary from %s is invalid", key.downloadURL)
 	}
 
-	trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(wasmExtensionType), resultTag.Value(fetchSuccess)).Increment()
+	incRemoteFetch(wasmExtensionType, fetchSuccess)
 
 	key.checksum = dChecksum
 	return c.addEntry(key, b)
@@ -352,7 +348,7 @@ func (c *LocalFileCache) addEntry(key cacheKey, wasmModule []byte) (*cacheEntry,
 		ce.referencingURLs.Insert(key.downloadURL)
 	}
 	c.modules[key.moduleKey] = &ce
-	trafficExtensionCacheEntries.With(extensionTypeTag.Value(wasmExtensionType)).Record(float64(len(c.modules)))
+	recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
 	return &ce, nil
 }
 
@@ -363,7 +359,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 	c.mux.Lock()
 	defer func() {
 		c.mux.Unlock()
-		trafficExtensionCacheLookupCount.With(extensionTypeTag.Value(wasmExtensionType), hitTag.Value(strconv.FormatBool(cacheHit))).Increment()
+		incCacheLookup(wasmExtensionType, cacheHit)
 	}()
 
 	if len(key.checksum) == 0 && strings.HasPrefix(key.downloadURL, ociURLPrefix) {
@@ -423,7 +419,7 @@ func (c *LocalFileCache) purge() {
 					trafficextensionLog.Debugf("successfully removed stale Wasm module %v", m.modulePath)
 				}
 			}
-			trafficExtensionCacheEntries.With(extensionTypeTag.Value(wasmExtensionType)).Record(float64(len(c.modules)))
+			recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
 			c.mux.Unlock()
 		case <-c.stopChan:
 			// Currently this will only happen in test.

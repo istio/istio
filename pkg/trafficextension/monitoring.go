@@ -14,7 +14,11 @@
 
 package trafficextension
 
-import "istio.io/istio/pkg/monitoring"
+import (
+	"strconv"
+
+	"istio.io/istio/pkg/monitoring"
+)
 
 // Const strings for label value.
 const (
@@ -67,4 +71,77 @@ var (
 		"Total time in milliseconds istio-agent spends on converting remote load in traffic extension config.",
 		[]float64{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384},
 	)
+
+	// Deprecated: the Wasm metrics below were renamed to the traffic_extension_ metrics above. They are still
+	// published, with their original names and labels, for Wasm extensions so existing dashboards and alerts keep
+	// working. They will be removed in the release after the rename.
+	wasmCacheEntries = monitoring.NewGauge(
+		"wasm_cache_entries",
+		"Deprecated: use traffic_extension_cache_entries. number of Wasm remote fetch cache entries.",
+	)
+
+	wasmCacheLookupCount = monitoring.NewSum(
+		"wasm_cache_lookup_count",
+		"Deprecated: use traffic_extension_cache_lookup_count. number of Wasm remote fetch cache lookups.",
+	)
+
+	wasmRemoteFetchCount = monitoring.NewSum(
+		"wasm_remote_fetch_count",
+		"Deprecated: use traffic_extension_remote_fetch_count. number of Wasm remote fetches and results, "+
+			"including success, download failure, and checksum mismatch.",
+	)
+
+	wasmConfigConversionCount = monitoring.NewSum(
+		"wasm_config_conversion_count",
+		"Deprecated: use traffic_extension_config_conversion_count. number of Wasm config conversions and results, "+
+			"including success, no remote load, marshal failure, remote fetch failure, miss remote fetch hint.",
+	)
+
+	wasmConfigConversionDuration = monitoring.NewDistribution(
+		"wasm_config_conversion_duration",
+		"Deprecated: use traffic_extension_config_conversion_duration. Total time in milliseconds istio-agent spends "+
+			"on converting remote load in Wasm config.",
+		[]float64{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384},
+	)
 )
+
+// recordCacheEntries records the cache size. The deprecated wasm_ metric is only recorded for Wasm extensions.
+func recordCacheEntries(extensionType string, entries float64) {
+	trafficExtensionCacheEntries.With(extensionTypeTag.Value(extensionType)).Record(entries)
+	if extensionType == wasmExtensionType {
+		wasmCacheEntries.Record(entries)
+	}
+}
+
+// incCacheLookup counts a cache lookup. The deprecated wasm_ metric is only recorded for Wasm extensions.
+func incCacheLookup(extensionType string, hit bool) {
+	trafficExtensionCacheLookupCount.With(extensionTypeTag.Value(extensionType), hitTag.Value(strconv.FormatBool(hit))).Increment()
+	if extensionType == wasmExtensionType {
+		wasmCacheLookupCount.With(hitTag.Value(strconv.FormatBool(hit))).Increment()
+	}
+}
+
+// incRemoteFetch counts a remote fetch with its result. The deprecated wasm_ metric is only recorded for Wasm extensions.
+func incRemoteFetch(extensionType, result string) {
+	trafficExtensionRemoteFetchCount.With(extensionTypeTag.Value(extensionType), resultTag.Value(result)).Increment()
+	if extensionType == wasmExtensionType {
+		wasmRemoteFetchCount.With(resultTag.Value(result)).Increment()
+	}
+}
+
+// incConfigConversion counts a config conversion with its result. The deprecated wasm_ metric is only recorded for Wasm extensions.
+func incConfigConversion(extensionType, result string) {
+	trafficExtensionConfigConversionCount.With(extensionTypeTag.Value(extensionType), resultTag.Value(result)).Increment()
+	if extensionType == wasmExtensionType {
+		wasmConfigConversionCount.With(resultTag.Value(result)).Increment()
+	}
+}
+
+// recordConfigConversionDuration records the conversion time in milliseconds. The deprecated wasm_ metric is only
+// recorded for Wasm extensions.
+func recordConfigConversionDuration(extensionType string, millis float64) {
+	trafficExtensionConfigConversionDuration.With(extensionTypeTag.Value(extensionType)).Record(millis)
+	if extensionType == wasmExtensionType {
+		wasmConfigConversionDuration.Record(millis)
+	}
+}
