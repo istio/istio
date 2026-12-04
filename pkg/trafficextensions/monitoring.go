@@ -27,7 +27,7 @@ const (
 	manifestFailure  = "manifest_failure"
 	checksumMismatch = "checksum_mismatched"
 
-	// For Wasm conversion metric.
+	// For config conversion metric.
 	conversionSuccess   = "success"
 	noRemoteLoad        = "no_remote_load"
 	marshalFailure      = "marshal_failure"
@@ -43,27 +43,27 @@ var (
 
 	trafficExtensionCacheEntries = monitoring.NewGauge(
 		"traffic_extension_cache_entries",
-		"number of Wasm remote fetch cache entries.",
+		"number of traffic extension remote fetch cache entries.",
 	)
 
 	trafficExtensionCacheLookupCount = monitoring.NewSum(
 		"traffic_extension_cache_lookup_count",
-		"number of Wasm remote fetch cache lookups.",
+		"number of traffic extension remote fetch cache lookups.",
 	)
 
 	trafficExtensionRemoteFetchCount = monitoring.NewSum(
 		"traffic_extension_remote_fetch_count",
-		"number of Wasm remote fetches and results, including success, download failure, and checksum mismatch.",
+		"number of traffic extension remote fetches and results, including success, download failure, and checksum mismatch.",
 	)
 
 	trafficExtensionConfigConversionCount = monitoring.NewSum(
 		"traffic_extension_config_conversion_count",
-		"number of Wasm config conversions and results, including success, no remote load, marshal failure, remote fetch failure, miss remote fetch hint.",
+		"number of traffic extension config conversions and results, including success, no remote load, marshal failure, remote fetch failure, miss remote fetch hint.",
 	)
 
 	trafficExtensionConfigConversionDuration = monitoring.NewDistribution(
 		"traffic_extension_config_conversion_duration",
-		"Total time in milliseconds istio-agent spends on converting remote load in Wasm config.",
+		"Total time in milliseconds istio-agent spends on converting remote load in traffic extension config.",
 		[]float64{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384},
 	)
 )
