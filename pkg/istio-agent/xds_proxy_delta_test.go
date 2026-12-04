@@ -35,7 +35,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/test/env"
 	"istio.io/istio/pkg/test/util/assert"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 )
 
 // Validates basic xds proxy flow by proxying one CDS requests end to end.
@@ -200,7 +200,7 @@ func TestDeltaECDSWasmConversion(t *testing.T) {
 	}
 	httpDenyAll := &httprbac.RBAC{
 		Rules:           &rbacv3.RBAC{},
-		RulesStatPrefix: trafficextensions.DefaultDenyStatPrefix,
+		RulesStatPrefix: trafficextension.DefaultDenyStatPrefix,
 	}
 	wantEcdsConfig = &core.TypedExtensionConfig{
 		Name:        "extension-config",

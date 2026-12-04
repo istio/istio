@@ -58,7 +58,7 @@ import (
 	"istio.io/istio/pkg/test/env"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -430,14 +430,14 @@ func TestXdsProxyReconnects(t *testing.T) {
 
 type fakeAckCache struct{}
 
-func (f *fakeAckCache) Get(string, trafficextensions.GetOptions) (string, error) {
+func (f *fakeAckCache) Get(string, trafficextension.GetOptions) (string, error) {
 	return "test", nil
 }
 func (f *fakeAckCache) Cleanup() {}
 
 type fakeNackCache struct{}
 
-func (f *fakeNackCache) Get(string, trafficextensions.GetOptions) (string, error) {
+func (f *fakeNackCache) Get(string, trafficextension.GetOptions) (string, error) {
 	return "", errors.New("error")
 }
 func (f *fakeNackCache) Cleanup() {}
@@ -550,7 +550,7 @@ func TestECDSWasmConversion(t *testing.T) {
 	}
 	httpDenyAll := &httprbac.RBAC{
 		Rules:           &rbacv3.RBAC{},
-		RulesStatPrefix: trafficextensions.DefaultDenyStatPrefix,
+		RulesStatPrefix: trafficextension.DefaultDenyStatPrefix,
 	}
 	wantEcdsConfig = &core.TypedExtensionConfig{
 		Name:        "extension-config",

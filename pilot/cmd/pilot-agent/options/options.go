@@ -25,7 +25,7 @@ import (
 	"istio.io/istio/pkg/env"
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/security"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 )
 
 var (
@@ -136,16 +136,16 @@ var (
 		"Deprecated: Use TRAFFIC_EXTENSION_INSECURE_REGISTRIES instead. "+
 			"Allow agent pull wasm plugin from insecure registries or https server, for example: 'localhost:5000,docker-registry:5000'").Get()
 
-	wasmModuleExpiry = env.Register("WASM_MODULE_EXPIRY", trafficextensions.DefaultModuleExpiry,
+	wasmModuleExpiry = env.Register("WASM_MODULE_EXPIRY", trafficextension.DefaultModuleExpiry,
 		"Deprecated: Use TRAFFIC_EXTENSION_MODULE_EXPIRY instead. Cache expiration duration for a wasm module.").Get()
 
-	wasmPurgeInterval = env.Register("WASM_PURGE_INTERVAL", trafficextensions.DefaultPurgeInterval,
+	wasmPurgeInterval = env.Register("WASM_PURGE_INTERVAL", trafficextension.DefaultPurgeInterval,
 		"Deprecated: Use TRAFFIC_EXTENSION_PURGE_INTERVAL instead. Interval between checking the expiration of wasm modules").Get()
 
-	wasmHTTPRequestTimeout = env.Register("WASM_HTTP_REQUEST_TIMEOUT", trafficextensions.DefaultHTTPRequestTimeout,
+	wasmHTTPRequestTimeout = env.Register("WASM_HTTP_REQUEST_TIMEOUT", trafficextension.DefaultHTTPRequestTimeout,
 		"Deprecated: Use TRAFFIC_EXTENSION_HTTP_REQUEST_TIMEOUT instead. Timeout per a HTTP request for pulling a Wasm module via http/https").Get()
 
-	wasmHTTPRequestMaxRetries = env.Register("WASM_HTTP_REQUEST_MAX_RETRIES", trafficextensions.DefaultHTTPRequestMaxRetries,
+	wasmHTTPRequestMaxRetries = env.Register("WASM_HTTP_REQUEST_MAX_RETRIES", trafficextension.DefaultHTTPRequestMaxRetries,
 		"Deprecated: Use TRAFFIC_EXTENSION_HTTP_REQUEST_MAX_RETRIES instead. "+
 			"Maximum number of HTTP/HTTPS request retries for pulling a Wasm module via http/https").Get()
 

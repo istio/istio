@@ -412,7 +412,7 @@ var (
 	}()
 
 	// BlockedCIDRsInTrafficExtensionFetch is additive to the always-on link-local block applied to traffic
-	// extension module fetches (see pkg/trafficextensions/ssrf.go); it lets operators also block private ranges or
+	// extension module fetches (see pkg/trafficextension/ssrf.go); it lets operators also block private ranges or
 	// specific in-cluster addresses (e.g. the Kubernetes API server or kubelet) if their
 	// environment does not need to fetch extension modules from internal registries/servers.
 	BlockedCIDRsInTrafficExtensionFetch = func() []*net.IPNet {

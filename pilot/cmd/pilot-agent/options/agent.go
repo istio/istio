@@ -23,7 +23,7 @@ import (
 	"istio.io/istio/pkg/bootstrap/platform"
 	istioagent "istio.io/istio/pkg/istio-agent"
 	"istio.io/istio/pkg/ptr"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -43,7 +43,7 @@ func NewAgentOptions(proxy *ProxyArgs, cfg *meshconfig.ProxyConfig, sds istioage
 		IsIPv6:                   proxy.IsIPv6(),
 		ProxyType:                proxy.Type,
 		EnableDynamicProxyConfig: enableProxyConfigXdsEnv,
-		TrafficExtensionOptions: trafficextensions.Options{
+		TrafficExtensionOptions: trafficextension.Options{
 			InsecureRegistries:    sets.New(insecureRegistries...),
 			ModuleExpiry:          trafficExtensionModuleExpiry,
 			PurgeInterval:         trafficExtensionPurgeInterval,

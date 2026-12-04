@@ -45,7 +45,7 @@ import (
 	istiokeepalive "istio.io/istio/pkg/keepalive"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/model"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/uds"
 	"istio.io/istio/pkg/util/sets"
 	xdspkg "istio.io/istio/pkg/xds"
@@ -101,7 +101,7 @@ type XdsProxy struct {
 	connectedMutex            sync.RWMutex
 
 	// The extension cache and ECDS channel replace remote extension sources with local files.
-	extensionCache trafficextensions.Cache
+	extensionCache trafficextension.Cache
 
 	// ecds version and nonce uses atomic only to prevent race in testing.
 	// In reality there should not be race as istiod will only have one
@@ -136,7 +136,7 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 		}
 	}
 
-	cache := trafficextensions.NewLocalFileCache(constants.IstioDataDir, ia.cfg.TrafficExtensionOptions)
+	cache := trafficextension.NewLocalFileCache(constants.IstioDataDir, ia.cfg.TrafficExtensionOptions)
 	proxy := &XdsProxy{
 		istiodAddress:         ia.proxyConfig.DiscoveryAddress,
 		istiodSAN:             ia.cfg.IstiodSAN,
@@ -541,7 +541,7 @@ func (p *XdsProxy) handleUpstreamResponse(con *ProxyConnection) {
 }
 
 func (p *XdsProxy) rewriteAndForward(con *ProxyConnection, resp *discovery.DiscoveryResponse, forward func(resp *discovery.DiscoveryResponse)) {
-	if err := trafficextensions.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache); err != nil {
+	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache); err != nil {
 		proxyLog.Debugf("sending NACK for ECDS resources %+v, err: %+v", resp.Resources, err)
 		con.sendRequest(&discovery.DiscoveryRequest{
 			VersionInfo:   p.ecdsLastAckVersion.Load(),

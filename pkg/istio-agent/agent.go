@@ -46,7 +46,7 @@ import (
 	"istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/sleep"
-	"istio.io/istio/pkg/trafficextensions"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/security/pkg/nodeagent/cache"
 )
@@ -228,7 +228,7 @@ type AgentOptions struct {
 
 	IstiodSAN string
 
-	TrafficExtensionOptions trafficextensions.Options
+	TrafficExtensionOptions trafficextension.Options
 
 	// Enable metadata discovery bootstrap extension
 	MetadataDiscovery *bool
