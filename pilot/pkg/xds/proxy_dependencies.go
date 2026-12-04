@@ -15,6 +15,8 @@
 package xds
 
 import (
+	"strings"
+
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
@@ -55,6 +57,10 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 				relevantUpdates.Insert(config)
 				continue
 			}
+		}
+		if staleClusterKey(proxy, config, req.Push) {
+			relevantUpdates.Insert(config)
+			continue
 		}
 		// With PILOT_FILTER_GATEWAY_CLUSTER_CONFIG, services without a gateway cluster are still in the gateway name
 		// table, so keep their NDS updates as DNSName, which only NDS pushes.
@@ -141,6 +147,26 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
 	return proxy.Type == model.Router && config.Kind == kind.ServiceEntry && features.FilterGatewayClusterConfig &&
 		!push.ServiceAttachedToGateway(config.Name, config.Namespace, proxy)
+}
+
+// staleClusterKey reports whether the proxy still watches CDS clusters for a deleted service's hostname.
+// The scan holds the proxy's read lock and runs only for deletion candidates, which should be infrequent.
+func staleClusterKey(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
+	if config.Kind != kind.ServiceEntry || push.ServiceIndex.HostnameAndNamespace[host.Name(config.Name)][config.Namespace] != nil {
+		return false
+	}
+	proxy.RLock()
+	defer proxy.RUnlock()
+	wr := proxy.WatchedResources[v3.ClusterType]
+	if wr == nil {
+		return false
+	}
+	for name := range wr.ResourceNames {
+		if strings.HasSuffix(name, config.Name) && model.ParseSubsetKeyHostname(name) == config.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // staleNameTableKey returns the DNSName key for a ServiceEntry or DNSName key of a hostname the proxy has a Delta NDS

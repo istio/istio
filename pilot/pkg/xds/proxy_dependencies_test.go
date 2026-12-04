@@ -1711,3 +1711,103 @@ func TestWaypointScopeFollowsAttachment(t *testing.T) {
 	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
 	assert.Equal(t, proxy.SidecarScope.GetService(first.Hostname) != nil, true)
 }
+
+func TestStaleClusterNeedsPush(t *testing.T) {
+	cg := core.NewConfigGenTest(t, core.TestOptions{ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: se
+  namespace: a
+spec:
+  hosts: [h.com]
+  addresses: [240.0.0.1]
+  ports: [{number: 80, name: http, protocol: HTTP}]
+  resolution: STATIC
+  endpoints: [{address: 1.1.1.1}]
+`})
+	deleted := model.ConfigKey{Kind: kind.ServiceEntry, Name: "removed.com", Namespace: "a"}
+	anotherDeleted := model.ConfigKey{Kind: kind.ServiceEntry, Name: "another.com", Namespace: "a"}
+	unwatched := model.ConfigKey{Kind: kind.ServiceEntry, Name: "unwatched.com", Namespace: "a"}
+	shared := model.ConfigKey{Kind: kind.ServiceEntry, Name: "h.com", Namespace: "b"}
+	const liveCluster = "outbound|80||h.com"
+	for _, tt := range []struct {
+		name                string
+		updated             []model.ConfigKey
+		watchedClusters     []string
+		watchedNames        []string
+		wantKeys            []model.ConfigKey
+		wantRemovedClusters []string
+		wantRemovedNames    []string
+		wantRebuilt         bool
+	}{
+		{
+			name:                "late delete",
+			updated:             []model.ConfigKey{deleted},
+			watchedClusters:     []string{liveCluster, "outbound|80||removed.com"},
+			wantKeys:            []model.ConfigKey{deleted},
+			wantRemovedClusters: []string{"outbound|80||removed.com"},
+		},
+		{
+			name:    "multiple deletes with CDS and NDS watches",
+			updated: []model.ConfigKey{deleted, anotherDeleted, unwatched},
+			watchedClusters: []string{
+				liveCluster, "outbound|80||removed.com", "outbound|443|subset|removed.com", "outbound|80||another.com",
+			},
+			watchedNames:        []string{"h.com", "removed.com", "another.com"},
+			wantKeys:            []model.ConfigKey{deleted, anotherDeleted},
+			wantRemovedClusters: []string{"outbound|443|subset|removed.com", "outbound|80||another.com", "outbound|80||removed.com"},
+			wantRemovedNames:    []string{"removed.com", "another.com"},
+		},
+		{
+			name:                "same hostname survives on the same port",
+			updated:             []model.ConfigKey{shared},
+			watchedClusters:     []string{liveCluster, "outbound|80|old-subset|h.com"},
+			wantKeys:            []model.ConfigKey{shared},
+			wantRemovedClusters: []string{"outbound|80|old-subset|h.com"},
+			wantRebuilt:         true,
+		},
+		{
+			name:            "deleted host was never watched",
+			updated:         []model.ConfigKey{unwatched},
+			watchedClusters: []string{liveCluster, "outbound|80||not-unwatched.com"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := cg.SetupProxy(&model.Proxy{
+				Metadata:         &model.NodeMetadata{DeltaNDS: true, IstioVersion: "1.33.0"},
+				WatchedResources: map[string]*model.WatchedResource{},
+			})
+			proxy.PrevSidecarScope = proxy.SidecarScope
+			proxy.NewWatchedResource(v3.ClusterType, tt.watchedClusters)
+			if len(tt.watchedNames) > 0 {
+				proxy.NewWatchedResource(v3.NameTableType, tt.watchedNames)
+			}
+			req, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+				Push:           cg.PushContext(),
+				ConfigsUpdated: sets.New(tt.updated...),
+				Reason:         model.NewReasonStats(model.ServiceUpdate),
+			})
+			assert.Equal(t, needsPush, len(tt.wantKeys) > 0)
+			assert.Equal(t, req.ConfigsUpdated, sets.New(tt.wantKeys...))
+			if !needsPush {
+				return
+			}
+
+			cds := CdsGenerator{ConfigGenerator: cg.ConfigGen}
+			clusters, removed, _, usedDelta, err := cds.GenerateDeltas(proxy, req, proxy.GetWatchedResource(v3.ClusterType))
+			assert.NoError(t, err)
+			assert.Equal(t, usedDelta, true)
+			assert.Equal(t, removed, tt.wantRemovedClusters)
+			assert.Equal(t, resourceNamesSet(clusters).Contains(liveCluster), tt.wantRebuilt)
+
+			if watched := proxy.GetWatchedResource(v3.NameTableType); watched != nil {
+				nds := NdsGenerator{ConfigGenerator: cg.ConfigGen}
+				_, removed, _, usedDelta, err := nds.GenerateDeltas(proxy, req, watched)
+				assert.NoError(t, err)
+				assert.Equal(t, usedDelta, true)
+				assert.Equal(t, sets.New(removed...), sets.New(tt.wantRemovedNames...))
+			}
+		})
+	}
+}
