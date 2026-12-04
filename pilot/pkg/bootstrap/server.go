@@ -189,8 +189,6 @@ type Server struct {
 	RWConfigStore model.ConfigStoreController
 
 	krtDebugger *krt.DebugHandler
-
-	ipAllocatorController *ambient.IPAllocator
 }
 
 type readinessFlags struct {

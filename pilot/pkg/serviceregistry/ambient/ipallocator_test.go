@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,6 +216,7 @@ func TestIPAllocatorReconcileGlobalService(t *testing.T) {
 			ipallocator := &IPAllocator{
 				globalServices:      krt.NewStaticCollection[GlobalService](nil, nil, krt.WithStop(stop)),
 				ipAddressWriter:     kclient.NewWriteClient[*networking.IPAddress](client),
+				ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
 				v4Allocator:         allocator{cidrIndex: make(map[netip.Prefix]int)},
 				usedAddresses:       make(map[netip.Addr]bool),
 				localClusterNetwork: krt.NewStatic(&clusterNetwork{network: "local-network"}, true, krt.WithStop(stop)),
@@ -234,6 +236,73 @@ func TestIPAllocatorReconcileGlobalService(t *testing.T) {
 	}
 }
 
+func TestIPAllocatorRetryCurrentState(t *testing.T) {
+	service := GlobalService{
+		service:      types.NamespacedName{Namespace: "default", Name: "httpbin"},
+		network:      "remote-network",
+		serviceScope: model.Global,
+	}
+	local := service
+	local.serviceScope = model.Local
+	otherNetwork := service
+	otherNetwork.network = "other-network"
+	for _, tt := range []struct {
+		name        string
+		remaining   []GlobalService
+		allocated   bool
+		retired     bool
+		wantRetired bool
+	}{
+		{name: "deleted service is not allocated"},
+		{name: "deleted service is retired", allocated: true, wantRetired: true},
+		{name: "service became local", remaining: []GlobalService{local}, allocated: true, wantRetired: true},
+		{name: "service moved networks", remaining: []GlobalService{otherNetwork}, allocated: true, wantRetired: true},
+		{name: "service was recreated", remaining: []GlobalService{service}, allocated: true, retired: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var objects []runtime.Object
+			if tt.allocated {
+				address := &networking.IPAddress{ObjectMeta: metav1.ObjectMeta{
+					Name: "10.0.0.42",
+					Labels: map[string]string{
+						networking.LabelManagedBy:             "remote-service-controller.istio.io",
+						constants.RemoteServiceNamespaceLabel: service.service.Namespace,
+						constants.RemoteServiceNameLabel:      service.service.Name,
+						constants.RemoteServiceNetworkLabel:   string(service.network),
+					},
+				}}
+				if tt.retired {
+					address.Annotations = map[string]string{constants.RemoteServiceRetiredAtAnnotation: "2026-01-01T00:00:00Z"}
+				}
+				objects = append(objects, address)
+			}
+			client := kube.NewFakeClient(objects...)
+			t.Cleanup(client.Shutdown)
+			stop := test.NewStop(t)
+			ipallocator := &IPAllocator{
+				ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
+				ipAddressWriter:     kclient.NewWriteClient[*networking.IPAddress](client),
+				globalServices:      krt.NewStaticCollection(nil, tt.remaining, krt.WithStop(stop)),
+				localClusterNetwork: krt.NewStatic(&clusterNetwork{network: "local-network"}, true, krt.WithStop(stop)),
+				usedAddresses:       make(map[netip.Addr]bool),
+				v4Allocator:         allocator{cidrIndex: make(map[netip.Prefix]int)},
+			}
+			ipallocator.addServiceCIDR(&networking.ServiceCIDR{Spec: networking.ServiceCIDRSpec{CIDRs: []string{"10.0.0.0/24"}}})
+			for range 2 {
+				assert.NoError(t, ipallocator.reconcile(serviceAllocation{service: service.service, network: service.network}))
+				addresses, err := ipallocator.ipAddressClient.List(context.Background(), metav1.ListOptions{})
+				assert.NoError(t, err)
+				if !tt.allocated {
+					assert.Equal(t, len(addresses.Items), 0)
+					continue
+				}
+				assert.Equal(t, len(addresses.Items), 1)
+				assert.Equal(t, addresses.Items[0].Annotations[constants.RemoteServiceRetiredAtAnnotation] != "", tt.wantRetired)
+			}
+		})
+	}
+}
+
 func TestIPAllocatorRun(t *testing.T) {
 	stop := make(chan struct{})
 	address := &networking.IPAddress{ObjectMeta: metav1.ObjectMeta{Name: "10.0.0.1"}}
@@ -248,6 +317,7 @@ func TestIPAllocatorRun(t *testing.T) {
 	ipallocator := &IPAllocator{
 		ipAddressCollection: addresses,
 		ipAddressWriter:     kclient.NewWriteClient[*networking.IPAddress](client),
+		ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
 		serviceCidrCollection: krt.NewStaticCollection(nil, []*networking.ServiceCIDR{{
 			Spec: networking.ServiceCIDRSpec{CIDRs: []string{"10.0.0.0/24"}},
 		}}, krt.WithStop(stop)),
@@ -436,6 +506,7 @@ func TestIPAllocatorReactivate(t *testing.T) {
 			ipallocator := &IPAllocator{
 				ipAddressWriter:     kclient.NewWriteClient[*networking.IPAddress](client),
 				usedAddresses:       used,
+				ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
 				v4Allocator:         allocator{cidrIndex: make(map[netip.Prefix]int)},
 				v6Allocator:         allocator{cidrIndex: make(map[netip.Prefix]int)},
 				localClusterNetwork: krt.NewStatic(&clusterNetwork{network: "local-network"}, true, krt.WithStop(stop)),
@@ -521,7 +592,13 @@ func TestIPAllocatorRetire(t *testing.T) {
 			used := make(map[netip.Addr]bool)
 			for _, name := range []string{"10.0.0.42", "fd00::42"} {
 				address := &networking.IPAddress{ObjectMeta: metav1.ObjectMeta{
-					Name: name, Labels: map[string]string{"preserved": "label"},
+					Name: name, Labels: map[string]string{
+						"preserved":                           "label",
+						networking.LabelManagedBy:             "remote-service-controller.istio.io",
+						constants.RemoteServiceNamespaceLabel: service.service.Namespace,
+						constants.RemoteServiceNameLabel:      service.service.Name,
+						constants.RemoteServiceNetworkLabel:   string(service.network),
+					},
 					Annotations: map[string]string{"preserved": "annotation"},
 				}}
 				if tt.retiredAt != "" {
@@ -537,6 +614,7 @@ func TestIPAllocatorRetire(t *testing.T) {
 			ipallocator := &IPAllocator{
 				ipAddressWriter: kclient.NewWriteClient[*networking.IPAddress](client),
 				usedAddresses:   used,
+				ipAddressClient: client.Kube().NetworkingV1beta1().IPAddresses(),
 				globalServices:  krt.NewStaticCollection(nil, tt.remaining, krt.WithStop(stop)),
 				serviceAddressIndex: krt.NewIndex(collection, "serviceAddressIndex", func(*networking.IPAddress) []GlobalService {
 					return []GlobalService{{service: service.service, network: service.network}}
@@ -590,6 +668,16 @@ func TestIPAllocatorRelease(t *testing.T) {
 }
 
 func TestIPAllocatorServiceEvents(t *testing.T) {
+	retiredAddress := networking.IPAddress{ObjectMeta: metav1.ObjectMeta{
+		Name: "10.0.0.42",
+		Labels: map[string]string{
+			networking.LabelManagedBy:             "remote-service-controller.istio.io",
+			constants.RemoteServiceNamespaceLabel: "default",
+			constants.RemoteServiceNameLabel:      "httpbin",
+			constants.RemoteServiceNetworkLabel:   "remote-network",
+		},
+		Annotations: map[string]string{constants.RemoteServiceRetiredAtAnnotation: "2026-01-01T00:00:00Z"},
+	}}
 	for _, tt := range []struct {
 		name             string
 		network          string
@@ -599,7 +687,72 @@ func TestIPAllocatorServiceEvents(t *testing.T) {
 		initialAddresses []networking.IPAddress
 		beforeChanges    []string
 		wantAddresses    []string
+		initialCIDRs     []string
+		lateCIDRs        []string
+		createFailures   int32
+		updateFailures   int32
+		failAddress      string
 	}{
+		{
+			name:    "retries a transient allocation error",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			createFailures: 1,
+			wantAddresses:  []string{"10.0.0.2"},
+		},
+		{
+			name:    "retries only the missing family after partial allocation",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			initialCIDRs:   []string{"10.0.0.0/24", "fd00::/120"},
+			createFailures: 1,
+			failAddress:    "fd00::1",
+			wantAddresses:  []string{"10.0.0.1", "fd00::2"},
+		},
+		{
+			name:    "adds a missing family when its pool becomes available",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			initialCIDRs:  []string{"10.0.0.0/24"},
+			lateCIDRs:     []string{"fd00::/120"},
+			beforeChanges: []string{"10.0.0.1"},
+			wantAddresses: []string{"10.0.0.1", "fd00::1"},
+		},
+		{
+			name:    "retries a transient reactivation error",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			initialAddresses: []networking.IPAddress{retiredAddress},
+			updateFailures:   1,
+			wantAddresses:    []string{"10.0.0.42"},
+		},
+		{
+			name:    "retries a transient retirement error",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			deletes:        []types.NamespacedName{{Namespace: "default", Name: "httpbin"}},
+			beforeChanges:  []string{"10.0.0.1"},
+			updateFailures: 1,
+		},
+		{
+			name:    "allocates for an existing service when a pool becomes available",
+			network: "remote-network",
+			initial: []corev1.Service{{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "httpbin", Labels: map[string]string{"global": "true"},
+			}}},
+			lateCIDRs:     []string{"10.0.0.0/24"},
+			wantAddresses: []string{"10.0.0.1"},
+		},
 		{
 			name:    "allocates for a remote global Service",
 			network: "remote-network",
@@ -684,14 +837,35 @@ func TestIPAllocatorServiceEvents(t *testing.T) {
 					Name: "istio-system", Labels: map[string]string{"topology.istio.io/network": network},
 				}}
 			}
-			localObjects := []runtime.Object{namespace("local-network"), &networking.ServiceCIDR{
-				ObjectMeta: metav1.ObjectMeta{Name: "test"},
-				Spec:       networking.ServiceCIDRSpec{CIDRs: []string{"10.0.0.0/24"}},
-			}}
+			localObjects := []runtime.Object{namespace("local-network")}
+			initialCIDRs := tt.initialCIDRs
+			if initialCIDRs == nil && len(tt.lateCIDRs) == 0 {
+				initialCIDRs = []string{"10.0.0.0/24"}
+			}
+			if len(initialCIDRs) > 0 {
+				localObjects = append(localObjects, &networking.ServiceCIDR{
+					ObjectMeta: metav1.ObjectMeta{Name: "test"},
+					Spec:       networking.ServiceCIDRSpec{CIDRs: initialCIDRs},
+				})
+			}
 			for _, address := range tt.initialAddresses {
 				localObjects = append(localObjects, address.DeepCopy())
 			}
 			client := kube.NewFakeClient(localObjects...)
+			var createFailures, updateFailures atomic.Int32
+			client.Kube().(*clientfake.Clientset).PrependReactor("create", "ipaddresses", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				address := action.(clienttesting.CreateAction).GetObject().(*networking.IPAddress)
+				if tt.createFailures > 0 && (tt.failAddress == "" || address.Name == tt.failAddress) && createFailures.Add(1) <= tt.createFailures {
+					return true, nil, apierrors.NewServiceUnavailable("temporary allocation failure")
+				}
+				return false, nil, nil
+			})
+			client.Kube().(*clientfake.Clientset).PrependReactor("update", "ipaddresses", func(clienttesting.Action) (bool, runtime.Object, error) {
+				if tt.updateFailures > 0 && updateFailures.Add(1) <= tt.updateFailures {
+					return true, nil, apierrors.NewServiceUnavailable("temporary update failure")
+				}
+				return false, nil, nil
+			})
 			remoteObjects := []runtime.Object{namespace(tt.network), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}}
 			for _, service := range tt.initial {
 				remoteObjects = append(remoteObjects, service.DeepCopy())
@@ -731,9 +905,20 @@ func TestIPAllocatorServiceEvents(t *testing.T) {
 				assert.NoError(t, err)
 				var names []string
 				for _, address := range addresses.Items {
+					if address.Annotations[constants.RemoteServiceRetiredAtAnnotation] != "" {
+						continue
+					}
 					names = append(names, address.Name)
 				}
 				return names
+			}
+			if len(tt.lateCIDRs) > 0 {
+				assert.EventuallyEqual(t, addressNames, tt.beforeChanges, retry.Converge(5))
+				_, err := client.Kube().NetworkingV1beta1().ServiceCIDRs().Create(context.Background(), &networking.ServiceCIDR{
+					ObjectMeta: metav1.ObjectMeta{Name: "late"},
+					Spec:       networking.ServiceCIDRSpec{CIDRs: tt.lateCIDRs},
+				}, metav1.CreateOptions{})
+				assert.NoError(t, err)
 			}
 			if len(tt.updates) > 0 || len(tt.deletes) > 0 {
 				initialScopes := make(map[types.NamespacedName]model.ServiceScope)
@@ -790,6 +975,12 @@ func TestIPAllocatorServiceEvents(t *testing.T) {
 				}, true)
 			}
 			assert.EventuallyEqual(t, addressNames, tt.wantAddresses, retry.Converge(5))
+			if tt.createFailures > 0 {
+				assert.Equal(t, createFailures.Load() >= tt.createFailures, true)
+			}
+			if tt.updateFailures > 0 {
+				assert.Equal(t, updateFailures.Load() > tt.updateFailures, true)
+			}
 		})
 	}
 }
@@ -800,7 +991,7 @@ func TestIPAllocatorAllocateMissingCIDR(t *testing.T) {
 		ipAddressWriter: kclient.NewWriteClient[*networking.IPAddress](client),
 		usedAddresses:   make(map[netip.Addr]bool),
 	}
-	ipallocator.allocate(&GlobalService{})
+	assert.Equal(t, ipallocator.allocate(&GlobalService{}, nil) != nil, true)
 
 	addresses, err := client.Kube().NetworkingV1beta1().IPAddresses().List(context.Background(), metav1.ListOptions{})
 	assert.NoError(t, err)
@@ -828,6 +1019,7 @@ func TestIPAllocatorAllocate(t *testing.T) {
 		initial      []networking.IPAddress
 		want         []networking.IPAddress
 		staleCache   bool
+		wantError    bool
 	}{
 		{
 			name:  "creates next address",
@@ -835,10 +1027,11 @@ func TestIPAllocatorAllocate(t *testing.T) {
 			want:  []networking.IPAddress{address("10.0.0.1")},
 		},
 		{
-			name:    "exhausted /28 creates no IPAddress",
-			cidrs:   []string{shortCIDR.String()},
-			initial: exhaustedAddresses,
-			want:    exhaustedAddresses,
+			name:      "exhausted /28 creates no IPAddress",
+			cidrs:     []string{shortCIDR.String()},
+			initial:   exhaustedAddresses,
+			want:      exhaustedAddresses,
+			wantError: true,
 		},
 		{
 			name:    "skips used address",
@@ -946,7 +1139,7 @@ func TestIPAllocatorAllocate(t *testing.T) {
 				service: types.NamespacedName{Namespace: "default", Name: "httpbin"},
 				network: "remote-network",
 			}
-			ipallocator.allocate(service)
+			assert.Equal(t, ipallocator.allocate(service, nil) != nil, tt.wantError)
 
 			addresses, err := client.Kube().NetworkingV1beta1().IPAddresses().List(context.Background(), metav1.ListOptions{})
 			assert.NoError(t, err)

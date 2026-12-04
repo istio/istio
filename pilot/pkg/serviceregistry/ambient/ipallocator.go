@@ -2,7 +2,9 @@ package ambient
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	networking "k8s.io/api/networking/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	typednetworking "k8s.io/client-go/kubernetes/typed/networking/v1beta1"
 
@@ -182,9 +185,6 @@ func GlobalServicesCollection(mc *multicluster.Controller, meshConfig krt.Single
 //    - did we already allocate an IP address for this service?
 // * When a service get deleted we check:
 //    - is it the last service definition?
-//
-// Things we still need to do:
-// - We need a way to check if an IPAddress has been created for a service
 
 type allocator struct {
 	cidrIndex   map[netip.Prefix]int
@@ -284,6 +284,11 @@ type IPAllocator struct {
 
 type retiredIPAddressCleanup struct{}
 
+type serviceAllocation struct {
+	service types.NamespacedName
+	network network.ID
+}
+
 func NewIPAllocator(client kube.Client, stop <-chan struct{}, mc *multicluster.Controller, meshConfig krt.Singleton[MeshConfig]) *IPAllocator {
 	if client == nil {
 		return nil
@@ -307,7 +312,8 @@ func NewIPAllocator(client kube.Client, stop <-chan struct{}, mc *multicluster.C
 		globalServices:        GlobalServicesCollection(mc, meshConfig, clusterNetworks, krt.NewOptionsBuilder(stop, "GlobalServices", nil)),
 		localClusterNetwork:   localClusterNetwork,
 	}
-	ipallocator.queue = controllers.NewQueue("ambient-ipallocator", controllers.WithGenericReconciler(ipallocator.reconcile))
+	ipallocator.queue = controllers.NewQueue("ambient-ipallocator",
+		controllers.WithGenericReconciler(ipallocator.reconcile), controllers.WithMaxAttempts(math.MaxInt))
 	ipalog.Debug("IP allocator initialized; queue is awaiting Run")
 
 	ipallocator.globalServices.RegisterBatch(func(events []krt.Event[GlobalService]) {
@@ -339,6 +345,9 @@ func NewIPAllocator(client kube.Client, stop <-chan struct{}, mc *multicluster.C
 		}}
 	})
 	ipallocator.serviceAddressIndex = serviceAddressIndex
+	localClusterNetwork.AsCollection().RegisterBatch(func([]krt.Event[clusterNetwork]) {
+		ipallocator.enqueueServices()
+	}, false)
 
 	return &ipallocator
 }
@@ -388,16 +397,40 @@ func (a *IPAllocator) Run(stop <-chan struct{}) {
 func (a *IPAllocator) reconcile(item any) error {
 	ipalog.Debugf("processing queued allocator batch of type %T", item)
 	switch events := item.(type) {
+	case serviceAllocation:
+		service := GlobalService{service: events.service, network: events.network}
+		for _, current := range a.globalServices.List() {
+			if current.service == events.service && current.network == events.network && current.serviceScope == model.Global {
+				return a.addGlobalService(&current, a.localClusterNetwork)
+			}
+		}
+		return a.removeGlobalService(&service)
 	case retiredIPAddressCleanup:
 		a.cleanupRetiredIPAddresses()
 	case *[]krt.Event[GlobalService]:
 		a.handleGlobalServiceEvents(*events)
 	case *[]krt.Event[*networking.ServiceCIDR]:
 		a.handleServiceCIDREvents(*events)
+		a.enqueueServices()
 	case *[]krt.Event[*networking.IPAddress]:
 		a.handleIPAddressEvents(*events)
+		for _, event := range *events {
+			if event.Event == controllers.EventDelete {
+				a.enqueueServices()
+				break
+			}
+		}
 	}
 	return nil
+}
+
+func (a *IPAllocator) enqueueServices() {
+	// Note that at the moment we go through all the global services. This
+	// can be improved in the future with a separate list for services that
+	// are still pending allocation.
+	for _, service := range a.globalServices.List() {
+		a.queue.Add(serviceAllocation{service: service.service, network: service.network})
+	}
 }
 
 func (a *IPAllocator) cleanupRetiredIPAddresses() {
@@ -463,21 +496,33 @@ func (a *IPAllocator) cleanupRetiredIPAddresses() {
 
 func (a *IPAllocator) handleGlobalServiceEvents(events []krt.Event[GlobalService]) {
 	for _, event := range events {
+		var err error
+		service := event.New
 		switch event.Event {
 		case controllers.EventAdd:
-			a.addGlobalService(event.New, a.localClusterNetwork)
+			err = a.addGlobalService(event.New, a.localClusterNetwork)
 		case controllers.EventUpdate:
 			localNetwork := a.localClusterNetwork.Get()
+			if localNetwork == nil {
+				err = fmt.Errorf("no information about local network available")
+				break
+			}
 			if event.Old.network == localNetwork.network {
 				continue
 			}
 			if event.Old.serviceScope == model.Global && event.New.serviceScope == model.Local {
-				a.removeGlobalService(event.Old)
+				service = event.Old
+				err = a.removeGlobalService(event.Old)
 			} else if event.New.serviceScope == model.Global && event.Old.serviceScope == model.Local {
-				a.addGlobalService(event.New, a.localClusterNetwork)
+				err = a.addGlobalService(event.New, a.localClusterNetwork)
 			}
 		case controllers.EventDelete:
-			a.removeGlobalService(event.Old)
+			service = event.Old
+			err = a.removeGlobalService(event.Old)
+		}
+		if err != nil {
+			ipalog.Warnf("failed to reconcile service %s on network %s, enqueueing retry: %v", service.service, service.network, err)
+			a.queue.Add(serviceAllocation{service: service.service, network: service.network})
 		}
 	}
 }
@@ -519,42 +564,63 @@ func (a *IPAllocator) handleIPAddressEvents(events []krt.Event[*networking.IPAdd
 	}
 }
 
-func (a *IPAllocator) addGlobalService(service *GlobalService, localClusterNetwork krt.Singleton[clusterNetwork]) {
+func (a *IPAllocator) serviceAddresses(service *GlobalService) ([]networking.IPAddress, error) {
+	addresses, err := a.ipAddressClient.List(context.Background(), metav1.ListOptions{LabelSelector: labels.SelectorFromSet(map[string]string{
+		networking.LabelManagedBy:             "remote-service-controller.istio.io",
+		constants.RemoteServiceNamespaceLabel: service.service.Namespace,
+		constants.RemoteServiceNameLabel:      service.service.Name,
+		constants.RemoteServiceNetworkLabel:   string(service.network),
+	}).String()})
+	if err != nil {
+		return nil, err
+	}
+	return addresses.Items, nil
+}
+
+func (a *IPAllocator) addGlobalService(service *GlobalService, localClusterNetwork krt.Singleton[clusterNetwork]) error {
 	localNetwork := localClusterNetwork.Get()
+	if localNetwork == nil {
+		return fmt.Errorf("no information about local network available")
+	}
 	if service.network == localNetwork.network || service.serviceScope != model.Global {
 		ipalog.WithLabels("service", service.service.String(), "network", service.network,
 			"localNetwork", localNetwork.network, "scope", service.serviceScope).Debug("skipping IP allocation: service is local to this network or not global")
-		return
+		return nil
 	}
-	currentIPs := a.serviceAddressIndex.Lookup(*service)
-	if len(currentIPs) > 0 {
-		for _, address := range currentIPs {
-			if _, retired := address.Annotations[constants.RemoteServiceRetiredAtAnnotation]; !retired {
-				continue
-			}
-			active := address.DeepCopy()
-			delete(active.Annotations, constants.RemoteServiceRetiredAtAnnotation)
-			if _, err := a.ipAddressWriter.Update(active); err != nil {
-				ipalog.Warnf("failed to reactivate IPAddress %s: %v", address.Name, err)
-				continue
-			}
-			ipalog.WithLabels("service", service.service.String(), "network", service.network,
-				"address", address.Name).Debug("reactivated IPAddress")
+	currentIPs, err := a.serviceAddresses(service)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, address := range currentIPs {
+		if _, retired := address.Annotations[constants.RemoteServiceRetiredAtAnnotation]; !retired {
+			continue
+		}
+		active := address.DeepCopy()
+		delete(active.Annotations, constants.RemoteServiceRetiredAtAnnotation)
+		if _, err := a.ipAddressWriter.Update(active); err != nil {
+			result = errors.Join(result, fmt.Errorf("failed to reactivate IPAddress %s: %w", address.Name, err))
+			continue
 		}
 		ipalog.WithLabels("service", service.service.String(), "network", service.network,
-			"addresses", len(currentIPs)).Debug("skipping IP allocation: addresses already exist")
-		return
+			"address", address.Name).Debug("reactivated IPAddress")
 	}
-	a.allocate(service)
+	return errors.Join(result, a.allocate(service, currentIPs))
 }
 
-func (a *IPAllocator) removeGlobalService(service *GlobalService) {
-	// Note that we're not particularly capturing the case where two clusters
-	// in the same network can advertise the same service. So here there's a
-	// chance we might mark an IP as retired even though another cluster in the
-	// same network still advertises the service.
+func (a *IPAllocator) removeGlobalService(service *GlobalService) error {
+	for _, current := range a.globalServices.List() {
+		if current.service == service.service && current.network == service.network && current.serviceScope == model.Global {
+			return nil
+		}
+	}
 	retiredAt := time.Now().UTC().Format(time.RFC3339)
-	for _, address := range a.serviceAddressIndex.Lookup(GlobalService{service: service.service, network: service.network}) {
+	addresses, err := a.serviceAddresses(service)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, address := range addresses {
 		if address.Annotations[constants.RemoteServiceRetiredAtAnnotation] != "" {
 			continue
 		}
@@ -564,12 +630,13 @@ func (a *IPAllocator) removeGlobalService(service *GlobalService) {
 		}
 		retired.Annotations[constants.RemoteServiceRetiredAtAnnotation] = retiredAt
 		if _, err := a.ipAddressWriter.Update(retired); err != nil {
-			ipalog.Warnf("failed to mark IPAddress %s as retired: %v", address.Name, err)
+			result = errors.Join(result, fmt.Errorf("failed to mark IPAddress %s as retired: %w", address.Name, err))
 			continue
 		}
 		ipalog.WithLabels("service", service.service.String(), "network", service.network,
 			"address", address.Name, "retiredAt", retiredAt).Debug("marked IPAddress as retired")
 	}
+	return result
 }
 
 func (a *IPAllocator) addServiceCIDR(serviceCidr *networking.ServiceCIDR) {
@@ -647,19 +714,31 @@ func (a *IPAllocator) allocateFrom(pool *allocator, g *GlobalService) error {
 	}
 }
 
-func (a *IPAllocator) allocate(g *GlobalService) {
+func (a *IPAllocator) allocate(g *GlobalService, currentIPs []networking.IPAddress) error {
 	ipalog.WithLabels("service", g.service.String(), "network", g.network,
 		"ipv4CIDRs", len(a.v4Allocator.cidrs), "ipv6CIDRs", len(a.v6Allocator.cidrs)).Debug("allocating service addresses")
-	if !a.v4Allocator.empty() {
+	if len(currentIPs) == 0 && a.v4Allocator.empty() && a.v6Allocator.empty() {
+		return fmt.Errorf("no service CIDR available")
+	}
+	var hasV4, hasV6 bool
+	for _, address := range currentIPs {
+		if ip, err := netip.ParseAddr(address.Name); err == nil {
+			hasV4 = hasV4 || ip.Is4()
+			hasV6 = hasV6 || ip.Is6()
+		}
+	}
+	var result error
+	if !hasV4 && !a.v4Allocator.empty() {
 		if err := a.allocateFrom(&a.v4Allocator, g); err != nil {
-			ipalog.Warnf("failed to allocate IPv4 address: %v", err)
+			result = errors.Join(result, fmt.Errorf("failed to allocate IPv4 address: %w", err))
 		}
 	}
-	if !a.v6Allocator.empty() {
+	if !hasV6 && !a.v6Allocator.empty() {
 		if err := a.allocateFrom(&a.v6Allocator, g); err != nil {
-			ipalog.Warnf("failed to allocate IPv6 address: %v", err)
+			result = errors.Join(result, fmt.Errorf("failed to allocate IPv6 address: %w", err))
 		}
 	}
+	return result
 }
 
 func (a *IPAllocator) release(g *GlobalService) {
