@@ -458,6 +458,8 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 	rootCert := "path/to/cacert"
 	clientKey := "/path/to/key"
 
+	const pairedRoot = "file-root-crl:cGF0aC90by9jYWNlcnQ~cGF0aC90by9jcmw"
+
 	credentialName := "some-fake-credential"
 
 	testCases := []struct {
@@ -859,7 +861,8 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			},
 		},
 		{
-			name: "tls mode SIMPLE, with certs specified in tls, with crl",
+			name:   "tls mode SIMPLE, with certs specified in tls, with crl",
+			router: true,
 			opts: &buildClusterOpts{
 				mutable: newTestCluster(),
 			},
@@ -881,15 +884,10 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 						ValidationContextType: &tls.CommonTlsContext_CombinedValidationContext{
 							CombinedValidationContext: &tls.CommonTlsContext_CombinedCertificateValidationContext{
 								DefaultValidationContext: &tls.CertificateValidationContext{
-									Crl: &core.DataSource{
-										Specifier: &core.DataSource_Filename{
-											Filename: "path/to/crl",
-										},
-									},
 									MatchSubjectAltNames: util.StringToExactMatch([]string{"SAN"}),
 								},
 								ValidationContextSdsSecretConfig: &tls.SdsSecretConfig{
-									Name: fmt.Sprintf("file-root:%s", rootCert),
+									Name: pairedRoot,
 									SdsConfig: &core.ConfigSource{
 										ConfigSourceSpecifier: &core.ConfigSource_ApiConfigSource{
 											ApiConfigSource: &core.ApiConfigSource{
@@ -1225,7 +1223,8 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 		{
 			name: "tls mode MUTUAL, with node metadata sdsEnabled true, with crl",
 			opts: &buildClusterOpts{
-				mutable: newTestCluster(),
+				mutable:                   newTestCluster(),
+				fileCredentialSocketExist: true,
 			},
 			tls: &networking.ClientTLSSettings{
 				Mode:              networking.ClientTLSSettings_MUTUAL,
@@ -1256,7 +1255,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 											GrpcServices: []*core.GrpcService{
 												{
 													TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
-														EnvoyGrpc: &core.GrpcService_EnvoyGrpc{ClusterName: "sds-grpc"},
+														EnvoyGrpc: &core.GrpcService_EnvoyGrpc{ClusterName: "sds-files-grpc"},
 													},
 												},
 											},
@@ -1269,15 +1268,10 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 						ValidationContextType: &tls.CommonTlsContext_CombinedValidationContext{
 							CombinedValidationContext: &tls.CommonTlsContext_CombinedCertificateValidationContext{
 								DefaultValidationContext: &tls.CertificateValidationContext{
-									Crl: &core.DataSource{
-										Specifier: &core.DataSource_Filename{
-											Filename: "path/to/crl",
-										},
-									},
 									MatchSubjectAltNames: util.StringToExactMatch([]string{"SAN"}),
 								},
 								ValidationContextSdsSecretConfig: &tls.SdsSecretConfig{
-									Name: fmt.Sprintf("file-root:%s", rootCert),
+									Name: pairedRoot,
 									SdsConfig: &core.ConfigSource{
 										ConfigSourceSpecifier: &core.ConfigSource_ApiConfigSource{
 											ApiConfigSource: &core.ApiConfigSource{
@@ -1287,7 +1281,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 												GrpcServices: []*core.GrpcService{
 													{
 														TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
-															EnvoyGrpc: &core.GrpcService_EnvoyGrpc{ClusterName: "sds-grpc"},
+															EnvoyGrpc: &core.GrpcService_EnvoyGrpc{ClusterName: "sds-files-grpc"},
 														},
 													},
 												},
@@ -1305,10 +1299,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			},
 		},
 		{
-			// Same expectation as "tls mode MUTUAL, with node metadata sdsEnabled true, with crl" above,
-			// but the client cert/key/root come from proxy metadata (ISTIO_META_TLS_CLIENT_CERT_CHAIN et al)
-			// instead of the DestinationRule directly. CaCrl is still set on the DestinationRule and must
-			// survive the merge with metadata certs in buildUpstreamTLSSettings so CRL is honored here too.
+			// Pair the metadata-selected CA with the CRL from the DestinationRule.
 			name: "tls mode MUTUAL, with metadata certs, with crl",
 			opts: &buildClusterOpts{
 				mutable: newTestCluster(),
@@ -1321,6 +1312,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			mergeViaBuildUpstreamTLSSettings: true,
 			tls: &networking.ClientTLSSettings{
 				Mode:            networking.ClientTLSSettings_MUTUAL,
+				CaCertificates:  "path/to/destination-rule-ca",
 				CaCrl:           "path/to/crl",
 				SubjectAltNames: []string{"SAN"},
 				Sni:             "some-sni.com",
@@ -1358,15 +1350,10 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 						ValidationContextType: &tls.CommonTlsContext_CombinedValidationContext{
 							CombinedValidationContext: &tls.CommonTlsContext_CombinedCertificateValidationContext{
 								DefaultValidationContext: &tls.CertificateValidationContext{
-									Crl: &core.DataSource{
-										Specifier: &core.DataSource_Filename{
-											Filename: "path/to/crl",
-										},
-									},
 									MatchSubjectAltNames: util.StringToExactMatch([]string{"SAN"}),
 								},
 								ValidationContextSdsSecretConfig: &tls.SdsSecretConfig{
-									Name: fmt.Sprintf("file-root:%s", rootCert),
+									Name: pairedRoot,
 									SdsConfig: &core.ConfigSource{
 										ConfigSourceSpecifier: &core.ConfigSource_ApiConfigSource{
 											ApiConfigSource: &core.ApiConfigSource{
@@ -1946,8 +1933,78 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 	}
 }
 
+func TestBuildUpstreamClusterTLSContextCRLVersion(t *testing.T) {
+	const crl = "path/to/crl"
+	const fileRoot = "file-root:path/to/cacert"
+	const pairedRoot = "file-root-crl:cGF0aC90by9jYWNlcnQ~cGF0aC90by9jcmw"
+
+	for _, tc := range []struct {
+		name          string
+		version       *model.IstioVersion
+		wantRoot      string
+		wantStaticCRL string
+	}{
+		{name: "nil", wantRoot: fileRoot, wantStaticCRL: crl},
+		{name: "1.32", version: model.ParseIstioVersion("1.32.9"), wantRoot: fileRoot, wantStaticCRL: crl},
+		{name: "1.33", version: model.ParseIstioVersion("1.33.0"), wantRoot: pairedRoot},
+		{name: "release build", version: model.ParseIstioVersion("release-1.33"), wantRoot: pairedRoot},
+		{name: "empty version", version: model.ParseIstioVersion(""), wantRoot: pairedRoot},
+		{name: "development build", version: model.ParseIstioVersion("master-deadbeef"), wantRoot: pairedRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := &ClusterBuilder{proxyType: model.SidecarProxy, proxyVersion: tc.version}
+			context, err := cb.buildUpstreamClusterTLSContext(&buildClusterOpts{mutable: newTestCluster()}, &networking.ClientTLSSettings{
+				Mode:           networking.ClientTLSSettings_SIMPLE,
+				CaCertificates: "path/to/cacert",
+				CaCrl:          crl,
+			})
+			assert.NoError(t, err)
+			validation := context.GetCommonTlsContext().GetCombinedValidationContext()
+			assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tc.wantRoot)
+			assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tc.wantStaticCRL)
+		})
+	}
+}
+
+func TestBuildUpstreamClusterTLSContextCRLFallback(t *testing.T) {
+	const crl = "path/to/crl"
+	for _, tc := range []struct {
+		name          string
+		ca            string
+		crl           string
+		skipVerify    bool
+		wantRoot      string
+		wantStaticCRL string
+	}{
+		{name: "omitted CA", crl: crl, wantRoot: "file-root:system", wantStaticCRL: crl},
+		{name: "system CA", ca: "system", crl: crl, wantRoot: "file-root:system", wantStaticCRL: crl},
+		{name: "omitted CRL", ca: "path/to/cacert", wantRoot: "file-root:path/to/cacert"},
+		{name: "verification skipped", ca: "path/to/cacert", crl: crl, skipVerify: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := newSidecarProxy()
+			proxy.Metadata.IstioVersion = "1.33.0"
+			cb := NewClusterBuilder(proxy, &model.PushRequest{Push: &model.PushContext{Mesh: &meshconfig.MeshConfig{}}}, model.DisabledCache{})
+			context, err := cb.buildUpstreamClusterTLSContext(&buildClusterOpts{mutable: newTestCluster()}, &networking.ClientTLSSettings{
+				Mode:               networking.ClientTLSSettings_SIMPLE,
+				CaCertificates:     tc.ca,
+				CaCrl:              tc.crl,
+				InsecureSkipVerify: wrappers.Bool(tc.skipVerify),
+			})
+			assert.NoError(t, err)
+			validation := context.GetCommonTlsContext().GetCombinedValidationContext()
+			assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tc.wantRoot)
+			assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tc.wantStaticCRL)
+			if tc.skipVerify {
+				_, ok := context.GetCommonTlsContext().GetValidationContextType().(*tls.CommonTlsContext_ValidationContext)
+				assert.Equal(t, ok, true)
+			}
+		})
+	}
+}
+
 func TestSimpleCaCertCredentialName(t *testing.T) {
-	cb := &ClusterBuilder{proxyType: model.SidecarProxy}
+	cb := &ClusterBuilder{proxyType: model.SidecarProxy, proxyVersion: model.ParseIstioVersion("1.33.0")}
 	settings := &networking.ClientTLSSettings{
 		Mode:                 networking.ClientTLSSettings_SIMPLE,
 		CaCertificates:       "/etc/certs/ca.pem",
@@ -1959,7 +2016,7 @@ func TestSimpleCaCertCredentialName(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t,
 		context.GetCommonTlsContext().GetCombinedValidationContext().GetValidationContextSdsSecretConfig().GetName(),
-		"file-root:/etc/certs/ca.pem",
+		"file-root-crl:L2V0Yy9jZXJ0cy9jYS5wZW0~L2V0Yy9jZXJ0cy9iYWNrZW5kLmNybA",
 	)
 
 	context, err = cb.buildUpstreamClusterTLSContext(&buildClusterOpts{
@@ -1978,7 +2035,7 @@ func TestSimpleCaCertCredentialName(t *testing.T) {
 }
 
 func TestMutualCaCertCredentialNameWithFileIdentity(t *testing.T) {
-	cb := &ClusterBuilder{proxyType: model.SidecarProxy}
+	cb := &ClusterBuilder{proxyType: model.SidecarProxy, proxyVersion: model.ParseIstioVersion("1.33.0")}
 	settings := &networking.ClientTLSSettings{
 		Mode:                 networking.ClientTLSSettings_MUTUAL,
 		ClientCertificate:    "/etc/certs/client.pem",
