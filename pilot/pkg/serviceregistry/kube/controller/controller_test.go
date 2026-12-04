@@ -445,6 +445,68 @@ func TestNodeReAddRefreshesEndpoints(t *testing.T) {
 	fx.MatchOrFail(t, xdsfake.Event{Type: "xds", ID: host}, xdsfake.Event{Type: "proxy", ID: "128.0.0.1"})
 }
 
+func TestController_AWSZoneIDLocality(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		enabled  bool
+		zoneID   string
+		locality map[string]string
+		want     string
+	}{
+		{name: "disabled", zoneID: "use1-az6", want: "us-east-1/us-east-1d/rack1"},
+		{name: "enabled", enabled: true, zoneID: "use1-az6", want: "us-east-1/use1-az6/rack1"},
+		{name: "missing label", enabled: true, want: "us-east-1/us-east-1d/rack1"},
+		{
+			name: "pod override", enabled: true, zoneID: "use1-az6",
+			locality: map[string]string{label.TopologyLocality.Name: "custom.zone.rack"}, want: "custom/zone/rack",
+		},
+		{
+			name: "legacy pod override", enabled: true, zoneID: "use1-az6",
+			locality: map[string]string{pm.LocalityLabel: "custom.zone.rack"}, want: "custom/zone/rack",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableAWSZoneID, tc.enabled)
+			controller, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{})
+			nodeLabels := map[string]string{
+				NodeRegionLabelGA: "us-east-1", NodeZoneLabelGA: "us-east-1d", label.TopologySubzone.Name: "rack1",
+			}
+			if tc.zoneID != "" {
+				nodeLabels[labelutil.LabelTopologyAWSZoneID] = tc.zoneID
+			}
+			addNodes(t, controller, generateNode("node", nodeLabels))
+			pod := generatePod([]string{"10.0.0.1"}, "pod", "default", "", "node", tc.locality, nil)
+			addPods(t, controller, fx, pod)
+			assert.Equal(t, controller.getPodLocality(pod), tc.want)
+			assert.Equal(t, controller.nodes.Get("node", "").Labels[NodeZoneLabelGA], "us-east-1d")
+		})
+	}
+}
+
+func TestAWSZoneIDChangeRefreshesEndpoints(t *testing.T) {
+	test.SetForTest(t, &features.EnableAWSZoneID, true)
+	controller, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{})
+	node := func(zoneID string) *corev1.Node {
+		return generateNode("node1", map[string]string{
+			NodeRegionLabelGA: "us-east-1", NodeZoneLabelGA: "us-east-1d", labelutil.LabelTopologyAWSZoneID: zoneID,
+		})
+	}
+	addNodes(t, controller, node("use1-az6"))
+	pod := generatePod([]string{"128.0.0.1"}, "pod1", "nsa", "", "node1", map[string]string{"app": "prod-app"}, nil)
+	addPods(t, controller, fx, pod)
+	createServiceWait(controller, "svc1", "nsa", []string{"10.0.0.1"}, nil, nil,
+		[]int32{8080}, map[string]string{"app": "prod-app"}, t)
+	refs := []*corev1.ObjectReference{{Kind: "Pod", Namespace: "nsa", Name: "pod1"}}
+	createEndpoints(t, controller, "svc1", "nsa", []string{"tcp-port"}, []string{"128.0.0.1"}, refs, nil)
+	fx.WaitOrFail(t, "eds")
+	fx.Clear()
+
+	clienttest.Wrap(t, controller.nodes).Update(node("use1-az2"))
+	ev := fx.WaitOrFail(t, "eds cache")
+	assert.Equal(t, len(ev.Endpoints), 1)
+	assert.Equal(t, ev.Endpoints[0].Locality.Label, "us-east-1/use1-az2/")
+}
+
 func TestProxyK8sHostnameLabel(t *testing.T) {
 	clusterID := cluster.ID("fakeCluster")
 	controller, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{
