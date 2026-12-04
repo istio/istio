@@ -29,7 +29,6 @@ import (
 	envoytls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/durationpb"
 
 	mesh "istio.io/api/mesh/v1alpha1"
 	credscontroller "istio.io/istio/pilot/pkg/credentials"
@@ -357,7 +356,7 @@ func toEnvoyTLSSecret(name string, certInfo *credscontroller.CertInfo, proxy *mo
 	case *mesh.PrivateKeyProvider_Cryptomb:
 		crypto := pkpConf.GetCryptomb()
 		msg := protoconv.MessageToAny(&cryptomb.CryptoMbPrivateKeyMethodConfig{
-			PollDelay: durationpb.New(time.Duration(crypto.GetPollDelay().Nanos)),
+			PollDelay: crypto.GetPollDelay(),
 			PrivateKey: &core.DataSource{
 				Specifier: &core.DataSource_InlineBytes{
 					InlineBytes: certInfo.Key,
@@ -386,7 +385,7 @@ func toEnvoyTLSSecret(name string, certInfo *credscontroller.CertInfo, proxy *mo
 	case *mesh.PrivateKeyProvider_Qat:
 		qatConf := pkpConf.GetQat()
 		msg := protoconv.MessageToAny(&qat.QatPrivateKeyMethodConfig{
-			PollDelay: durationpb.New(time.Duration(qatConf.GetPollDelay().Nanos)),
+			PollDelay: qatConf.GetPollDelay(),
 			PrivateKey: &core.DataSource{
 				Specifier: &core.DataSource_InlineBytes{
 					InlineBytes: certInfo.Key,
