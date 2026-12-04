@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - 63078
+releaseNotes:
+  - |
+    **Fixed** an issue where a variant was appended after a digest in an image tag, producing an invalid reference.

@@ -394,8 +394,9 @@ func InboundTrafficPolicyMode(meshConfig *meshconfig.MeshConfig) string {
 }
 
 // imageURL creates url from parts.
-// imageType is appended if not empty
+// imageType is appended if not empty and the tag is not a digest reference.
 // if imageType is already present in the tag, then it is replaced.
+// a tag containing "@" is returned unchanged, because the digest already selects one image.
 // docker.io/istio/proxyv2:1.12-distroless
 // gcr.io/gke-release/asm/proxyv2:1.11.2-asm.17-distroless
 // docker.io/istio/proxyv2:1.12
@@ -407,7 +408,7 @@ func imageURL(hub, imageName, tag, imageType string) string {
 var KnownImageTypes = []string{ImageTypeDistroless, ImageTypeDebug}
 
 func updateImageTypeIfPresent(tag string, imageType string) string {
-	if imageType == "" {
+	if imageType == "" || strings.Contains(tag, "@") {
 		return tag
 	}
 
