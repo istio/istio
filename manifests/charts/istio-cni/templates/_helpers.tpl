@@ -4,7 +4,7 @@
 
 
 {{- define "istio-tag" -}}
-    {{ $imageTag := .Values.tag | default .Values.global.tag }}{{ $imageVariant := .Values.variant | default .Values.global.variant }}{{ $imageTag }}{{ if and $imageVariant (not (contains "@" $imageTag)) }}-{{ $imageVariant }}{{ end }}
+    {{ $imageTag := .Values.tag | default .Values.global.tag }}{{ $imageVariant := .Values.variant | default .Values.global.variant }}{{ $imageTag }}{{ if and $imageVariant (not (contains "@" (toString $imageTag))) }}-{{ $imageVariant }}{{ end }}
 {{- end }}
 
 {{/*
