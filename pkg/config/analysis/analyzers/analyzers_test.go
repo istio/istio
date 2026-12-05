@@ -910,6 +910,7 @@ var testGrid = []testCase{
 		analyzer:   &envoyfilter.RouteCacheAnalyzer{},
 		expected: []message{
 			{msg.EnvoyFilterMayClearRouteCache, "EnvoyFilter testing/lua-before-router"},
+			{msg.EnvoyFilterMayClearRouteCache, "EnvoyFilter testing/inbound-lua"},
 		},
 	},
 	{
