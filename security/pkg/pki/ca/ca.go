@@ -124,12 +124,36 @@ type IstioCAOptions struct {
 
 type RootCertUpdateFunc func() error
 
+func selfSignedRootCertOptions(ttl time.Duration, org string, dualUse bool, rsaKeySize int, curve util.SupportedEllipticCurves) (util.CertOptions, error) {
+	options := util.CertOptions{
+		TTL:          ttl,
+		Org:          org,
+		IsCA:         true,
+		IsSelfSigned: true,
+		RSAKeySize:   rsaKeySize,
+		IsDualUse:    dualUse,
+	}
+	switch curve {
+	case "":
+	case util.P256Curve, util.P384Curve:
+		options.ECSigAlg = util.EcdsaSigAlg
+		options.ECCCurve = curve
+	default:
+		return util.CertOptions{}, fmt.Errorf("unsupported self-signed CA curve %q: expected P256, P384, or empty for RSA", curve)
+	}
+	return options, nil
+}
+
 // NewSelfSignedIstioCAOptions returns a new IstioCAOptions instance using self-signed certificate.
 func NewSelfSignedIstioCAOptions(ctx context.Context,
 	rootCertGracePeriodPercentile int, caCertTTL, rootCertCheckInverval, defaultCertTTL,
 	maxCertTTL time.Duration, org string, useCacertsSecretName, dualUse bool, namespace string, client corev1.CoreV1Interface,
-	rootCertFile string, enableJitter bool, caRSAKeySize int,
+	rootCertFile string, enableJitter bool, caRSAKeySize int, caECCCurve util.SupportedEllipticCurves,
 ) (*IstioCAOptions, error) {
+	certOptions, err := selfSignedRootCertOptions(caCertTTL, org, dualUse, caRSAKeySize, caECCCurve)
+	if err != nil {
+		return nil, err
+	}
 	caOpts := &IstioCAOptions{
 		CAType:         selfSignedCA,
 		DefaultCertTTL: defaultCertTTL,
@@ -179,7 +203,7 @@ func NewSelfSignedIstioCAOptions(ctx context.Context,
 		pkiCaLog.Infof("CASecret %s not found, will create one", caCertName)
 		b := backoff.NewExponentialBackOff(backoff.DefaultOption())
 		if err := b.RetryWithContext(ctx, func() error {
-			err := createSelfSignedCaSecret(client, namespace, caCertName, rootCertFile, caCertTTL, org, dualUse, caRSAKeySize, caOpts)
+			err := createSelfSignedCaSecret(client, namespace, caCertName, rootCertFile, certOptions, caOpts)
 			// another replica created certificate
 			if apierror.IsAlreadyExists(err) {
 				return loadSelfSignedCaSecret(client, namespace, caCertName, rootCertFile, caOpts)
@@ -211,7 +235,7 @@ func NewSelfSignedIstioCAOptions(ctx context.Context,
 // NewSelfSignedDebugIstioCAOptions returns a new IstioCAOptions instance using self-signed certificate produced by in-memory CA,
 // which runs without K8s, and no local ca key file presented.
 func NewSelfSignedDebugIstioCAOptions(rootCertFile string, caCertTTL, defaultCertTTL, maxCertTTL time.Duration,
-	org string, caRSAKeySize int,
+	org string, caRSAKeySize int, caECCCurve util.SupportedEllipticCurves,
 ) (caOpts *IstioCAOptions, err error) {
 	caOpts = &IstioCAOptions{
 		CAType:         selfSignedCA,
@@ -220,13 +244,9 @@ func NewSelfSignedDebugIstioCAOptions(rootCertFile string, caCertTTL, defaultCer
 		CARSAKeySize:   caRSAKeySize,
 	}
 
-	options := util.CertOptions{
-		TTL:          caCertTTL,
-		Org:          org,
-		IsCA:         true,
-		IsSelfSigned: true,
-		RSAKeySize:   caRSAKeySize,
-		IsDualUse:    true, // hardcoded to true for K8S as well
+	options, err := selfSignedRootCertOptions(caCertTTL, org, true, caRSAKeySize, caECCCurve)
+	if err != nil {
+		return nil, err
 	}
 	pemCert, pemKey, ckErr := util.GenCertKeyFromOptions(options)
 	if ckErr != nil {
@@ -498,16 +518,8 @@ func (ca *IstioCA) signWithCertChain(csrPEM []byte, subjectIDs []string, request
 }
 
 func createSelfSignedCaSecret(client corev1.CoreV1Interface, namespace, caCertName, rootCertFile string,
-	caCertTTL time.Duration, org string, dualUse bool, caRSAKeySize int, caOpts *IstioCAOptions,
+	options util.CertOptions, caOpts *IstioCAOptions,
 ) error {
-	options := util.CertOptions{
-		TTL:          caCertTTL,
-		Org:          org,
-		IsCA:         true,
-		IsSelfSigned: true,
-		RSAKeySize:   caRSAKeySize,
-		IsDualUse:    dualUse,
-	}
 	pemCert, pemKey, ckErr := util.GenCertKeyFromOptions(options)
 	if ckErr != nil {
 		return fmt.Errorf("unable to generate CA cert and key for self-signed CA (%v)", ckErr)
