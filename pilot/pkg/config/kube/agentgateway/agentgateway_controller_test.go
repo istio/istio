@@ -24,7 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"istio.io/istio/pilot/pkg/status"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -155,7 +154,7 @@ func TestBuildBindsFromGateway(t *testing.T) {
 	}
 }
 
-func TestUpdateStatusPreservesOtherControllers(t *testing.T) {
+func TestMergeStatusPreservesOtherControllers(t *testing.T) {
 	ancestor := func(name string, controller gatewayv1.GatewayController, gen int64) gatewayv1.PolicyAncestorStatus {
 		return gatewayv1.PolicyAncestorStatus{
 			AncestorRef:    gatewayv1.ParentReference{Name: gatewayv1.ObjectName(name)},
@@ -172,14 +171,13 @@ func TestUpdateStatusPreservesOtherControllers(t *testing.T) {
 		ancestor("svc", mesh, 1), ancestor("gateway", agw, 2),
 	}}
 	beforeLive, beforeDesired := live.DeepCopy(), desired.DeepCopy()
-	s := status.GetStatusManipulator(live)
-	updateStatus(s, desired)
-	assert.Equal(t, s.Unwrap(), any(&gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{
+	merged := mergeStatus(live, desired)
+	assert.Equal(t, merged, any(&gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{
 		ancestor("svc", mesh, 2), ancestor("gateway", agw, 2),
 	}}))
 	assert.Equal(t, live, beforeLive)
 	assert.Equal(t, desired, beforeDesired)
 	// Removing our last ancestor must not remove the other controller's entry.
-	updateStatus(s, &gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{ancestor("svc", mesh, 1)}})
-	assert.Equal(t, s.Unwrap(), any(&gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{ancestor("svc", mesh, 2)}}))
+	merged = mergeStatus(merged, &gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{ancestor("svc", mesh, 1)}})
+	assert.Equal(t, merged, any(&gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{ancestor("svc", mesh, 2)}}))
 }
