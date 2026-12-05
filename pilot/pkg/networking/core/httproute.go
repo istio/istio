@@ -593,6 +593,17 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 			VirtualServices: virtualServices,
 			EnvoyFilterKeys: efKeys,
 		}
+		if len(virtualServices) > 0 {
+			// These aliases are only used for destination lookup, not for virtual host matching.
+			for _, svc := range node.SidecarScope.Services() {
+				if svc.Resolution == model.Alias && servicesByName[svc.Hostname] == nil {
+					routeCache.DestinationAliases = append(routeCache.DestinationAliases, svc)
+				}
+			}
+			sort.Slice(routeCache.DestinationAliases, func(i, j int) bool {
+				return routeCache.DestinationAliases[i].Hostname < routeCache.DestinationAliases[j].Hostname
+			})
+		}
 		// Compute a conservative dependency set before building route protos. This lets a cache hit
 		// skip VirtualHost and Route construction entirely.
 		routeCache.DestinationRules = istio_route.DestinationRuleDependencies(push, node, virtualServices, services)
