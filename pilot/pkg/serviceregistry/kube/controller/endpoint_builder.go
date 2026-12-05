@@ -51,6 +51,8 @@ type EndpointBuilder struct {
 	// When true, ztunnel traffic interception is set up for the workload, so it supports
 	// receiving HBONE traffic.
 	CapturedByZtunnel bool
+	// When true, there is no Pod for the endpoint, so CapturedByZtunnel does not describe it.
+	captureUnknown bool
 }
 
 func (c *Controller) NewEndpointBuilder(pod *v1.Pod) *EndpointBuilder {
@@ -89,6 +91,7 @@ func (c *Controller) NewEndpointBuilder(pod *v1.Pod) *EndpointBuilder {
 		labels:            podLabels,
 		nodeName:          node,
 		CapturedByZtunnel: capturedByZtunnel,
+		captureUnknown:    pod == nil,
 	}
 	networkID := out.endpointNetwork(ip)
 	out.labels = labelutil.AugmentLabels(podLabels, c.Cluster(), locality, node, networkID)
@@ -132,6 +135,7 @@ func (b *EndpointBuilder) buildIstioEndpoint(
 		SendUnhealthyEndpoints: sendUnhealthy,
 		NodeName:               b.nodeName,
 		CapturedByZtunnel:      b.CapturedByZtunnel,
+		CaptureUnknown:         b.captureUnknown,
 	}
 }
 

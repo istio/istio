@@ -616,6 +616,12 @@ type IstioEndpoint struct {
 	// When true, ztunnel traffic interception is set up for the workload, so it supports
 	// receiving HBONE traffic
 	CapturedByZtunnel bool
+
+	// When true, the registry has no workload for this endpoint, so CapturedByZtunnel does not
+	// describe it: a Kubernetes EndpointSlice endpoint without a Pod, such as one a scale-to-zero
+	// activator writes. Whether it supports HBONE is then decided by the workload that holds its
+	// address.
+	CaptureUnknown bool
 }
 
 func (ep *IstioEndpoint) SupportsTunnel(tunnelType string) bool {
@@ -2231,6 +2237,7 @@ func (ep *IstioEndpoint) Equals(other *IstioEndpoint) bool {
 		ep.HealthStatus == other.HealthStatus &&
 		ep.SendUnhealthyEndpoints == other.SendUnhealthyEndpoints &&
 		ep.CapturedByZtunnel == other.CapturedByZtunnel &&
+		ep.CaptureUnknown == other.CaptureUnknown &&
 		ep.NodeName == other.NodeName
 	if !eq {
 		return false
