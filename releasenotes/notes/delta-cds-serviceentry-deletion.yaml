@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+issue:
+  - 63174
+
+releaseNotes:
+  - |
+    **Fixed** an issue where Delta CDS could leave clusters for deleted ServiceEntry hosts in the proxy until the next full push.
