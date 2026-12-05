@@ -13,7 +13,7 @@ releaseNotes:
     account.
 securityNotes:
   - |
-    _[GHSA-jjv7-h974-mjch](https://github.com/istio/istio/security/advisories/GHSA-jjv7-h974-mjch)_: When Istio uses an external signer that copies the CSR subject alternative names into the issued certificate, a workload could obtain a certificate carrying its real identity plus a second identity hidden in a mis-encoded SAN. istiod read the second identity and authenticated the workload as another service account, which depending on that account's RBAC could disclose another namespace's TLS private key through SDS, and in the documented `istio-csr` layout the mesh CA signing key.
+    _[CVE-2026-145366](https://nvd.nist.gov/vuln/detail/CVE-2026-145366)_ / _[GHSA-jjv7-h974-mjch](https://github.com/istio/istio/security/advisories/GHSA-jjv7-h974-mjch)_: When Istio uses an external signer that copies the CSR subject alternative names into the issued certificate, a workload could obtain a certificate carrying its real identity plus a second identity hidden in a mis-encoded SAN. istiod read the second identity and authenticated the workload as another service account, which depending on that account's RBAC could disclose another namespace's TLS private key through SDS, and in the documented `istio-csr` layout the mesh CA signing key.
 
     - CVSS Score: 8.2 [CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:N)
 
