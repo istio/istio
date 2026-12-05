@@ -8673,9 +8673,9 @@ func TestValidateTrafficExtension(t *testing.T) {
 			"",
 		},
 		{
-			"neither wasm nor lua set",
+			"no filter config set",
 			&extensions.TrafficExtension{},
-			"exactly one of wasm or lua must be set",
+			"exactly one of wasm, lua or dynamicModule must be set",
 			"",
 		},
 		{
