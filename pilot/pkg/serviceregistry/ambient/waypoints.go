@@ -467,11 +467,11 @@ func GlobalWaypointsCollection(
 }
 
 func (a Builder) WaypointsCollection(
-	clusterID cluster.ID,
 	gateways krt.Collection[*gatewayv1.Gateway],
 	gatewayClasses krt.Collection[*gatewayv1.GatewayClass],
 	pods krt.Collection[*v1.Pod],
 	opts krt.OptionsBuilder,
+	collectionOpts ...krt.CollectionOption,
 ) krt.Collection[Waypoint] {
 	return krt.NewCollection(
 		gateways,
@@ -480,9 +480,7 @@ func (a Builder) WaypointsCollection(
 			gatewayClasses,
 			a.Networks.FetchLocalNetworkID,
 		),
-		append(opts.WithName("Waypoints"), krt.WithMetadata(krt.Metadata{
-			multicluster.ClusterKRTMetadataKey: clusterID,
-		}))...,
+		append(opts.WithName("Waypoints"), collectionOpts...)...,
 	)
 }
 

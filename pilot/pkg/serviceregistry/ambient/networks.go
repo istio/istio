@@ -91,8 +91,7 @@ func buildGlobalNetworkCollections(
 	ctrl *multicluster.Controller,
 	localNamespaces krt.Collection[*v1.Namespace],
 	localGateways krt.Collection[*gatewayv1.Gateway],
-	gateways krt.Collection[krt.Collection[krt.ObjectWithCluster[*gatewayv1.Gateway]]],
-	gatewaysByCluster krt.Index[cluster.ID, krt.Collection[krt.ObjectWithCluster[*gatewayv1.Gateway]]],
+	gatewaysByCluster krt.Index[multicluster.ClusterGeneration, krt.Collection[krt.ObjectWithCluster[*gatewayv1.Gateway]]],
 	options Options,
 	opts krt.OptionsBuilder,
 ) NetworkCollections {
@@ -115,7 +114,7 @@ func buildGlobalNetworkCollections(
 	// need it, via FetchRemoteSystemNamespaceNetwork.
 	localNetworkGateways := krt.NewManyCollection(localGateways, func(ctx krt.HandlerContext, gw *gatewayv1.Gateway) []krt.ObjectWithCluster[NetworkGateway] {
 		return k8sGatewayToNetworkGatewaysWithCluster(options.ClusterID, gw, options.ClusterID)
-	}, opts.WithName("LocalNetworkGateways")...)
+	}, append(opts.WithName("LocalNetworkGateways"), krt.WithMetadata(ctrl.ConfigCluster().Metadata()))...)
 
 	GlobalNetworkGateways := multicluster.NestedCollectionFromLocalAndRemote(
 		ctrl,
@@ -125,11 +124,9 @@ func buildGlobalNetworkCollections(
 				krt.WithName(fmt.Sprintf("NetworkGateways[%s]", c.ID())),
 				krt.WithDebugging(opts.Debugger()),
 				krt.WithStop(c.GetStop()),
-				krt.WithMetadata(krt.Metadata{
-					multicluster.ClusterKRTMetadataKey: c.ID(),
-				}),
+				krt.WithMetadata(c.Metadata()),
 			}
-			gatewaysPtr := multicluster.FetchClusterCollection(ctx, c, gateways, gatewaysByCluster)
+			gatewaysPtr := gatewaysByCluster.FetchOne(ctx, c.Key())
 			if gatewaysPtr == nil {
 				log.Warnf("No gateways found for cluster %s", c.ID())
 				return nil
