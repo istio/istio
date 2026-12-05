@@ -19,10 +19,12 @@ import (
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 
+	"istio.io/api/label"
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
+	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pilot/pkg/xds/endpoints"
 	"istio.io/istio/pkg/config/host"
@@ -54,7 +56,7 @@ func (s *DiscoveryServer) EDSUpdate(shard model.ShardKey, serviceName string, na
 	inboundEDSUpdates.Increment()
 	// Update the endpoint shards
 	pushType := s.Env.EndpointIndex.UpdateServiceEndpoints(shard, serviceName, namespace, istioEndpoints, true)
-	s.edsPush(pushType, serviceName, namespace)
+	s.edsPush(pushType, shard.Provider, serviceName, namespace)
 }
 
 // EDSReplace is EDSUpdate for callers that only publish endpoints when they changed, so the endpoints are
@@ -64,10 +66,10 @@ func (s *DiscoveryServer) EDSReplace(shard model.ShardKey, serviceName string, n
 ) {
 	inboundEDSUpdates.Increment()
 	pushType := s.Env.EndpointIndex.ReplaceServiceEndpoints(shard, serviceName, namespace, istioEndpoints, true)
-	s.edsPush(pushType, serviceName, namespace)
+	s.edsPush(pushType, shard.Provider, serviceName, namespace)
 }
 
-func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, namespace string) {
+func (s *DiscoveryServer) edsPush(pushType model.PushType, registry provider.ID, serviceName string, namespace string) {
 	reason := model.NewReasonStats(model.EndpointUpdate)
 	// Track every service, since it may only become passthrough after its endpoints arrive.
 	// Endpoints are stored even when no push is needed, and they can still flip the inferred mode.
@@ -77,7 +79,7 @@ func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, n
 	}
 	if pushType != model.NoPush {
 		configKind := kind.Endpoints
-		if pushType == model.FullPush {
+		if pushType == model.FullPush || s.needsGatewayStatusUpdate(registry, serviceName, namespace) {
 			configKind = kind.ServiceEntry
 		}
 		// Trigger a push
@@ -86,6 +88,24 @@ func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, n
 			Reason:         reason,
 		})
 	}
+}
+
+// Gateway status uses the service endpoint snapshot in PushContext, which is rebuilt on ServiceEntry updates.
+func (s *DiscoveryServer) needsGatewayStatusUpdate(registry provider.ID, serviceName, namespace string) bool {
+	if !features.EnableGatewayAPIStatus || (s.Env.GatewayAPIController == nil && s.Env.AgentgatewayController == nil) {
+		return false
+	}
+	svc := s.globalPushContext().ServiceIndex.HostnameAndNamespace[host.Name(serviceName)][namespace]
+	if svc == nil && registry == provider.Kubernetes && s.Env.ServiceDiscovery != nil {
+		// A new Kubernetes Service may already be in the registry while its push is still in flight.
+		// Other registries may hold their service lock when calling EDSUpdate.
+		svc = s.Env.GetService(host.Name(serviceName))
+	}
+	if svc == nil || svc.Attributes.Namespace != namespace {
+		return false
+	}
+	_, managed := svc.Attributes.Labels[label.GatewayManaged.Name]
+	return managed
 }
 
 // infersMTLSFromEndpoints mirrors the passthrough check in PushContext.BestEffortInferServiceMTLSMode.
