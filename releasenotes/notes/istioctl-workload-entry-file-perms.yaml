@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: istioctl
+releaseNotes:
+  - |
+    **Fixed** `istioctl experimental workload entry configure` creating its output directory with mode `0744`
+    and every generated file, including the `istio-token` service account token, with mode `0744`, leaving the
+    token readable by any local user. The bundle is now owner-only (`0700` for the directory, `0600` for the
+    files), the same mode the CNI installer uses for its own token-bearing kubeconfig. The files are written
+    atomically so the mode is also applied when the command is re-run over an existing bundle to refresh the
+    token.
+  - |
+    **Fixed** `istio-agent` writing the Lightstep access token to the proxy config directory with mode `0666`.
+    It is now written with mode `0600`.
