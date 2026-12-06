@@ -1435,6 +1435,62 @@ spec:
 	}
 }
 
+// A ServiceEntry key without a gateway cluster, e.g. behind a wildcard route, is requeued as DNSName for NDS only.
+func TestGatewayFilteredNameTableNeedsPush(t *testing.T) {
+	test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+	cg := core.NewConfigGenTest(t, core.TestOptions{ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: se
+  namespace: a
+spec:
+  hosts: [backend.com]
+  addresses: [240.0.0.1]
+  ports: [{number: 80, name: http, protocol: HTTP}]
+  resolution: STATIC
+  endpoints: [{address: 1.1.1.1}]
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: se
+  namespace: private
+spec:
+  hosts: [private.com]
+  exportTo: ["."]
+  addresses: [240.0.0.2]
+  ports: [{number: 80, name: http, protocol: HTTP}]
+  resolution: STATIC
+  endpoints: [{address: 2.2.2.2}]
+`})
+	backend := model.ConfigKey{Kind: kind.ServiceEntry, Name: "backend.com", Namespace: "a"}
+	vs := model.ConfigKey{Kind: kind.VirtualService, Name: "vs", Namespace: "unrelated"}
+	for _, tt := range []struct {
+		name    string
+		nds     bool
+		updates sets.Set[model.ConfigKey]
+		want    sets.Set[model.ConfigKey]
+	}{
+		{"service", true, sets.New(backend), sets.New(model.ConfigKey{Kind: kind.DNSName, Name: "backend.com", Namespace: "a"})},
+		{"service and virtual service", true, sets.New(backend, vs), sets.New(model.ConfigKey{Kind: kind.DNSName, Name: "backend.com", Namespace: "a"})},
+		{"no nds", false, sets.New(backend), nil},
+		{"not visible", true, sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "private.com", Namespace: "private"}), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := cg.SetupProxy(&model.Proxy{Type: model.Router, WatchedResources: map[string]*model.WatchedResource{}})
+			if tt.nds {
+				proxy.NewWatchedResource(v3.NameTableType, nil)
+			}
+			req, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: cg.PushContext(), ConfigsUpdated: tt.updates})
+			assert.Equal(t, needsPush, tt.want != nil)
+			if tt.want != nil {
+				assert.Equal(t, req.ConfigsUpdated, tt.want)
+			}
+		})
+	}
+}
+
 // A ServiceEntry or DNSName key that matches neither scope is requeued as DNSName, which only NDS pushes, for a
 // hostname the proxy has a Delta NDS resource for. Neither scope has renamed.com, as when its delete lands a push after
 // the add of the new host.
