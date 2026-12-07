@@ -88,6 +88,7 @@ func TestApplyNameTables(t *testing.T) {
 		"productpage.ns1.svc.":                   "10.0.0.1",
 		"productpage.":                           "192.0.2.1",
 		"foo.wildcard.com.":                      "192.0.2.2",
+		"a.wildcard.com.ns1.svc.cluster.local.":  "192.0.2.2",
 		"details.ns1.ns1.svc.cluster.local.":     "192.0.2.3",
 		"details.ns1.":                           "10.0.0.2",
 		"details.ns1.svc.cluster.local.":         "10.0.0.2",
