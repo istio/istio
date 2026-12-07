@@ -381,6 +381,11 @@ type Proxy struct {
 	// are not part of an Istio identity and thus are not verified.
 	VerifiedIdentity *spiffe.Identity
 
+	// AuthenticatedClusterID is the cluster the connection's credential was validated against.
+	// Only the Kubernetes JWT authenticator sets it; for certificate, XFCC or OIDC authenticated
+	// proxies it is empty and Metadata.ClusterID is an unverified claim.
+	AuthenticatedClusterID cluster.ID
+
 	// IPMode of proxy.
 	ipMode IPMode
 

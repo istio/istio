@@ -120,6 +120,15 @@ func (s *SecretGen) Generate(proxy *model.Proxy, w *model.WatchedResource, req *
 		updatedSecrets = model.ConfigsOfKind(req.ConfigsUpdated, kind.Secret).Merge(model.ConfigsOfKind(req.ConfigsUpdated, kind.ConfigMap))
 	}
 
+	// checkConnectionCluster only binds credentials that carry a cluster (Kubernetes JWT). For
+	// certificate, XFCC or OIDC authenticated proxies the claimed cluster is unverified, so do
+	// not read another cluster's secrets for them.
+	if features.EnableSDSClusterCheck && proxy.AuthenticatedClusterID == "" &&
+		proxy.Metadata.ClusterID != "" && proxy.Metadata.ClusterID != s.configCluster {
+		log.Warnf("proxy %s: claimed cluster %q was not verified by its credential, not serving secrets", proxy.ID, proxy.Metadata.ClusterID)
+		pilotSDSCertificateErrors.Increment()
+		return nil, model.DefaultXdsLogDetails, nil
+	}
 	proxyClusterSecrets, err := s.secrets.ForCluster(proxy.Metadata.ClusterID)
 	if err != nil {
 		log.Warnf("proxy %s is from an unknown cluster, cannot retrieve certificates: %v", proxy.ID, err)
