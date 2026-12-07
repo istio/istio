@@ -77,6 +77,40 @@ func makeSecret(namespace string, secret string, clusterConfigs ...clusterCreden
 	return s
 }
 
+func TestRemoteClusterCRDWatcher(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		workloadEntry       bool
+		ambientMultiNetwork bool
+		registryGatewayAPI  bool
+		mcsServiceDiscovery bool
+		wantWatcher         bool
+	}{
+		{name: "all features disabled"},
+		{name: "workload entries", workloadEntry: true, wantWatcher: true},
+		{name: "ambient multi-network", ambientMultiNetwork: true, wantWatcher: true},
+		{name: "registry Gateway API", registryGatewayAPI: true, wantWatcher: true},
+		{name: "MCS service discovery", mcsServiceDiscovery: true, wantWatcher: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.WorkloadEntryCrossCluster, tt.workloadEntry)
+			test.SetForTest(t, &features.EnableAmbientMultiNetwork, tt.ambientMultiNetwork)
+			test.SetForTest(t, &features.MultiNetworkGatewayAPI, tt.registryGatewayAPI)
+			test.SetForTest(t, &features.EnableMCSServiceDiscovery, tt.mcsServiceDiscovery)
+
+			const clusterID = "remote"
+			client, err := DefaultBuildClientsFromConfig(kubeconfigFileYAML(clusterID), clusterID)
+			assert.NoError(t, err)
+			assert.Equal(t, client.CrdWatcher() != nil, tt.wantWatcher, "remote CRD watcher enabled")
+
+			opts := krt.NewOptionsBuilder(test.NewStop(t), "remote", nil)
+			collections := buildClusterCollections(client, clusterID, false, nil, opts)
+			assert.Equal(t, collections.gateways.HasSynced(), !tt.ambientMultiNetwork, "initial Gateway collection sync")
+			assert.Equal(t, len(collections.gateways.List()), 0)
+		})
+	}
+}
+
 func TestKubeConfigOverride(t *testing.T) {
 	var (
 		expectedQPS   = float32(100)
