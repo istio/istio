@@ -1246,17 +1246,17 @@ func (lb *ListenerBuilder) waypointInboundRoute(virtualService config.Config, li
 
 	out := make([]*route.Route, 0, len(vs.Http))
 
+	authzOpts := istio_route.RouteOptions{}
+	if perRouteAuthz != nil {
+		authzOpts.BuildPerRouteAuthConfig = perRouteAuthz.Build
+	}
+
 	catchall := false
 	for i, http := range vs.Http {
 		var origin types.NamespacedName
 
 		if origins != nil {
 			origin = origins[i]
-		}
-
-		authzOpts := istio_route.RouteOptions{}
-		if perRouteAuthz != nil {
-			authzOpts.BuildPerRouteAuthConfig = perRouteAuthz.Build
 		}
 
 		if len(http.Match) == 0 {

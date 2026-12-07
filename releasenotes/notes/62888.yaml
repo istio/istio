@@ -41,7 +41,7 @@ upgradeNotes:
     silently stop applying to it, while `INSERT_BEFORE` and `INSERT_AFTER` drop the supplied filter
     from the chain entirely rather than falling back to another position.
     Waypoint application HTTP filter chains whose only authorization policies
-    use ALLOW no longer contain envoy.filters.http.rbac.
+    use ALLOW no longer contain `envoy.filters.http.rbac`.
 
     No warning is emitted when a patch fails to match unless `PILOT_ENVOY_FILTER_STATS=true` is
     set on `istiod`, which exposes the `pilot_envoy_filter_status` metric.
