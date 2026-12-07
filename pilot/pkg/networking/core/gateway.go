@@ -125,7 +125,6 @@ func (configgen *ConfigGeneratorImpl) buildGatewayListeners(builder *ListenerBui
 	mergedGateway := builder.node.MergedGateway
 	log.Debugf("buildGatewayListeners: gateways after merging: %v", mergedGateway)
 
-	actualWildcards, _ := getWildcardsAndLocalHost(builder.node.GetIPMode())
 	errs := istiomultierror.New()
 	// Mutable objects keyed by listener name so that we can build listeners at the end.
 	mutableopts := make(map[string]mutableListenerOpts)
@@ -141,15 +140,8 @@ func (configgen *ConfigGeneratorImpl) buildGatewayListeners(builder *ListenerBui
 				port.Number, builder.node.ID)
 			continue
 		}
-		var extraBind []string
-		bind := actualWildcards[0]
-		if features.EnableDualStack && len(actualWildcards) > 1 {
-			extraBind = actualWildcards[1:]
-		}
-		if len(port.Bind) > 0 {
-			bind = port.Bind
-			extraBind = nil
-		}
+		binds := port.BindAddresses(builder.node.GetIPMode())
+		bind := binds[0]
 
 		// NOTE: There is no gating here to check for the value of the QUIC feature flag. However,
 		// they are created in MergeGatways only when the flag is set. So when it is turned off, the
@@ -177,7 +169,7 @@ func (configgen *ConfigGeneratorImpl) buildGatewayListeners(builder *ListenerBui
 				push:              builder.push,
 				proxy:             builder.node,
 				bind:              bind,
-				extraBind:         extraBind,
+				extraBind:         binds[1:],
 				port:              int(port.Number),
 				bindToPort:        true,
 				needPROXYProtocol: needPROXYProtocol,
