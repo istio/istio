@@ -41,7 +41,8 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 	relevantUpdates := make(sets.Set[model.ConfigKey])
 	changed := false
 	for config := range req.ConfigsUpdated {
-		if proxyDependentOnConfig(proxy, config, req.Push) {
+		filteredClusterForGateway := filteredForGateway(proxy, config, req.Push)
+		if !filteredClusterForGateway && proxyDependentOnConfig(proxy, config, req.Push) {
 			relevantUpdates.Insert(config)
 			continue
 		}
@@ -54,16 +55,24 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 				continue
 			}
 		}
+		// With PILOT_FILTER_GATEWAY_CLUSTER_CONFIG, services without a gateway cluster are still in the gateway name
+		// table, so keep their NDS updates as DNSName, which only NDS pushes.
+		if filteredClusterForGateway {
+			nameTableKey := model.ConfigKey{Kind: kind.DNSName, Name: config.Name, Namespace: config.Namespace}
+			if proxyDependentOnConfig(proxy, nameTableKey, req.Push) {
+				relevantUpdates.Insert(nameTableKey)
+				changed = true
+				continue
+			}
+		}
 		// A filtered key can still be needed to fix a stale Delta NDS entry of the proxy. It is requeued as DNSName,
 		// which only NDS pushes. For example:
 		//   - Renaming a ServiceEntry host from old.com to new.com publishes new.com, then old.com. If they land in
 		//     separate pushes, the first sends only new.com and by the second neither scope has old.com. old.com is
 		//     requeued and removed.
-		//   - On a gateway with PILOT_FILTER_GATEWAY_CLUSTER_CONFIG, a stale hostname that a VirtualService of the
-		//     gateway routes to is requeued and removed. Other stale hostnames are left to the next full push.
 		//   - Renaming h.com in namespace b, when a also has it, leaves b's address in h.com. h.com is requeued and
 		//     rebuilt with only a's address.
-		if key, ok := staleNameTableKey(proxy, config, req.Push); ok {
+		if key, ok := staleNameTableKey(proxy, config); ok {
 			relevantUpdates.Insert(key)
 			changed = true
 			continue
@@ -113,13 +122,7 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 	}
 	// Detailed config dependencies check.
 	switch proxy.Type {
-	case model.Router:
-		if filteredForGateway(proxy, config, push) {
-			return false
-		}
-		// fallthrough to the standard sidecar proxy dependency check.
-		fallthrough
-	case model.SidecarProxy:
+	case model.Router, model.SidecarProxy:
 		if proxy.SidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
 			return true
 		} else if proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
@@ -133,7 +136,7 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 }
 
 // filteredForGateway reports whether a gateway with filtered gateway clusters skips the config. Only services
-// referenced by the proxy's gateways are pushed, whatever their visibility. The ServiceEntry key names the FQDN.
+// referenced by the proxy's gateways get clusters, whatever their visibility. The ServiceEntry key names the FQDN.
 func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
 	return proxy.Type == model.Router && config.Kind == kind.ServiceEntry && features.FilterGatewayClusterConfig &&
 		!push.ServiceAttachedToGateway(config.Name, config.Namespace, proxy)
@@ -141,9 +144,8 @@ func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.
 
 // staleNameTableKey returns the DNSName key for a ServiceEntry or DNSName key of a hostname the proxy has a Delta NDS
 // resource for.
-func staleNameTableKey(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) (model.ConfigKey, bool) {
-	if (config.Kind != kind.ServiceEntry && config.Kind != kind.DNSName) ||
-		!proxyNameTableHasHostname(proxy, config.Name) || filteredForGateway(proxy, config, push) {
+func staleNameTableKey(proxy *model.Proxy, config model.ConfigKey) (model.ConfigKey, bool) {
+	if (config.Kind != kind.ServiceEntry && config.Kind != kind.DNSName) || !proxyNameTableHasHostname(proxy, config.Name) {
 		return model.ConfigKey{}, false
 	}
 	return model.ConfigKey{Kind: kind.DNSName, Name: config.Name, Namespace: config.Namespace}, true
