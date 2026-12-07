@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue: []
+releaseNotes:
+  - |
+    **Fixed** an issue where Istiod stopped retrying JWKS resolution after an initial fetch failure, leaving connected proxies stuck on fail-closed keys until a new config push or restart.
