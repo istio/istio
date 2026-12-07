@@ -574,7 +574,8 @@ func TestZtunnelPodDrainingOnlyGoesToCapableZtunnels(t *testing.T) {
 	defer cancel()
 
 	cache := &fakePodCache{}
-	defer fillCacheWithFakePods(cache, 1)()
+	cacheCloser := fillCacheWithFakePods(cache, 1)
+	defer cacheCloser()
 	uid := maps.Keys(cache.pods)[0]
 	server := startServerWithPodCache(ctx, cache)
 	defer server.ztunServer.Close()

@@ -21,7 +21,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +30,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"istio.io/istio/pkg/monitoring"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/zdsapi"
 )
 
@@ -364,8 +364,8 @@ func (c *connMgr) snapshotConns() []ZtunnelConnection {
 func (c *connMgr) snapshotDrainableConns() []ZtunnelConnection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(c.connectionSet), func(conn ZtunnelConnection) bool {
-		return !c.canDrain[conn]
+	return slices.Filter(c.connectionSet, func(conn ZtunnelConnection) bool {
+		return c.canDrain[conn]
 	})
 }
 
