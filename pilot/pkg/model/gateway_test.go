@@ -697,7 +697,7 @@ func TestMergeGatewaysCrossNamespaceCredentialWhenGatewayAPIDisabled(t *testing.
 			gw := makeConfig("foo1", "ns", "foo.bar.com", "name1", "https", 443, "ingressgateway", "",
 				networking.ServerTLSSettings_MUTUAL, []string{cred}, "sa")
 			// GatewayAPIController is intentionally left nil (as it is when Gateway API is disabled).
-			mgw := mergeGateways([]gatewayWithInstances{{gw, true, nil}}, proxy, &PushContext{})
+			mgw := mergeGateways([]gatewayWithInstances{{gateway: gw, legacyGatewaySelector: true, instances: nil}}, proxy, &PushContext{})
 			if mgw.VerifiedCertificateReferences.Len() != 0 {
 				t.Errorf("expected no verified certificate references, got %v", mgw.VerifiedCertificateReferences)
 			}
