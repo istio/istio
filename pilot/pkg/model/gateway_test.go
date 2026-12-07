@@ -22,6 +22,7 @@ import (
 	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/pkg/test/util/assert"
@@ -1066,5 +1067,56 @@ func TestParseGatewayRDSRouteName(t *testing.T) {
 				t.Errorf("ParseGatewayRDSRouteName() gotGateway = %v, want %v", gotGateway, tt.wantGateway)
 			}
 		})
+	}
+}
+
+// TestMergeGatewaysPlaintextAfterTLS verifies that a conflicting plaintext server
+// does not prevent subsequent compatible TLS servers from being merged.
+func TestMergeGatewaysPlaintextAfterTLS(t *testing.T) {
+	for _, tlsProtocol := range []string{"HTTPS", "TLS"} {
+		for _, translated := range []bool{false, true} {
+			for _, differentBind := range []bool{false, true} {
+				for _, bind := range []string{"", "10.0.0.1"} {
+					t.Run(fmt.Sprintf("%s/translated=%t/differentBind=%t/bind=%q", tlsProtocol, translated, differentBind, bind), func(t *testing.T) {
+						tlsPort := uint32(8443)
+						var targets []ServiceTarget
+						if translated {
+							tlsPort = 443
+							targets = []ServiceTarget{{
+								Service: &Service{},
+								Port:    ServiceInstancePort{ServicePort: &Port{Port: 443, Protocol: protocol.HTTPS}, TargetPort: 8443},
+							}}
+						}
+						first := makeConfig("first", "test", "first.example.com", "tls-first", tlsProtocol, tlsPort,
+							"egressgateway", bind, networking.ServerTLSSettings_PASSTHROUGH, nil, "")
+						last := makeConfig("last", "test", "last.example.com", "tls-last", tlsProtocol, tlsPort,
+							"egressgateway", bind, networking.ServerTLSSettings_PASSTHROUGH, nil, "")
+						httpBind := bind
+						if differentBind {
+							httpBind = "10.0.0.2"
+						}
+						plaintext := makeConfig("plaintext", "test", "http.example.com", "http", "HTTP", 8443,
+							"egressgateway", httpBind, networking.ServerTLSSettings_SIMPLE, nil, "")
+						plaintext.Spec.(*networking.Gateway).Servers[0].Tls = nil
+						gateways := []gatewayWithInstances{
+							{gateway: first, legacyGatewaySelector: true, instances: targets},
+							{gateway: plaintext, legacyGatewaySelector: true, instances: targets},
+							{gateway: last, legacyGatewaySelector: true, instances: targets},
+						}
+						merged := mergeGateways(gateways, &Proxy{}, &PushContext{})
+						tlsKey := ServerPort{Number: 8443, Protocol: tlsProtocol, Bind: bind}
+						tlsServers := merged.MergedServers[tlsKey]
+						if tlsServers == nil || len(tlsServers.Servers) != 2 {
+							t.Fatalf("expected both TLS servers to survive plaintext server, got %v", tlsServers)
+						}
+						httpKey := ServerPort{Number: 8443, Protocol: "HTTP", Bind: httpBind}
+						_, hasHTTP := merged.MergedServers[httpKey]
+						if hasHTTP != differentBind {
+							t.Errorf("plaintext server present = %t, want %t", hasHTTP, differentBind)
+						}
+					})
+				}
+			}
+		}
 	}
 }

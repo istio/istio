@@ -411,6 +411,22 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 						// No existing plaintext server on this port
 						// Check if current server is plaintext and should be handled differently
 						if !gateway.IsTLSServer(s) {
+							// Existing TLS servers may already use this bind. Reject the
+							// conflicting server before registering it as plaintext, otherwise
+							// subsequent TLS servers on this bind would also be rejected.
+							conflictingTLS := false
+							for _, existingPort := range serverPorts {
+								if existingPort.Number == resolvedPort && existingPort.Bind == serverPort.Bind {
+									log.Warnf("skipping server on gateway %s port %s.%d.%s: conflict with existing TLS server on bind %q",
+										gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol, serverPort.Bind)
+									RecordRejectedConfig(gatewayName)
+									conflictingTLS = true
+									break
+								}
+							}
+							if conflictingTLS {
+								continue
+							}
 							// This is a plain text server, add it to the map
 							plainTextServers[resolvedPort] = serverPort
 							if gateway.IsHTTPServer(s) {
