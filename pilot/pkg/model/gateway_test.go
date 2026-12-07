@@ -16,7 +16,6 @@ package model
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 
 	networking "istio.io/api/networking/v1alpha3"
@@ -26,6 +25,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -1143,6 +1143,7 @@ func TestMergeGatewaysListenerProtocolConflict(t *testing.T) {
 	defaultTLS := server("default-tls", "TLS", "", "default.example.com")
 	v4 := server("http4", "HTTP", "0.0.0.0", "http.example.com")
 	v6 := server("http6", "HTTP", "::", "http.example.com")
+	expandedV6 := server("http6-expanded", "HTTP", "0:0:0:0:0:0:0:0", "http.example.com")
 
 	for _, tt := range []struct {
 		name          string
@@ -1155,6 +1156,7 @@ func TestMergeGatewaysListenerProtocolConflict(t *testing.T) {
 		{"IPv4 wildcard", IPv4, false, []*networking.Server{defaultTLS, v4}, []*networking.Server{defaultTLS}},
 		{"IPv4 wildcard HTTP first", IPv4, false, []*networking.Server{v4, defaultTLS}, []*networking.Server{v4}},
 		{"IPv6 wildcard", IPv6, false, []*networking.Server{defaultTLS, v6}, []*networking.Server{defaultTLS}},
+		{"expanded IPv6 wildcard", IPv6, false, []*networking.Server{defaultTLS, expandedV6}, []*networking.Server{defaultTLS}},
 		{"dual stack secondary", Dual, true, []*networking.Server{defaultTLS, v6}, []*networking.Server{defaultTLS}},
 		{"dual stack secondary HTTP first", Dual, true, []*networking.Server{v6, defaultTLS, v4}, []*networking.Server{v6, v4}},
 		{"dual stack disabled", Dual, false, []*networking.Server{defaultTLS, v6}, []*networking.Server{defaultTLS, v6}},
@@ -1183,4 +1185,64 @@ func TestMergeGatewaysListenerProtocolConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMergeGatewaysHTTPBindAliases(t *testing.T) {
+	const port = 8443
+	implicit := &networking.Server{
+		Port: &networking.Port{Name: "http-implicit", Protocol: "HTTP", Number: port}, Hosts: []string{"implicit.example.com"},
+	}
+	explicit := &networking.Server{
+		Port: &networking.Port{Name: "http-explicit", Protocol: "HTTP", Number: port},
+		Bind: "0.0.0.0", Hosts: []string{"explicit.example.com"},
+	}
+	for _, tt := range []struct {
+		name          string
+		mode          IPMode
+		dualStack     bool
+		first, second *networking.Server
+		wantBoth      bool
+	}{
+		{"implicit first", IPv4, false, implicit, explicit, true},
+		{"explicit first", IPv4, false, explicit, implicit, true},
+		{"partially overlapping addresses", Dual, true, implicit, explicit, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableDualStack, tt.dualStack)
+			servers := []*networking.Server{tt.first, tt.second}
+			cfg := config.Config{Meta: config.Meta{Name: "gateway", Namespace: "test"}, Spec: &networking.Gateway{Servers: servers}}
+			merged := mergeGateways([]gatewayWithInstances{{gateway: cfg, legacyGatewaySelector: true}}, &Proxy{ipMode: tt.mode}, &PushContext{})
+			want := servers
+			if !tt.wantBoth {
+				want = servers[:1]
+			}
+			key := ServerPort{port, "HTTP", tt.first.Bind}
+			route := gatewayRDSRouteName(tt.first, port, cfg)
+			assert.Equal(t, merged.ServerPorts, []ServerPort{key})
+			assert.Equal(t, merged.MergedServers[key], &MergedServers{Servers: want, RouteName: route})
+			assert.Equal(t, merged.ServersByRouteName, map[string][]*networking.Server{route: want})
+		})
+	}
+}
+
+func TestMergeGatewaysSNIByAddress(t *testing.T) {
+	const port = 8443
+	server := func(name, bind string, hosts ...string) *networking.Server {
+		return &networking.Server{
+			Port: &networking.Port{Name: name, Protocol: "HTTPS", Number: port},
+			Bind: bind, Hosts: hosts, Tls: &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE},
+		}
+	}
+	first := server("first", "10.0.0.1", "first.example.com")
+	otherBind := server("other-bind", "10.0.0.2", "first.example.com")
+	duplicate := server("duplicate", "10.0.0.1", "first.example.com", "last.example.com")
+	last := server("last", "10.0.0.1", "last.example.com")
+	cfg := config.Config{Meta: config.Meta{Name: "gateway", Namespace: "test"}, Spec: &networking.Gateway{
+		Servers: []*networking.Server{first, otherBind, duplicate, last},
+	}}
+	merged := mergeGateways([]gatewayWithInstances{{gateway: cfg, legacyGatewaySelector: true}}, &Proxy{ipMode: IPv4}, &PushContext{})
+	assert.Equal(t, merged.MergedServers[ServerPort{port, "HTTPS", first.Bind}].Servers, []*networking.Server{first, last})
+	assert.Equal(t, merged.MergedServers[ServerPort{port, "HTTPS", otherBind.Bind}].Servers, []*networking.Server{otherBind})
+	assert.Equal(t, len(merged.TLSServerInfo), 3)
+	assert.Equal(t, len(merged.ServersByRouteName), 3)
 }

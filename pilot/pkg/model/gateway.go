@@ -15,7 +15,7 @@
 package model
 
 import (
-	"slices"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -29,6 +29,7 @@ import (
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/monitoring"
 	"istio.io/istio/pkg/ptr"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -46,6 +47,9 @@ type ServerPort struct {
 // BindAddresses returns the primary and any additional addresses used by the gateway listener.
 func (p ServerPort) BindAddresses(mode IPMode) []string {
 	if p.Bind != "" {
+		if ip, err := netip.ParseAddr(p.Bind); err == nil {
+			return []string{ip.String()}
+		}
 		return []string{p.Bind}
 	}
 	if mode == IPv6 {
@@ -227,8 +231,13 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 		port uint32
 	}
 	// An implicit dual-stack bind can claim two sockets. Check them all before recording either.
-	tlsByAddress := make(map[bindPort]bool)
-	plainTextServers := make(map[bindPort]ServerPort)
+	type listenerServer struct {
+		port ServerPort
+		tls  bool
+	}
+	listenersByAddress := make(map[bindPort]listenerServer)
+	tlsHostsByAddress := make(map[bindPort]sets.String)
+	ipMode := proxy.GetIPMode()
 	mergedServers := make(map[ServerPort]*MergedServers)
 	mergedQUICServers := make(map[ServerPort]*MergedServers)
 	serverPorts := make([]ServerPort, 0)
@@ -239,7 +248,6 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 	verifiedCertificateReferences := sets.New[string]()
 	backendClientCredential := selectGatewayBackendClientCredential(gateways, proxy)
 	http3AdvertisingRoutes := sets.New[string]()
-	tlsHostsByPort := map[uint32]map[string]string{} // port -> host/bind map
 	autoPassthrough := false
 	istioMutualTLS := false
 
@@ -349,31 +357,31 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 				}
 			}
 
+		resolvedPorts:
 			for _, resolvedPort := range resolvePorts(s.Port.Number, gwAndInstance.instances, gwAndInstance.legacyGatewaySelector) {
 				routeName := gatewayRDSRouteName(s, resolvedPort, gatewayConfig)
 				serverPort := ServerPort{resolvedPort, s.Port.Protocol, s.Bind}
-				binds := serverPort.BindAddresses(proxy.GetIPMode())
+				binds := serverPort.BindAddresses(ipMode)
 				isTLS := gateway.IsTLSServer(s)
-				if slices.ContainsFunc(binds, func(bind string) bool {
-					tls, found := tlsByAddress[bindPort{bind, resolvedPort}]
-					return found && tls != isTLS
-				}) {
-					log.Warnf("skipping server on gateway %s port %s.%d.%s: TLS/plaintext conflict on bind %q",
-						gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol, binds)
-					RecordRejectedConfig(gatewayName)
-					continue
-				}
-
-				key := bindPort{s.Bind, resolvedPort}
-				if current, found := plainTextServers[key]; found {
-					// Only HTTP-family plaintext servers can share a listener.
-					if !canMergeProtocols(protocol.Parse(s.Port.Protocol), protocol.Parse(current.Protocol)) {
-						log.Infof("skipping server on gateway %s port %s.%d.%s: conflict with existing %s server on bind %q",
-							gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol, current.Protocol, s.Bind)
-						RecordRejectedConfig(gatewayName)
+				for _, bind := range binds {
+					current, found := listenersByAddress[bindPort{bind, resolvedPort}]
+					if !found {
 						continue
 					}
-					serverPort = current
+					// Sharing a subset of addresses would either create overlapping sockets
+					// or apply routes to a bind the server didn't ask for.
+					if current.tls != isTLS || !slices.Equal(binds, current.port.BindAddresses(ipMode)) ||
+						(!isTLS && !canMergeProtocols(protocol.Parse(s.Port.Protocol), protocol.Parse(current.port.Protocol))) {
+						log.Warnf("skipping server on gateway %s port %s.%d.%s: conflict with existing %s listener on bind %q",
+							gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol, current.port.Protocol, bind)
+						RecordRejectedConfig(gatewayName)
+						continue resolvedPorts
+					}
+					if !isTLS {
+						serverPort = current.port
+						// Retain the route name of the first server on this listener.
+						routeName = mergedServers[serverPort].RouteName
+					}
 				}
 				if isTLS && gateway.IsHTTPServer(s) {
 					// Each terminating HTTPS server gets its own RDS route. A single server
@@ -387,22 +395,29 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 				}
 
 				if s.Tls != nil {
-					// Envoy will reject config that has multiple filter chain matches with the same matching rules.
-					// To avoid this, we need to make sure we don't have duplicated hosts, which will become
-					// SNI filter chain matches.
-
-					// When there is Bind specified in the Gateway, the listener is built per IP instead of
-					// sharing one wildcard listener. So different Gateways can
-					// have same host as long as they have different Bind.
-					if tlsHostsByPort[resolvedPort] == nil {
-						tlsHostsByPort[resolvedPort] = map[string]string{}
+					// Check every address before recording any host for this server.
+					sniHosts := GetSNIHostsForServer(s)
+					hosts := sniHosts
+					if !isTLS {
+						// HTTP redirects are checked using their configured hosts.
+						hosts = s.Hosts
 					}
-					if duplicateHosts := CheckDuplicates(s.Hosts, s.Bind, tlsHostsByPort[resolvedPort]); len(duplicateHosts) != 0 {
-						log.Warnf("skipping server on gateway %s, duplicate host names: %v", gatewayName, duplicateHosts)
-						RecordRejectedConfig(gatewayName)
-						continue
+					for _, bind := range binds {
+						known := tlsHostsByAddress[bindPort{bind, resolvedPort}]
+						if slices.ContainsFunc(hosts, known.Contains) {
+							log.Warnf("skipping server on gateway %s, duplicate hosts on bind %q for hosts %v", gatewayName, bind, hosts)
+							RecordRejectedConfig(gatewayName)
+							continue resolvedPorts
+						}
 					}
-					tlsServerInfo[s] = &TLSServerInfo{SNIHosts: GetSNIHostsForServer(s), RouteName: routeName}
+					for _, bind := range binds {
+						key := bindPort{bind, resolvedPort}
+						if tlsHostsByAddress[key] == nil {
+							tlsHostsByAddress[key] = sets.New[string]()
+						}
+						tlsHostsByAddress[key].InsertAll(hosts...)
+					}
+					tlsServerInfo[s] = &TLSServerInfo{SNIHosts: sniHosts, RouteName: routeName}
 					if s.Tls.Mode == networking.ServerTLSSettings_AUTO_PASSTHROUGH {
 						autoPassthrough = true
 					}
@@ -411,10 +426,10 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 					}
 				}
 				for _, bind := range binds {
-					tlsByAddress[bindPort{bind, resolvedPort}] = isTLS
-				}
-				if !isTLS {
-					plainTextServers[key] = serverPort
+					key := bindPort{bind, resolvedPort}
+					if _, found := listenersByAddress[key]; !found {
+						listenersByAddress[key] = listenerServer{port: serverPort, tls: isTLS}
+					}
 				}
 				if gateway.IsHTTPServer(s) {
 					if isTLS {
