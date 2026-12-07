@@ -6,6 +6,7 @@ area: traffic-management
 
 releaseNotes:
 - |
-  **Fixed** high istiod memory use in meshes with many waypoints. Each waypoint's
+  **Fixed** high istiod memory use and config push fanout in meshes with many waypoints. Each waypoint's
   config scope now holds only its attached services, the destinations of their mesh VirtualServices, and
   services referenced by extensions, instead of every service visible to its namespace.
+  Adding or changing a Service that a waypoint does not use no longer triggers a push to that waypoint.
