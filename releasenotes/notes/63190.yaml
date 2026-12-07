@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63190
+releaseNotes:
+  - |
+    **Fixed** gateways with `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` enabled missing DNS name table updates for services
+    they do not route to directly.

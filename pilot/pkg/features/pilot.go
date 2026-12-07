@@ -283,6 +283,13 @@ var (
 	JwksResolverInsecureSkipVerify = env.Register("JWKS_RESOLVER_INSECURE_SKIP_VERIFY", false,
 		"If enabled, istiod will skip verifying the certificate of the JWKS server.").Get()
 
+	JwksResolverMaxResponseBytes = env.Register[int64]("PILOT_JWKS_RESOLVER_MAX_RESPONSE_BYTES",
+		1024*1024,
+		"Maximum size in bytes of a JWKS or OpenID discovery HTTP response that istiod will read into "+
+			"memory. Responses larger than this are rejected. Real JWKS documents are only a few KB; this "+
+			"bound prevents a malicious or compromised JWKS endpoint (referenced by a RequestAuthentication) "+
+			"from exhausting control-plane memory.").Get()
+
 	EnableSelectorBasedK8sGatewayPolicy = env.Register("ENABLE_SELECTOR_BASED_K8S_GATEWAY_POLICY", true,
 		"If disabled, Gateway API gateways will ignore workloadSelector policies, only"+
 			"applying policies that select the gateway with a targetRef.").Get()
@@ -404,15 +411,21 @@ var (
 		return blockedCIDRs
 	}()
 
-	// BlockedCIDRsInWasmFetch is additive to the always-on link-local block applied to Wasm
-	// module fetches (see pkg/wasm/ssrf.go); it lets operators also block private ranges or
+	// BlockedCIDRsInTrafficExtensionFetch is additive to the always-on link-local block applied to traffic
+	// extension module fetches (see pkg/trafficextension/ssrf.go); it lets operators also block private ranges or
 	// specific in-cluster addresses (e.g. the Kubernetes API server or kubelet) if their
-	// environment does not need to fetch Wasm modules from internal registries/servers.
-	BlockedCIDRsInWasmFetch = func() []*net.IPNet {
-		v := env.Register(
+	// environment does not need to fetch extension modules from internal registries/servers.
+	BlockedCIDRsInTrafficExtensionFetch = func() []*net.IPNet {
+		legacy := env.Register(
 			"BLOCKED_CIDRS_IN_WASM_FETCH",
 			"",
-			"Comma separated list of CIDR ranges that are blocked when fetching Wasm modules (e.g., 10.0.0.0/8,192.168.1.0/24).").Get()
+			"Deprecated: Use BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH instead. "+
+				"Comma separated list of CIDR ranges that are blocked when fetching Wasm modules (e.g., 10.0.0.0/8,192.168.1.0/24).").Get()
+		v := env.Register(
+			"BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH",
+			legacy,
+			"Comma separated list of CIDR ranges that are blocked when fetching traffic extension modules "+
+				"(e.g., 10.0.0.0/8,192.168.1.0/24). Defaults to BLOCKED_CIDRS_IN_WASM_FETCH.").Get()
 		if v == "" {
 			return nil
 		}

@@ -1833,6 +1833,29 @@ func TestCreateHeadersFilter(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "un-escaped percent in set header value",
+			filter: &k8s.HTTPHeaderFilter{
+				Set: []k8s.HTTPHeader{{Name: "x-foo", Value: "100%"}},
+			},
+			wantErr:   true,
+			errReason: InvalidFilter,
+		},
+		{
+			name: "un-terminated command operator in add header value",
+			filter: &k8s.HTTPHeaderFilter{
+				Add: []k8s.HTTPHeader{{Name: "x-foo", Value: "%START_TIME%%"}},
+			},
+			wantErr:   true,
+			errReason: InvalidFilter,
+		},
+		{
+			name: "escaped percent in header value is valid",
+			filter: &k8s.HTTPHeaderFilter{
+				Set: []k8s.HTTPHeader{{Name: "x-foo", Value: "100%%"}},
+			},
+			wantErr: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1851,6 +1874,134 @@ func TestCreateHeadersFilter(t *testing.T) {
 				if tt.filter != nil && got == nil {
 					t.Errorf("expected non-nil result for non-nil filter")
 				}
+			}
+		})
+	}
+}
+
+func TestHTTPRouteMatchRegex(t *testing.T) {
+	tests := []struct {
+		name    string
+		match   k8s.HTTPRouteMatch
+		wantErr bool
+	}{
+		{
+			name: "valid regex matches",
+			match: k8s.HTTPRouteMatch{
+				Path:        &k8s.HTTPPathMatch{Type: ptr.Of(k8s.PathMatchRegularExpression), Value: ptr.Of("/foo((/).*)?")},
+				Headers:     []k8s.HTTPHeaderMatch{{Type: ptr.Of(k8s.HeaderMatchRegularExpression), Name: "x-foo", Value: "^bar.*$"}},
+				QueryParams: []k8s.HTTPQueryParamMatch{{Type: ptr.Of(k8s.QueryParamMatchRegularExpression), Name: "q", Value: "[a-z]+"}},
+			},
+		},
+		{
+			name: "exact matches are not parsed as regex",
+			match: k8s.HTTPRouteMatch{
+				Path:        &k8s.HTTPPathMatch{Type: ptr.Of(k8s.PathMatchExact), Value: ptr.Of("/foo(")},
+				Headers:     []k8s.HTTPHeaderMatch{{Name: "x-foo", Value: "("}},
+				QueryParams: []k8s.HTTPQueryParamMatch{{Name: "q", Value: "("}},
+			},
+		},
+		{
+			name: "invalid path regex",
+			match: k8s.HTTPRouteMatch{
+				Path: &k8s.HTTPPathMatch{Type: ptr.Of(k8s.PathMatchRegularExpression), Value: ptr.Of("/foo(")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid header regex",
+			match: k8s.HTTPRouteMatch{
+				Path:    &k8s.HTTPPathMatch{},
+				Headers: []k8s.HTTPHeaderMatch{{Type: ptr.Of(k8s.HeaderMatchRegularExpression), Name: "x-foo", Value: "*bar"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid query param regex",
+			match: k8s.HTTPRouteMatch{
+				Path:        &k8s.HTTPPathMatch{},
+				QueryParams: []k8s.HTTPQueryParamMatch{{Type: ptr.Of(k8s.QueryParamMatchRegularExpression), Name: "q", Value: "[a-z"}},
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := createURIMatch(tt.match)
+			if err == nil {
+				_, err = createHeadersMatch(tt.match)
+			}
+			if err == nil {
+				_, err = createQueryParamsMatch(tt.match)
+			}
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error but got none")
+				}
+				if err.Reason != InvalidConfiguration {
+					t.Errorf("got reason %q, want %q", err.Reason, InvalidConfiguration)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestGRPCRouteMatchRegex(t *testing.T) {
+	tests := []struct {
+		name    string
+		match   k8s.GRPCRouteMatch
+		wantErr bool
+	}{
+		{
+			name: "valid regex matches",
+			match: k8s.GRPCRouteMatch{
+				Method:  &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of("foo.*"), Method: ptr.Of("Get.*")},
+				Headers: []k8s.GRPCHeaderMatch{{Type: ptr.Of(k8s.GRPCHeaderMatchRegularExpression), Name: "x-foo", Value: "^bar.*$"}},
+			},
+		},
+		{
+			name: "invalid method regex",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Method: ptr.Of("Get(")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid service regex",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of("foo[")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid header regex",
+			match: k8s.GRPCRouteMatch{
+				Headers: []k8s.GRPCHeaderMatch{{Type: ptr.Of(k8s.GRPCHeaderMatchRegularExpression), Name: "x-foo", Value: "*bar"}},
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := createGRPCURIMatch(tt.match)
+			if err == nil {
+				_, err = createGRPCHeadersMatch(tt.match)
+			}
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error but got none")
+				}
+				if err.Reason != InvalidConfiguration {
+					t.Errorf("got reason %q, want %q", err.Reason, InvalidConfiguration)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

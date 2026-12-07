@@ -11,7 +11,7 @@ require (
 	github.com/KimMachineGun/automemlimit v1.0.1
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/Masterminds/sprig/v3 v3.3.0
-	github.com/agentgateway/agentgateway/api v0.0.0-20261027162624-26f5aebe99a3
+	github.com/agentgateway/agentgateway/api v0.0.0-20261201153937-b22a72a024a2
 	github.com/alecholmes/xfccparser v0.4.0
 	github.com/cbeuw/connutil v1.0.1
 	github.com/cenkalti/backoff/v4 v4.3.0
@@ -23,8 +23,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.9.2+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261121235324-cf54211a9308
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261121235324-cf54211a9308
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261205014310-073e958de748
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261205014310-073e958de748
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
