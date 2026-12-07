@@ -224,6 +224,10 @@ func (s *NetServer) RemovePodFromMesh(ctx context.Context, pod *corev1.Pod, isDe
 	return nil
 }
 
+func (s *NetServer) DrainPodInMesh(ctx context.Context, pod *corev1.Pod) error {
+	return s.ztunnelServer.PodDraining(ctx, string(pod.UID))
+}
+
 func newNetServer(ztunnelServer ZtunnelServer, podNsMap *podNetnsCache, trafficManager trafficmanager.TrafficRuleManager, podNs PodNetnsFinder) *NetServer {
 	return &NetServer{
 		ztunnelServer:      ztunnelServer,

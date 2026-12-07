@@ -51,6 +51,10 @@ func (*meshDataplane) ReconcileEnrollment(ctx context.Context, ambientPods []*co
 	return errNotImplemented
 }
 
+func (*meshDataplane) DrainPodInMesh(ctx context.Context, pod *corev1.Pod) error {
+	return errNotImplemented
+}
+
 func (*meshDataplane) SyncHostProbeIPSet(pod *corev1.Pod, podIPs []netip.Addr) error {
 	return errNotImplemented
 }

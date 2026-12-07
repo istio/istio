@@ -41,6 +41,9 @@ var (
 		"nodeagent_reconcile_events_total",
 		"The total number of node agent reconcile events.",
 	)
+
+	// drainTimeout bounds how long a drain can hold up the informer queue.
+	drainTimeout = time.Second
 )
 
 type K8sHandlers interface {
@@ -365,6 +368,17 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 				return err
 			}
 			return nil
+		}
+
+		// Drain once, when the pod starts terminating. Best effort: RemovePodFromMesh still follows.
+		if isEnrolled && oldPod.DeletionTimestamp == nil && currentPod.DeletionTimestamp != nil {
+			log.Info("pod is terminating, draining its inbound connections")
+			ctx, cancel := context.WithTimeout(s.ctx, drainTimeout)
+			err := s.dataplane.DrainPodInMesh(ctx, currentPod)
+			cancel()
+			if err != nil {
+				log.Warnf("DrainPodInMesh for terminating pod returned error: %v", err)
+			}
 		}
 
 		// Self-heal the host probe ipset for an already-enrolled pod whose probe IP just

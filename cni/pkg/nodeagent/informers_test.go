@@ -33,6 +33,7 @@ import (
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/monitoring/monitortest"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 )
@@ -1328,6 +1329,67 @@ func TestInformerStillHandlesDeleteEventIfPodNotActuallyPresentAnymore(t *testin
 	mt.Assert(EventTotals.Name(), map[string]string{"type": "delete"}, monitortest.Exactly(1))
 
 	fs.AssertExpectations(t)
+}
+
+func TestInformerDrainsPodOnceWhenItStartsTerminating(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	terminating := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "test",
+			Namespace:         "test",
+			UID:               "12345",
+			Annotations:       map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+			DeletionTimestamp: &metav1.Time{Time: time.Now()},
+			Finalizers:        []string{"test"},
+		},
+		Spec: corev1.PodSpec{
+			NodeName: NodeName,
+		},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			Phase: corev1.PodRunning,
+		},
+	}
+	running := terminating.DeepCopy()
+	running.DeletionTimestamp = nil
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, terminating)
+	fs := &fakeServer{}
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	// A ztunnel that never acks does not hold up the queue, and the error is not retried.
+	test.SetForTest(t, &drainTimeout, 50*time.Millisecond)
+	fs.On("DrainPodInMesh", mock.Anything, mock.Anything).Once().Return(context.DeadlineExceeded).Run(func(args mock.Arguments) {
+		<-args.Get(0).(context.Context).Done()
+	})
+	start := time.Now()
+	assert.NoError(t, handlers.reconcilePod(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   running,
+		New:   terminating,
+	}))
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("drain held up reconcile for %v", elapsed)
+	}
+	fs.AssertExpectations(t)
+
+	// No second drain.
+	assert.NoError(t, handlers.reconcilePod(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   terminating,
+		New:   terminating,
+	}))
+	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 1)
 }
 
 // setupHandlersWithFakeDataplane wires the informer handlers to talk directly to the

@@ -47,6 +47,8 @@ type MeshDataplane interface {
 
 	AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error
 	RemovePodFromMesh(ctx context.Context, pod *corev1.Pod, isDelete bool) error
+	// DrainPodInMesh asks ztunnel to drain a terminating pod's inbound connections.
+	DrainPodInMesh(ctx context.Context, pod *corev1.Pod) error
 
 	// ReconcileEnrollment checks that each of the given already-enrolled pods still runs in the
 	// network namespace this agent enrolled it in, and re-enrolls the ones that do not. A pod keeps

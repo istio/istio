@@ -16,6 +16,7 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -567,6 +568,48 @@ func TestZtunnelRemovePod(t *testing.T) {
 	mt.Assert(ztunnelConnected.Name(), nil, monitortest.Exactly(1))
 }
 
+func TestZtunnelPodDrainingOnlyGoesToCapableZtunnels(t *testing.T) {
+	setupLogging()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cache := &fakePodCache{}
+	defer fillCacheWithFakePods(cache, 1)()
+	uid := maps.Keys(cache.pods)[0]
+	server := startServerWithPodCache(ctx, cache)
+	defer server.ztunServer.Close()
+
+	readSnapshot := func(c *net.UnixConn) {
+		readRequest(t, c)
+		sendAck(c)
+		m, _ := readRequest(t, c)
+		assert.Equal(t, m.GetSnapshotSent() != nil, true)
+		sendAck(c)
+	}
+	capable := connectZtClientToServer(server.addr)
+	defer capable.Close()
+	sendHello(capable, zdsapi.Capability_DRAIN_WORKLOAD)
+	readSnapshot(capable)
+	incapable := connectZtClientToServer(server.addr)
+	defer incapable.Close()
+	sendHello(incapable)
+	readSnapshot(incapable)
+
+	errChan := make(chan error)
+	go func() {
+		errChan <- server.ztunServer.PodDraining(ctx, uid)
+	}()
+	m, fds := readRequest(t, capable)
+	assert.Equal(t, len(fds), 0)
+	assert.Equal(t, m.GetDrain().GetUid(), uid)
+	sendAck(capable)
+	assert.NoError(t, <-errChan)
+
+	// Not sent without DRAIN_WORKLOAD.
+	_, _, err := readProto[zdsapi.WorkloadRequest](incapable, time.Second/10, nil)
+	assert.Equal(t, errors.Is(err, os.ErrDeadlineExceeded), true)
+}
+
 // Test that a simulataneus pod delete and ztunnel disconenect does not deadlock
 func TestZtunnelPodDeletedDoesNotDeadlockOnDisconnectingConn(t *testing.T) {
 	setupLogging()
@@ -876,9 +919,10 @@ func sendAck(c *net.UnixConn) {
 	c.Write(data)
 }
 
-func sendHello(c *net.UnixConn) {
+func sendHello(c *net.UnixConn, capabilities ...zdsapi.Capability) {
 	ack := &zdsapi.ZdsHello{
-		Version: zdsapi.Version_V1,
+		Version:      zdsapi.Version_V1,
+		Capabilities: capabilities,
 	}
 	data, err := proto.Marshal(ack)
 	if err != nil {

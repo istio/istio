@@ -239,6 +239,7 @@ func newZtunnelServer(addr string, pods PodNetnsCache, keepaliveInterval time.Du
 		listener: l,
 		conns: &connMgr{
 			connectionSet: []ZtunnelConnection{},
+			canDrain:      map[ZtunnelConnection]bool{},
 		},
 		pods:              pods,
 		keepaliveInterval: keepaliveInterval,

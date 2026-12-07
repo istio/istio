@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ var ztunnelConnected = monitoring.NewGauge("ztunnel_connected",
 type ZtunnelServer interface {
 	Run(ctx context.Context)
 	PodDeleted(ctx context.Context, uid string) error
+	PodDraining(ctx context.Context, uid string) error
 	PodAdded(ctx context.Context, pod *v1.Pod, netns Netns) error
 	Close() error
 }
@@ -59,7 +61,14 @@ To clean up stale ztunnels
 
 type connMgr struct {
 	connectionSet []ZtunnelConnection
+	canDrain      map[ZtunnelConnection]bool
 	mu            sync.Mutex
+}
+
+func (c *connMgr) setCapabilities(conn ZtunnelConnection, capabilities []zdsapi.Capability) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.canDrain[conn] = slices.Contains(capabilities, zdsapi.Capability_DRAIN_WORKLOAD)
 }
 
 func (c *connMgr) addConn(conn ZtunnelConnection) {
@@ -99,6 +108,7 @@ func (c *connMgr) deleteConn(conn ZtunnelConnection) {
 		}
 	}
 	c.connectionSet = retainedConns
+	delete(c.canDrain, conn)
 	log.Infof("ztunnel disconnected, total connected %s", len(c.connectionSet))
 	ztunnelConnected.RecordInt(int64(len(c.connectionSet)))
 }
@@ -181,7 +191,8 @@ func (z *ztunnelServer) handleConn(ctx context.Context, conn ZtunnelConnection) 
 		return err
 	}
 
-	log.WithLabels("version", m.Version).Infof("received hello from ztunnel")
+	log.WithLabels("version", m.Version, "capabilities", m.Capabilities).Infof("received hello from ztunnel")
+	z.conns.setCapabilities(conn, m.Capabilities)
 	log.Debug("sending snapshot to ztunnel")
 	if err := z.sendSnapshot(ctx, conn); err != nil {
 		return err
@@ -350,6 +361,14 @@ func (c *connMgr) snapshotConns() []ZtunnelConnection {
 	return conns
 }
 
+func (c *connMgr) snapshotDrainableConns() []ZtunnelConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(c.connectionSet), func(conn ZtunnelConnection) bool {
+		return !c.canDrain[conn]
+	})
+}
+
 // PodDeleted sends a pod deletion notification to connected ztunnels.
 //
 // Note that unlike PodAdded, this deletion event is broadcast to *all*
@@ -366,16 +385,34 @@ func (z *ztunnelServer) PodDeleted(ctx context.Context, uid string) error {
 	}
 
 	log.Debugf("sending delete pod to all ztunnels: %s %v", uid, r)
+	return broadcast(ctx, z.conns.snapshotConns(), r)
+}
 
-	var delErr []error
+// PodDraining is broadcast to all ztunnels, like PodDeleted, skipping those without DRAIN_WORKLOAD.
+func (z *ztunnelServer) PodDraining(ctx context.Context, uid string) error {
+	r := &zdsapi.WorkloadRequest{
+		Payload: &zdsapi.WorkloadRequest_Drain{
+			Drain: &zdsapi.DrainWorkload{
+				Uid: uid,
+			},
+		},
+	}
 
-	for _, conn := range z.conns.snapshotConns() {
+	log.Debugf("sending drain pod to all ztunnels: %s %v", uid, r)
+	return broadcast(ctx, z.conns.snapshotDrainableConns(), r)
+}
+
+func broadcast(ctx context.Context, conns []ZtunnelConnection, r *zdsapi.WorkloadRequest) error {
+	var errs []error
+	for _, conn := range conns {
 		log := log.WithLabels("conn_uuid", conn.UUID())
 		log.Debug("sending msg to connected ztunnel")
-		_, err := conn.Send(ctx, r, nil)
+		resp, err := conn.Send(ctx, r, nil)
 		if err != nil {
-			delErr = append(delErr, err)
+			errs = append(errs, err)
+		} else if ackErr := resp.GetAck().GetError(); ackErr != "" {
+			log.Errorf("ztunnel responded with an ack error: %s", ackErr)
 		}
 	}
-	return errors.Join(delErr...)
+	return errors.Join(errs...)
 }
