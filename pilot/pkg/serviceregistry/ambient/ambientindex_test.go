@@ -1587,6 +1587,68 @@ func TestAmbientIndex_PeerAuthenticationNamespacePolicyChange(t *testing.T) {
 	assert.EventuallyEqual(t, convertedPolicyExists, false)
 }
 
+func TestAmbientIndex_PeerAuthenticationInheritedStrict(t *testing.T) {
+	s := newAmbientTestServer(t, testC, testNW, "")
+	setupPolicyTest(t, s)
+
+	workloadPolicies := func() []string {
+		addrs := s.lookup(s.addrXdsName("127.0.0.1"))
+		if len(addrs) == 0 {
+			return nil
+		}
+		return addrs[0].Address.GetWorkload().AuthorizationPolicies
+	}
+	convertedSelector := fmt.Sprintf("%s/%s", testNS, model.GetAmbientPolicyConfigName(model.ConfigKey{
+		Kind:      kind.PeerAuthentication,
+		Name:      "selector",
+		Namespace: testNS,
+	}))
+	staticStrict := fmt.Sprintf("%s/%s", systemNS, staticStrictPolicyName)
+	convertedPolicyExists := func() bool {
+		return s.authorizationPolicies.GetKey(convertedSelector) != nil
+	}
+
+	// A mesh-wide STRICT policy with an explicit empty selector is still mesh-wide
+	s.addPolicy(t, "default", systemNS, map[string]string{}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.Mtls = &auth.PeerAuthentication_MutualTLS{Mode: auth.PeerAuthentication_MutualTLS_STRICT}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{staticStrict})
+
+	// A present-but-UNSET namespace policy inherits the mesh-wide STRICT mode
+	s.addPolicy(t, "namespace", testNS, nil, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.Mtls = &auth.PeerAuthentication_MutualTLS{Mode: auth.PeerAuthentication_MutualTLS_UNSET}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{staticStrict})
+
+	// A workload policy exempting one port converts to a merged policy carrying the inherited
+	// strictness, and the policy the workload references must actually be generated
+	s.addPolicy(t, "selector", testNS, map[string]string{"app": "a"}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.PortLevelMtls = map[uint32]*auth.PeerAuthentication_MutualTLS{
+			9090: {Mode: auth.PeerAuthentication_MutualTLS_PERMISSIVE},
+		}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+
+	// Same for a DISABLE port exemption
+	s.addPolicy(t, "selector", testNS, map[string]string{"app": "a"}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.PortLevelMtls = map[uint32]*auth.PeerAuthentication_MutualTLS{
+			9090: {Mode: auth.PeerAuthentication_MutualTLS_DISABLE},
+		}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+
+	// Still holds with the empty-selector mesh policy alone
+	s.pa.Delete("namespace", testNS)
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+}
+
 func TestDefaultAllowWaypointPolicy(t *testing.T) {
 	// while the Waypoint is in testNS, the policies live in the Pods' namespaces
 	policyName := "ns1/istio_allow_waypoint_" + testNS + "_" + "waypoint-ns"

@@ -1,0 +1,15 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: security
+issue: []
+releaseNotes:
+  - |
+    **Fixed** an mTLS fail-open in ambient mode where a workload could lose `STRICT`
+    enforcement on all ports. When a workload `PeerAuthentication` with an unset
+    top-level mode declared a `PERMISSIVE` or `DISABLE` port under a mesh-wide
+    `STRICT` policy, and the namespace had a `PeerAuthentication` with an unset mode
+    or the mesh-wide policy was written with an empty `selector: {}`, the workload
+    referenced a merged policy that was never generated and the static `STRICT`
+    policy was dropped, so plaintext traffic was accepted on every port.
+    A mesh-wide or namespace-wide `PeerAuthentication` written with an empty
+    `selector: {}` is now treated the same as one with no selector.
