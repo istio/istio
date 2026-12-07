@@ -288,7 +288,10 @@ const defaultSidecar = "default-sidecar"
 
 // DefaultSidecarScopeForGateway builds a SidecarScope containing services and destination rules for a gateway.
 func DefaultSidecarScopeForGateway(ps *PushContext, configNamespace string) *SidecarScope {
-	services := ps.servicesExportedToNamespace(configNamespace)
+	return sidecarScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace))
+}
+
+func sidecarScopeForServices(ps *PushContext, configNamespace string, services []*Service) *SidecarScope {
 	out := &SidecarScope{
 		Name:                    defaultSidecar,
 		Namespace:               configNamespace,
@@ -343,7 +346,11 @@ func gatewaySidecarScope(ps *PushContext, base *SidecarScope, gateways []string)
 
 // DefaultSidecarScopeForWaypoint extends the gateway scope with mesh VirtualServices for waypoint routing.
 func DefaultSidecarScopeForWaypoint(ps *PushContext, configNamespace string) *SidecarScope {
-	out := DefaultSidecarScopeForGateway(ps, configNamespace)
+	return waypointScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace))
+}
+
+func waypointScopeForServices(ps *PushContext, configNamespace string, services []*Service) *SidecarScope {
+	out := sidecarScopeForServices(ps, configNamespace, services)
 
 	waypointEgressListener := &IstioEgressListenerWrapper{
 		virtualServices: ps.virtualServicesForGateway(configNamespace, constants.IstioMeshGateway),

@@ -133,6 +133,8 @@ type GatewayScopeKey struct {
 	ProxyType NodeType
 	Namespace string
 	Gateways  string
+	// Waypoint fingerprints the services of a waypoint scope limited to its attached services; empty for the namespace-wide scope.
+	Waypoint string
 }
 
 // NewGatewayScopeKey builds the key for a proxy's sorted, deduplicated gateway names.

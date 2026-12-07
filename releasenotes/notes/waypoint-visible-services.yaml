@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+
+kind: bug-fix
+
+area: traffic-management
+
+releaseNotes:
+- |
+  **Fixed** high istiod memory use in meshes with many waypoints. Each waypoint's
+  config scope now holds only its attached services, the destinations of their mesh VirtualServices, and
+  services referenced by extensions, instead of every service visible to its namespace.
