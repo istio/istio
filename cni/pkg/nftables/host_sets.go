@@ -100,7 +100,8 @@ func (h *HostNftSetManager) initializeSets() error {
 	return nil
 }
 
-// AddIP adds an IP address to the appropriate set (v4 or v6)
+// AddIP adds an IP address to the appropriate set (v4 or v6).
+// If replace is true, any existing entry for the IP is overwritten so that it carries the new comment.
 func (h *HostNftSetManager) AddIP(ip netip.Addr, _ uint8, comment string, replace bool) error {
 	ipToInsert := ip.Unmap()
 	setName := h.v4SetName
@@ -118,6 +119,20 @@ func (h *HostNftSetManager) AddIP(ip netip.Addr, _ uint8, comment string, replac
 	}
 
 	tx := nft.NewTransaction()
+
+	// Unlike ipset, nftables silently ignores an "add" for an existing element and retains
+	// its old comment. To mirror ipset's replace, we ensure that the element exists, delete it,
+	// and add it back with the new comment, all within the same (atomic) transaction.
+	if replace {
+		tx.Add(&knftables.Element{
+			Set: setName,
+			Key: []string{ipToInsert.String()},
+		})
+		tx.Delete(&knftables.Element{
+			Set: setName,
+			Key: []string{ipToInsert.String()},
+		})
+	}
 
 	// Add element to the set
 	tx.Add(&knftables.Element{
