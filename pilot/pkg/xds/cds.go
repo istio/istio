@@ -106,6 +106,12 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 			}
 		}
 
+		if config.Kind == kind.EnvoyFilter &&
+			req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS == 0 {
+			filtered = true
+			continue
+		}
+
 		if !skippedCdsConfigs.Contains(config.Kind) {
 			relevantUpdates.Insert(config)
 		} else {

@@ -28,6 +28,7 @@ import (
 
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/api/type/v1beta1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/labels"
@@ -53,6 +54,7 @@ type EnvoyFilterWrapper struct {
 	Patches                      map[networking.EnvoyFilter_ApplyTo][]*EnvoyFilterConfigPatchWrapper
 	Priority                     int32
 	creationTime                 time.Time
+	impacts                      envoyFilterTypeImpacts
 
 	fullSpec *networking.EnvoyFilter
 }
@@ -157,19 +159,23 @@ func convertToEnvoyFilterWrapper(local *config.Config) *EnvoyFilterWrapper {
 	// For Waypoint/Gateway with filtering, we need to explicitly opt-in to included services.
 	// This annotation allows doing so.
 	// Note: sidecar use cases should make sure to use Sidecar to include them; this will not override exclusions by sidecar
-	svcRefs := local.Annotations["envoyfilter.istio.io/referenced-services"]
-	for _, ref := range strings.Split(svcRefs, ",") {
-		ns, h, ok := strings.Cut(ref, "/")
-		if ok {
-			if out.ReferencedNamespacedServices == nil {
-				out.ReferencedNamespacedServices = sets.New[NamespacedHostname]()
+	if svcRefs := local.Annotations["envoyfilter.istio.io/referenced-services"]; svcRefs != "" {
+		for _, ref := range strings.Split(svcRefs, ",") {
+			if ref == "" {
+				continue
 			}
-			out.ReferencedNamespacedServices.Insert(NamespacedHostname{Hostname: host.Name(h), Namespace: ns})
-		} else {
-			if out.ReferencedServices == nil {
-				out.ReferencedServices = sets.New[string]()
+			ns, h, ok := strings.Cut(ref, "/")
+			if ok {
+				if out.ReferencedNamespacedServices == nil {
+					out.ReferencedNamespacedServices = sets.New[NamespacedHostname]()
+				}
+				out.ReferencedNamespacedServices.Insert(NamespacedHostname{Hostname: host.Name(h), Namespace: ns})
+			} else {
+				if out.ReferencedServices == nil {
+					out.ReferencedServices = sets.New[string]()
+				}
+				out.ReferencedServices.Insert(ref)
 			}
-			out.ReferencedServices.Insert(ref)
 		}
 	}
 	out.Patches = make(map[networking.EnvoyFilter_ApplyTo][]*EnvoyFilterConfigPatchWrapper)
@@ -260,6 +266,7 @@ func convertToEnvoyFilterWrapper(local *config.Config) *EnvoyFilterWrapper {
 		}
 		out.Patches[cp.ApplyTo] = append(out.Patches[cp.ApplyTo], cpw)
 	}
+	out.impacts = computeEnvoyFilterTypeImpacts(out)
 	return out
 }
 
@@ -330,4 +337,156 @@ func (cpw *EnvoyFilterConfigPatchWrapper) Key() string {
 		return ""
 	}
 	return cpw.FullName
+}
+
+// EnvoyFilterImpact is a bitmask of xDS resource types affected by an EnvoyFilter for a proxy.
+type EnvoyFilterImpact uint8
+
+const (
+	EnvoyFilterImpactNone EnvoyFilterImpact = 0
+	EnvoyFilterImpactCDS  EnvoyFilterImpact = 1 << iota
+	EnvoyFilterImpactLDS
+	EnvoyFilterImpactRDS
+	EnvoyFilterImpactECDS
+	EnvoyFilterImpactAll = EnvoyFilterImpactCDS | EnvoyFilterImpactLDS | EnvoyFilterImpactRDS | EnvoyFilterImpactECDS
+)
+
+type envoyFilterTypeImpacts struct {
+	router         EnvoyFilterImpact
+	routerFiltered EnvoyFilterImpact
+	sidecar        EnvoyFilterImpact
+}
+
+func (i envoyFilterTypeImpacts) forProxyType(proxyType NodeType) EnvoyFilterImpact {
+	switch proxyType {
+	case Router:
+		if features.FilterGatewayClusterConfig {
+			return i.routerFiltered
+		}
+		return i.router
+	case SidecarProxy:
+		return i.sidecar
+	default:
+		return EnvoyFilterImpactAll
+	}
+}
+
+func (i envoyFilterTypeImpacts) merge(other envoyFilterTypeImpacts) envoyFilterTypeImpacts {
+	return envoyFilterTypeImpacts{
+		router:         i.router | other.router,
+		routerFiltered: i.routerFiltered | other.routerFiltered,
+		sidecar:        i.sidecar | other.sidecar,
+	}
+}
+
+func mergeEnvoyFilterImpacts(a, b map[ConfigKey]envoyFilterTypeImpacts) map[ConfigKey]envoyFilterTypeImpacts {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	merged := make(map[ConfigKey]envoyFilterTypeImpacts, len(a)+len(b))
+	for k, v := range a {
+		merged[k] = v
+	}
+	for k, v := range b {
+		merged[k] = merged[k].merge(v)
+	}
+	return merged
+}
+
+func computeEnvoyFilterTypeImpacts(efw *EnvoyFilterWrapper) envoyFilterTypeImpacts {
+	if efw == nil {
+		return envoyFilterTypeImpacts{}
+	}
+	var res envoyFilterTypeImpacts
+	for applyTo, patches := range efw.Patches {
+		for _, cp := range patches {
+			ctx := cp.Match.GetContext()
+			res.router |= envoyFilterPatchImpact(Router, applyTo, ctx)
+			res.sidecar |= envoyFilterPatchImpact(SidecarProxy, applyTo, ctx)
+		}
+	}
+	res.routerFiltered = res.router
+	// Filtered gateways also build clusters for services referenced by EnvoyFilters.
+	if len(efw.ReferencedServices) > 0 || len(efw.ReferencedNamespacedServices) > 0 {
+		res.routerFiltered |= EnvoyFilterImpactCDS
+	}
+	return res
+}
+
+func EnvoyFilterImpactForProxy(proxy *Proxy, efw *EnvoyFilterWrapper) EnvoyFilterImpact {
+	if efw == nil || proxy == nil {
+		return EnvoyFilterImpactNone
+	}
+	if proxy.Type != Router && proxy.Type != SidecarProxy {
+		return EnvoyFilterImpactAll
+	}
+	return computeEnvoyFilterTypeImpacts(efw).forProxyType(proxy.Type)
+}
+
+func envoyFilterPatchImpact(proxyType NodeType, applyTo networking.EnvoyFilter_ApplyTo, ctx networking.EnvoyFilter_PatchContext) EnvoyFilterImpact {
+	// EXTENSION_CONFIG patches are applied in ECDS without checking Match.Context.
+	if applyTo == networking.EnvoyFilter_EXTENSION_CONFIG {
+		return EnvoyFilterImpactECDS
+	}
+	if applyTo == networking.EnvoyFilter_BOOTSTRAP {
+		return EnvoyFilterImpactNone
+	}
+
+	switch proxyType {
+	case Router:
+		if ctx != networking.EnvoyFilter_ANY && ctx != networking.EnvoyFilter_GATEWAY {
+			return EnvoyFilterImpactNone
+		}
+		switch applyTo {
+		case networking.EnvoyFilter_LISTENER,
+			networking.EnvoyFilter_FILTER_CHAIN,
+			networking.EnvoyFilter_LISTENER_FILTER,
+			networking.EnvoyFilter_NETWORK_FILTER,
+			networking.EnvoyFilter_HTTP_FILTER:
+			return EnvoyFilterImpactLDS
+		case networking.EnvoyFilter_ROUTE_CONFIGURATION,
+			networking.EnvoyFilter_VIRTUAL_HOST,
+			networking.EnvoyFilter_HTTP_ROUTE:
+			return EnvoyFilterImpactRDS
+		case networking.EnvoyFilter_CLUSTER:
+			return EnvoyFilterImpactCDS
+		default:
+			return EnvoyFilterImpactAll
+		}
+	case SidecarProxy:
+		if ctx != networking.EnvoyFilter_ANY &&
+			ctx != networking.EnvoyFilter_SIDECAR_INBOUND &&
+			ctx != networking.EnvoyFilter_SIDECAR_OUTBOUND {
+			return EnvoyFilterImpactNone
+		}
+		switch applyTo {
+		case networking.EnvoyFilter_LISTENER,
+			networking.EnvoyFilter_FILTER_CHAIN,
+			networking.EnvoyFilter_LISTENER_FILTER,
+			networking.EnvoyFilter_NETWORK_FILTER,
+			networking.EnvoyFilter_HTTP_FILTER:
+			return EnvoyFilterImpactLDS
+		case networking.EnvoyFilter_ROUTE_CONFIGURATION,
+			networking.EnvoyFilter_VIRTUAL_HOST,
+			networking.EnvoyFilter_HTTP_ROUTE:
+			// Sidecar inbound HTTP routes are inlined in LDS; outbound HTTP routes are in RDS.
+			switch ctx {
+			case networking.EnvoyFilter_SIDECAR_INBOUND:
+				return EnvoyFilterImpactLDS
+			case networking.EnvoyFilter_SIDECAR_OUTBOUND:
+				return EnvoyFilterImpactRDS
+			default:
+				return EnvoyFilterImpactLDS | EnvoyFilterImpactRDS
+			}
+		case networking.EnvoyFilter_CLUSTER:
+			return EnvoyFilterImpactCDS
+		default:
+			return EnvoyFilterImpactAll
+		}
+	default:
+		return EnvoyFilterImpactAll
+	}
 }
