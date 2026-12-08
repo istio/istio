@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextension
 
 import (
 	"crypto/sha256"
@@ -173,7 +173,7 @@ func TestWasmCache(t *testing.T) {
 			},
 			wantCachedModules:   map[moduleKey]*cacheEntry{},
 			wantCachedChecksums: map[string]*checksumEntry{},
-			wantErrorMsgPrefix:  "wasm module download failed after 5 attempts, last error: Get \"https://-invalid-url\"",
+			wantErrorMsgPrefix:  "module download failed after 5 attempts, last error: Get \"https://-invalid-url\"",
 			wantVisitServer:     false,
 		},
 		{

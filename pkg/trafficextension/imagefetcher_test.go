@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextension
 
 import (
 	"archive/tar"
@@ -671,6 +671,33 @@ func TestExtractWasmPluginBinary(t *testing.T) {
 		_, err := extractWasmPluginBinary(buf)
 		if err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Errorf("extractWasmPluginBinary must fail with not found")
+		}
+	})
+
+	t.Run("unreasonable declared size", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			typeflag byte
+			size     []byte
+		}{
+			// A directory is a header-only type, so archive/tar leaves Size unvalidated.
+			{"negative", tar.TypeDir, negativeSize()},
+			{"oversize", tar.TypeReg, oversizeSize()},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				buf := bytes.NewBuffer(nil)
+				gz := gzip.NewWriter(buf)
+				if _, err := gz.Write(createTarWithRawSize(t, "plugin.wasm", c.typeflag, c.size)); err != nil {
+					t.Fatal(err)
+				}
+				gz.Close()
+
+				_, err := extractWasmPluginBinary(buf)
+				if err == nil || !strings.Contains(err.Error(), "invalid size") {
+					t.Errorf("extractWasmPluginBinary must reject the declared size, got %v", err)
+				}
+			})
 		}
 	})
 }

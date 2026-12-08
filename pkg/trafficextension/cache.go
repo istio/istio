@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextension
 
 import (
 	"bytes"
@@ -23,18 +23,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 
-	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/util/sets"
 )
-
-var wasmLog = log.RegisterScope("wasm", "")
 
 const (
 	// oci URL prefix
@@ -143,7 +139,7 @@ func (o cacheOptions) allowInsecure(host string) bool {
 
 // NewLocalFileCache create a new Wasm module cache which downloads and stores Wasm module files locally.
 func NewLocalFileCache(dir string, options Options) *LocalFileCache {
-	wasmLog.Debugf("LocalFileCache is created with the option\n%#v", options)
+	trafficextensionLog.Debugf("LocalFileCache is created with the option\n%#v", options)
 
 	cacheOptions := cacheOptions{Options: options}
 	cache := &LocalFileCache{
@@ -241,7 +237,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		// Download the Wasm module with http fetcher.
 		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure)
 		if err != nil {
-			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, downloadFailure)
 			return nil, err
 		}
 
@@ -255,11 +251,11 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		if opts.PullSecret != nil {
 			imgFetcherOps.PullSecret = opts.PullSecret
 		}
-		wasmLog.Debugf("fetching oci image from %s with options: %v", key.downloadURL, imgFetcherOps)
+		trafficextensionLog.Debugf("fetching oci image from %s with options: %v", key.downloadURL, imgFetcherOps)
 		fetcher := NewImageFetcher(ctx, imgFetcherOps)
 		binaryFetcher, dChecksum, err = fetcher.PrepareFetch(u.Host + u.Path)
 		if err != nil {
-			wasmRemoteFetchCount.With(resultTag.Value(manifestFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, manifestFailure)
 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
 		}
 	default:
@@ -273,24 +269,24 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 			return ce, nil
 		}
 	} else if dChecksum != key.checksum {
-		wasmRemoteFetchCount.With(resultTag.Value(checksumMismatch)).Increment()
+		incRemoteFetch(wasmExtensionType, checksumMismatch)
 		return nil, fmt.Errorf("module downloaded from %v has checksum %v, which does not match: %v", key.downloadURL, dChecksum, key.checksum)
 	}
 
 	if binaryFetcher != nil {
 		b, err = binaryFetcher()
 		if err != nil {
-			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
+			incRemoteFetch(wasmExtensionType, downloadFailure)
 			return nil, fmt.Errorf("could not fetch Wasm binary: %v", err)
 		}
 	}
 
 	if !isValidWasmBinary(b) {
-		wasmRemoteFetchCount.With(resultTag.Value(fetchFailure)).Increment()
+		incRemoteFetch(wasmExtensionType, fetchFailure)
 		return nil, fmt.Errorf("fetched Wasm binary from %s is invalid", key.downloadURL)
 	}
 
-	wasmRemoteFetchCount.With(resultTag.Value(fetchSuccess)).Increment()
+	incRemoteFetch(wasmExtensionType, fetchSuccess)
 
 	key.checksum = dChecksum
 	return c.addEntry(key, b)
@@ -352,7 +348,7 @@ func (c *LocalFileCache) addEntry(key cacheKey, wasmModule []byte) (*cacheEntry,
 		ce.referencingURLs.Insert(key.downloadURL)
 	}
 	c.modules[key.moduleKey] = &ce
-	wasmCacheEntries.Record(float64(len(c.modules)))
+	recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
 	return &ce, nil
 }
 
@@ -363,7 +359,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 	c.mux.Lock()
 	defer func() {
 		c.mux.Unlock()
-		wasmCacheLookupCount.With(hitTag.Value(strconv.FormatBool(cacheHit))).Increment()
+		incCacheLookup(wasmExtensionType, cacheHit)
 	}()
 
 	if len(key.checksum) == 0 && strings.HasPrefix(key.downloadURL, ociURLPrefix) {
@@ -414,16 +410,16 @@ func (c *LocalFileCache) purge() {
 				}
 				// The module has not be touched for expiry duration, delete it from the map as well as the local dir.
 				if err := os.Remove(m.modulePath); err != nil {
-					wasmLog.Errorf("failed to purge Wasm module %v: %v", m.modulePath, err)
+					trafficextensionLog.Errorf("failed to purge Wasm module %v: %v", m.modulePath, err)
 				} else {
 					for downloadURL := range m.referencingURLs {
 						delete(c.checksums, downloadURL)
 					}
 					delete(c.modules, k)
-					wasmLog.Debugf("successfully removed stale Wasm module %v", m.modulePath)
+					trafficextensionLog.Debugf("successfully removed stale Wasm module %v", m.modulePath)
 				}
 			}
-			wasmCacheEntries.Record(float64(len(c.modules)))
+			recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
 			c.mux.Unlock()
 		case <-c.stopChan:
 			// Currently this will only happen in test.

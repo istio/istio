@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package wasm
+package trafficextension
 
 import (
 	"archive/tar"
@@ -51,7 +51,7 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int) *HTTPFetc
 	if requestTimeout == 0 {
 		requestTimeout = 5 * time.Second
 	}
-	dialContext := wasmDialContext()
+	dialContext := extensionDialContext()
 
 	secureTransport := http.DefaultTransport.(*http.Transport).Clone()
 	secureTransport.DialContext = dialContext
@@ -75,7 +75,7 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int) *HTTPFetc
 	}
 }
 
-// Fetch downloads a wasm module with HTTP get.
+// Fetch downloads an extension module with HTTP get.
 func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool) ([]byte, error) {
 	c := f.client
 	if allowInsecure {
@@ -90,16 +90,16 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool)
 		attempts++
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			wasmLog.Debugf("wasm module download request failed: %v", err)
+			trafficextensionLog.Debugf("module download request failed: %v", err)
 			return nil, err
 		}
 		resp, err := c.Do(req)
 		if err != nil {
 			lastError = err
-			wasmLog.Debugf("wasm module download request failed: %v", err)
+			trafficextensionLog.Debugf("module download request failed: %v", err)
 			if ctx.Err() != nil {
 				// If there is context timeout, exit this loop.
-				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %v", attempts, lastError)
+				return nil, fmt.Errorf("module download failed after %v attempts, last error: %v", attempts, lastError)
 			}
 			time.Sleep(b.NextBackOff())
 			continue
@@ -111,31 +111,31 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool)
 			}
 			err = resp.Body.Close()
 			if err != nil {
-				wasmLog.Infof("wasm server connection is not closed: %v", err)
+				trafficextensionLog.Infof("module server connection is not closed: %v", err)
 			}
 			return unboxIfPossible(body), err
 		}
-		lastError = fmt.Errorf("wasm module download request failed: status code %v", resp.StatusCode)
+		lastError = fmt.Errorf("module download request failed: status code %v", resp.StatusCode)
 		if retryable(resp.StatusCode) {
 			body, err := io.ReadAll(io.LimitReader(resp.Body, features.MaxWasmBinarySizeBytes))
 			if err != nil {
 				return nil, err
 			}
-			wasmLog.Debugf("wasm module download failed: status code %v, body %v", resp.StatusCode, string(body))
+			trafficextensionLog.Debugf("module download failed: status code %v, body %v", resp.StatusCode, string(body))
 			err = resp.Body.Close()
 			if err != nil {
-				wasmLog.Infof("wasm server connection is not closed: %v", err)
+				trafficextensionLog.Infof("module server connection is not closed: %v", err)
 			}
 			time.Sleep(b.NextBackOff())
 			continue
 		}
 		err = resp.Body.Close()
 		if err != nil {
-			wasmLog.Infof("wasm server connection is not closed: %v", err)
+			trafficextensionLog.Infof("module server connection is not closed: %v", err)
 		}
 		break
 	}
-	return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %v", attempts, lastError)
+	return nil, fmt.Errorf("module download failed after %v attempts, last error: %v", attempts, lastError)
 }
 
 func retryable(code int) bool {
@@ -157,6 +157,12 @@ func getFirstFileFromTar(b []byte) []byte {
 
 	h, err := tr.Next()
 	if err != nil {
+		return nil
+	}
+
+	// archive/tar only rejects a negative Size for regular files, so a header-only
+	// entry can declare any size. Bound it before it is used as an allocation size.
+	if h.Size < 0 || h.Size > features.MaxWasmBinarySizeBytes {
 		return nil
 	}
 

@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** an issue in the ambient nftables backend where re-adding a pod IP to the host probe set did not update the pod UID associated with the entry. When a pod IP was reused by a new pod, removing the old pod could delete the new pod's entry, causing its health probes to fail.

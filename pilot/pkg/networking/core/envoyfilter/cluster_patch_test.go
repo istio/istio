@@ -148,6 +148,22 @@ func Test_clusterMatch(t *testing.T) {
 			},
 			want: true,
 		},
+		{
+			name: "port unset matches any port",
+			args: args{
+				proxy:     &model.Proxy{Type: model.SidecarProxy},
+				operation: networking.EnvoyFilter_Patch_MERGE,
+				matchCondition: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+					ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Cluster{
+						Cluster: &networking.EnvoyFilter_ClusterMatch{
+							Service: "foo.bar",
+						},
+					},
+				},
+				cluster: &cluster.Cluster{Name: "outbound|9090||foo.bar"},
+			},
+			want: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

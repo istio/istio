@@ -57,6 +57,7 @@ import (
 	"istio.io/istio/pkg/config/schema/kind"
 	schematypes "istio.io/istio/pkg/config/schema/kubetypes"
 	"istio.io/istio/pkg/config/security"
+	"istio.io/istio/pkg/config/validation"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/proto"
@@ -1575,6 +1576,14 @@ func createHeadersFilter(filter *k8s.HTTPHeaderFilter) (*istio.Headers_HeaderOpe
 				Message: fmt.Sprintf("header %q value contains invalid characters", h.Name),
 			}
 		}
+		// Envoy parses header values as format strings (%VAR% operators, %% escapes) and rejects the whole
+		// RouteConfiguration when the syntax is invalid, so apply the same check VirtualService already does.
+		if err := validation.ValidateHTTPHeaderValue(h.Value); err != nil {
+			return nil, &ConfigError{
+				Reason:  InvalidFilter,
+				Message: fmt.Sprintf("header %q value is invalid: %v", h.Name, err),
+			}
+		}
 	}
 	return &istio.Headers_HeaderOperations{
 		Add:    headerListToMap(filter.Add),
@@ -1593,6 +1602,15 @@ func createMethodMatch(match k8s.HTTPRouteMatch) (*istio.StringMatch, *ConfigErr
 	}, nil
 }
 
+// validateRegexMatch rejects a regular expression Envoy would fail to compile. Envoy rejects the whole
+// RouteConfiguration in that case, so check it here the way VirtualService string matches already are.
+func validateRegexMatch(re string, where string) *ConfigError {
+	if _, err := regexp.Compile(re); err != nil {
+		return &ConfigError{Reason: InvalidConfiguration, Message: fmt.Sprintf("%s regex is invalid: %v", where, err)}
+	}
+	return nil
+}
+
 func createQueryParamsMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringMatch, *ConfigError) {
 	res := map[string]*istio.StringMatch{}
 	for _, qp := range match.QueryParams {
@@ -1606,6 +1624,9 @@ func createQueryParamsMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringM
 				MatchType: &istio.StringMatch_Exact{Exact: qp.Value},
 			}
 		case k8s.QueryParamMatchRegularExpression:
+			if err := validateRegexMatch(qp.Value, "queryParam "+string(qp.Name)); err != nil {
+				return nil, err
+			}
 			res[string(qp.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: qp.Value},
 			}
@@ -1634,6 +1655,9 @@ func createHeadersMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringMatch
 				MatchType: &istio.StringMatch_Exact{Exact: header.Value},
 			}
 		case k8s.HeaderMatchRegularExpression:
+			if err := validateRegexMatch(header.Value, "header "+string(header.Name)); err != nil {
+				return nil, err
+			}
 			res[string(header.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: header.Value},
 			}
@@ -1662,6 +1686,9 @@ func createGRPCHeadersMatch(match k8s.GRPCRouteMatch) (map[string]*istio.StringM
 				MatchType: &istio.StringMatch_Exact{Exact: header.Value},
 			}
 		case k8s.GRPCHeaderMatchRegularExpression:
+			if err := validateRegexMatch(header.Value, "header "+string(header.Name)); err != nil {
+				return nil, err
+			}
 			res[string(header.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: header.Value},
 			}
@@ -1700,6 +1727,9 @@ func createURIMatch(match k8s.HTTPRouteMatch) (*istio.StringMatch, *ConfigError)
 			MatchType: &istio.StringMatch_Exact{Exact: dest},
 		}, nil
 	case k8s.PathMatchRegularExpression:
+		if err := validateRegexMatch(dest, "path"); err != nil {
+			return nil, err
+		}
 		return &istio.StringMatch{
 			MatchType: &istio.StringMatch_Regex{Regex: dest},
 		}, nil
@@ -1739,18 +1769,20 @@ func createGRPCURIMatch(match k8s.GRPCRouteMatch) (*istio.StringMatch, *ConfigEr
 			MatchType: &istio.StringMatch_Exact{Exact: "/" + *m.Service + "/" + *m.Method},
 		}, nil
 	case k8s.GRPCMethodMatchRegularExpression:
-		if m.Method == nil {
-			return &istio.StringMatch{
-				MatchType: &istio.StringMatch_Regex{Regex: "/" + *m.Service + "/.+"},
-			}, nil
+		var re string
+		switch {
+		case m.Method == nil:
+			re = "/" + *m.Service + "/.+"
+		case m.Service == nil:
+			re = "/[^/]+/" + *m.Method
+		default:
+			re = "/" + *m.Service + "/" + *m.Method
 		}
-		if m.Service == nil {
-			return &istio.StringMatch{
-				MatchType: &istio.StringMatch_Regex{Regex: "/[^/]+/" + *m.Method},
-			}, nil
+		if err := validateRegexMatch(re, "method"); err != nil {
+			return nil, err
 		}
 		return &istio.StringMatch{
-			MatchType: &istio.StringMatch_Regex{Regex: "/" + *m.Service + "/" + *m.Method},
+			MatchType: &istio.StringMatch_Regex{Regex: re},
 		}, nil
 	default:
 		// Should never happen, unless a new field is added

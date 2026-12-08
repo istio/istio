@@ -39,6 +39,8 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/kube/controller"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/maps"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/framework"
 	"istio.io/istio/pkg/test/framework/components/cluster"
 	"istio.io/istio/pkg/test/framework/components/echo"
@@ -60,19 +62,30 @@ type RootBundle struct {
 	rootKey     *rsa.PrivateKey
 	rootCertPEM []byte
 	bundles     map[string]*IABundle // keyed by cluster name
+
+	allIntermediateCRLs bool
+}
+
+// Option configures GenerateCaCerts.
+type Option func(*RootBundle)
+
+// WithAllIntermediateCRLs puts every cluster's intermediate CRL in each cluster's CRL, so workloads
+// can validate certs issued by another cluster's intermediate. By default only the local one is included.
+func WithAllIntermediateCRLs() Option {
+	return func(rb *RootBundle) { rb.allIntermediateCRLs = true }
 }
 
 // IABundle holds the intermediate CA material and CRL state for a single cluster.
 type IABundle struct {
-	c                         cluster.Cluster
-	intermediateCert          *x509.Certificate
-	intermediateCertPEM       []byte
-	intermediateKey           *rsa.PrivateKey
-	intermediateKeyPEM        []byte
-	intermediateSerial        *big.Int
-	revokedIntermediateSerial *big.Int
-	certChainPEM              []byte
-	crlPEM                    []byte
+	c                          cluster.Cluster
+	intermediateCert           *x509.Certificate
+	intermediateCertPEM        []byte
+	intermediateKey            *rsa.PrivateKey
+	intermediateKeyPEM         []byte
+	intermediateSerial         *big.Int
+	revokedIntermediateSerials []*big.Int
+	certChainPEM               []byte
+	crlPEM                     []byte
 }
 
 // generateRootCA creates a new self-signed root CA key and certificate.
@@ -186,7 +199,7 @@ func signIntermediateCRL(intermediateCert *x509.Certificate, intermediateKey *rs
 
 // GenerateCaCerts creates a shared root CA and one intermediate Bundle per cluster in ctx.
 // Each Bundle is installed into its cluster's cacerts secret.
-func GenerateCaCerts(ctx resource.Context) (*RootBundle, error) {
+func GenerateCaCerts(ctx resource.Context, opts ...Option) (*RootBundle, error) {
 	clusters := ctx.AllClusters()
 
 	rootCert, rootKey, rootCertPEM, err := generateRootCA()
@@ -200,19 +213,25 @@ func GenerateCaCerts(ctx resource.Context) (*RootBundle, error) {
 		rootCertPEM: rootCertPEM,
 		bundles:     make(map[string]*IABundle, len(clusters)),
 	}
+	for _, opt := range opts {
+		opt(rb)
+	}
 
 	for i, cl := range clusters {
 		b, err := rb.newBundle(cl, big.NewInt(int64(2000+i*1000)))
 		if err != nil {
 			return nil, err
 		}
+		rb.bundles[cl.Name()] = b
+	}
+
+	for _, b := range rb.bundles {
 		if err := rb.rebuildCRL(b); err != nil {
 			return nil, err
 		}
 		if err := rb.createCaCertsSecret(ctx, b); err != nil {
 			return nil, err
 		}
-		rb.bundles[cl.Name()] = b
 	}
 
 	return rb, nil
@@ -223,25 +242,41 @@ func (rb *RootBundle) Bundle(c cluster.Cluster) *IABundle {
 	return rb.bundles[c.Name()]
 }
 
-// RevokeOwnIntermediate revokes the given cluster's own intermediate CA in its root CRL
-// and pushes the update to that cluster's cacerts secret.
-func (rb *RootBundle) RevokeOwnIntermediate(t framework.TestContext, c cluster.Cluster) {
+// RevokeIntermediates revokes the given clusters' intermediate CAs in the local cluster's
+// root CRL and pushes the update to the local cluster's cacerts secret.
+// It replaces the local cluster's whole revocation set, so a later call un-revokes earlier ones.
+func (rb *RootBundle) RevokeIntermediates(t framework.TestContext, local cluster.Cluster, revoked ...cluster.Cluster) {
 	t.Helper()
-	rb.RevokeRemoteIntermediate(t, c, c)
+	if len(revoked) == 0 {
+		t.Fatalf("no intermediates given to revoke in %s root CRL", local.Name())
+	}
+	localBundle := rb.bundleOrFail(t, local)
+	serials := make([]*big.Int, 0, len(revoked))
+	for _, c := range revoked {
+		t.Logf("revoking %s IA in %s root CRL", c.Name(), local.Name())
+		serials = append(serials, rb.bundleOrFail(t, c).intermediateSerial)
+	}
+	localBundle.revokedIntermediateSerials = serials
+	if err := rb.rebuildCRL(localBundle); err != nil {
+		t.Fatalf("failed to rebuild CRL after revoking intermediate: %v", err)
+	}
+	rb.updateCRLInSecret(t, localBundle)
+}
+
+func (rb *RootBundle) bundleOrFail(t framework.TestContext, c cluster.Cluster) *IABundle {
+	t.Helper()
+	b, ok := rb.bundles[c.Name()]
+	if !ok {
+		t.Fatalf("no intermediate bundle for cluster %s", c.Name())
+	}
+	return b
 }
 
 // RevokeRemoteIntermediate revokes the remote cluster's intermediate CA in the local
 // cluster's root CRL and pushes the update to the local cluster's cacerts secret.
 func (rb *RootBundle) RevokeRemoteIntermediate(t framework.TestContext, local, remote cluster.Cluster) {
 	t.Helper()
-	localBundle := rb.bundles[local.Name()]
-	remoteBundle := rb.bundles[remote.Name()]
-	t.Logf("revoking %s IA in %s root CRL", remote.Name(), local.Name())
-	localBundle.revokedIntermediateSerial = remoteBundle.intermediateSerial
-	if err := rb.rebuildCRL(localBundle); err != nil {
-		t.Fatalf("failed to rebuild CRL after revoking intermediate: %v", err)
-	}
-	rb.updateCRLInSecret(t, localBundle)
+	rb.RevokeIntermediates(t, local, remote)
 }
 
 // WaitForCRLPropagation waits until the istio-ca-crl ConfigMap in ztunnel's namespace on the
@@ -262,7 +297,7 @@ func (rb *RootBundle) ResetCRL(t framework.TestContext, c cluster.Cluster) {
 	istioCfg := istio.DefaultConfigOrFail(t, t)
 	b := rb.bundles[c.Name()]
 	t.Logf("resetting CRL to empty state on %s", c.Name())
-	b.revokedIntermediateSerial = nil
+	b.revokedIntermediateSerials = nil
 	if err := rb.rebuildCRL(b); err != nil {
 		t.Fatalf("failed to rebuild CRL during reset on %s: %v", c.Name(), err)
 	}
@@ -276,6 +311,7 @@ func (rb *RootBundle) RemoveCRL(t framework.TestContext, c cluster.Cluster) {
 	t.Helper()
 	b := rb.bundles[c.Name()]
 	t.Logf("removing CRLs on %s", c.Name())
+	b.revokedIntermediateSerials = nil
 	b.crlPEM = []byte{}
 	rb.updateCRLInSecret(t, b)
 }
@@ -300,9 +336,9 @@ func (rb *RootBundle) newBundle(c cluster.Cluster, iaSerial *big.Int) (*IABundle
 
 func (rb *RootBundle) rebuildCRL(b *IABundle) error {
 	var rootRevoked []x509.RevocationListEntry
-	if b.revokedIntermediateSerial != nil {
+	for _, serial := range b.revokedIntermediateSerials {
 		rootRevoked = append(rootRevoked, x509.RevocationListEntry{
-			SerialNumber:   b.revokedIntermediateSerial,
+			SerialNumber:   serial,
 			RevocationTime: time.Now(),
 		})
 	}
@@ -310,11 +346,20 @@ func (rb *RootBundle) rebuildCRL(b *IABundle) error {
 	if err != nil {
 		return err
 	}
-	intermediateCRLPEM, err := signIntermediateCRL(b.intermediateCert, b.intermediateKey)
-	if err != nil {
-		return err
+	crlPEM := rootCRLPEM
+	names := []string{b.c.Name()}
+	if rb.allIntermediateCRLs {
+		names = slices.Sort(maps.Keys(rb.bundles))
 	}
-	b.crlPEM = append(rootCRLPEM, intermediateCRLPEM...)
+	for _, name := range names {
+		ib := rb.bundles[name]
+		intermediateCRLPEM, err := signIntermediateCRL(ib.intermediateCert, ib.intermediateKey)
+		if err != nil {
+			return err
+		}
+		crlPEM = append(crlPEM, intermediateCRLPEM...)
+	}
+	b.crlPEM = crlPEM
 	return nil
 }
 
@@ -406,7 +451,7 @@ func upsertSecret(
 	return nil
 }
 
-func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundle *IABundle, instances ...echo.Instance) {
+func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundles []*IABundle, instances ...echo.Instance) {
 	t.Helper()
 	startTime := time.Now()
 	t.Logf("waiting for CRL update in namespaces: %s", strings.Join(namespaces, ", "))
@@ -414,11 +459,15 @@ func WaitForCRLUpdate(t framework.TestContext, namespaces []string, bundle *IABu
 		t.Logf("CRL wait executed in %v", time.Since(startTime))
 	}()
 
-	// verify crl ConfigMaps are updated
-	// istiod distributes ConfigMaps to its config cluster's namespaces, so we poll bundle.c.Config() cluster
+	// istiod distributes ConfigMaps to its config cluster's namespaces, so we poll each bundle's config cluster
 	retry.UntilSuccessOrFail(t, func() error {
-		return verifyCRLConfigMaps(namespaces, bundle.crlPEM, bundle.c.Config())
-	}, retry.Timeout(waitTimeout))
+		for _, b := range bundles {
+			if err := verifyCRLConfigMaps(namespaces, b.crlPEM, b.c.Config()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, retry.Timeout(waitTimeout*time.Duration(max(1, len(bundles)))))
 
 	// force pod annotation update to trigger ConfigMap volume refresh
 	retry.UntilSuccessOrFail(t, func() error {

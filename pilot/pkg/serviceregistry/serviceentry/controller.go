@@ -433,15 +433,14 @@ func (s *Controller) buildCollections(sendUnhealthy bool) {
 
 func (s *Controller) pushServiceEndpointUpdates(events []krt.Event[*InstancesByNamespaceHost]) {
 	dnsServicesUpdated := sets.New[model.ConfigKey]()
-	deletedServices := sets.New[model.ConfigKey]()
 	for _, e := range events {
 		obj := e.Latest()
 		namespace, hostname, _ := strings.Cut(obj.Key, "/")
 		switch {
 		case e.Event == controllers.EventDelete:
-			// A merged entry is deleted only when its last backing service is gone.
+			// A merged entry is deleted only when its last backing service is gone. Clean up its endpoint shards;
+			// pushServiceUpdates requests the push, since this handler may never see a short-lived service.
 			s.XdsUpdater.SvcUpdate(s.shard, hostname, namespace, model.EventDelete)
-			deletedServices.Insert(model.ConfigKey{Kind: kind.ServiceEntry, Name: hostname, Namespace: namespace})
 			continue
 		case e.Event == controllers.EventAdd && len(obj.Endpoints) == 0:
 			// A service may appear before its instances are ready. There are no endpoints to
@@ -465,22 +464,11 @@ func (s *Controller) pushServiceEndpointUpdates(events []krt.Event[*InstancesByN
 			Reason:         model.NewReasonStats(model.EndpointUpdate),
 		})
 	}
-	if len(deletedServices) > 0 {
-		s.XdsUpdater.ConfigUpdate(&model.PushRequest{
-			ConfigsUpdated: deletedServices,
-			Reason:         model.NewReasonStats(model.ServiceUpdate),
-		})
-	}
 }
 
 func (s *Controller) pushServiceUpdates(events []krt.Event[krt.IndexObject[string, *model.Service]]) {
 	configsUpdated := sets.New[model.ConfigKey]()
 	for _, e := range events {
-		// full service deletions are handled in the pushServiceEndpointUpdates handler
-		if e.Event == controllers.EventDelete {
-			continue
-		}
-
 		obj := e.Latest()
 		namespace, hostname, _ := strings.Cut(obj.Key, "/")
 
@@ -489,7 +477,10 @@ func (s *Controller) pushServiceUpdates(events []krt.Event[krt.IndexObject[strin
 			Name:      hostname,
 			Namespace: namespace,
 		})
-		s.XdsUpdater.SvcUpdate(s.shard, hostname, namespace, model.Event(e.Event))
+		// endpoint shards of deleted services are cleaned up by pushServiceEndpointUpdates
+		if e.Event != controllers.EventDelete {
+			s.XdsUpdater.SvcUpdate(s.shard, hostname, namespace, model.Event(e.Event))
+		}
 	}
 	if len(configsUpdated) > 0 {
 		s.XdsUpdater.ConfigUpdate(&model.PushRequest{

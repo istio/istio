@@ -2540,6 +2540,13 @@ func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
 	return mergeGateways(gatewayInstances, proxy, ps)
 }
 
+// isGatewayAPIGateway reports whether the config is an Istio Gateway synthesized from a Kubernetes Gateway API Gateway.
+// The annotation alone is not trusted: annotations can be set by users on resources read from the CRD store, so we
+// additionally require the in-memory provenance marker which only Istio's own controllers set.
+func isGatewayAPIGateway(cfg config.Config) bool {
+	return cfg.Synthesized && cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+}
+
 // filterStrictGatewayMerging filters gateway instances when strict gateway merging is enabled.
 // When managed GatewayAPI gateways are present, Istio gateways from different namespaces are excluded
 // to prevent cross-namespace credential leaking.
@@ -2547,8 +2554,7 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	managedGWAPINamespaces := sets.New[string]()
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		if cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway &&
-			cfg.Annotations[constants.InternalServiceAccount] != "" {
+		if isGatewayAPIGateway(cfg) && cfg.Annotations[constants.InternalServiceAccount] != "" {
 			// A ListenerSet's listeners are generated in the ListenerSet's namespace, but belong to the parent Gateway.
 			managedGWAPINamespaces.Insert(ptr.NonEmptyOrDefault(cfg.Annotations[constants.InternalParentNamespace], cfg.Namespace))
 		}
@@ -2565,7 +2571,7 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	filtered := make([]gatewayWithInstances, 0, len(instances))
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		isGWAPI := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+		isGWAPI := isGatewayAPIGateway(cfg)
 		if isGWAPI || managedGWAPINamespaces.Contains(cfg.Namespace) {
 			filtered = append(filtered, gwi)
 		} else {
@@ -2719,6 +2725,11 @@ func (ps *PushContext) initKubernetesGateways(env *Environment) {
 // explicit authorization to be made at all in most cases. Today, this only is for allowing cross-namespace
 // secret access.
 func (ps *PushContext) SecretAllowed(ourKind config.GroupVersionKind, resourceName string, namespace string) bool {
+	// GatewayAPIController is nil when PILOT_ENABLE_GATEWAY_API is disabled. Reference grants are only
+	// implemented by the Gateway API controller, so nothing can be explicitly allowed: fail closed.
+	if ps.GatewayAPIController == nil {
+		return false
+	}
 	return ps.GatewayAPIController.SecretAllowed(ourKind, resourceName, namespace)
 }
 
