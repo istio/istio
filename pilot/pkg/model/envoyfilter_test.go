@@ -23,8 +23,11 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	networking "istio.io/api/networking/v1alpha3"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/util/protomarshal"
+	"istio.io/istio/pkg/util/sets"
 )
 
 // TestEnvoyFilterMatch tests the matching logic for EnvoyFilter, in particular the regex -> prefix optimization
@@ -407,4 +410,123 @@ func TestKeysApplyingTo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnvoyFilterImpactForProxy(t *testing.T) {
+	router := &Proxy{Type: Router, Metadata: &NodeMetadata{IstioVersion: "1.24.0"}}
+	sidecar := &Proxy{Type: SidecarProxy, Metadata: &NodeMetadata{IstioVersion: "1.24.0"}}
+
+	makeEFW := func(applyTo networking.EnvoyFilter_ApplyTo, ctx networking.EnvoyFilter_PatchContext, proxyVer string) *EnvoyFilterWrapper {
+		match := &networking.EnvoyFilter_EnvoyConfigObjectMatch{Context: ctx}
+		if proxyVer != "" {
+			match.Proxy = &networking.EnvoyFilter_ProxyMatch{ProxyVersion: proxyVer}
+		}
+		return convertToEnvoyFilterWrapper(&config.Config{
+			Meta: config.Meta{Name: "ef", Namespace: "istio-system"},
+			Spec: &networking.EnvoyFilter{
+				ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+					{
+						ApplyTo: applyTo,
+						Match:   match,
+						Patch:   &networking.EnvoyFilter_Patch{Operation: networking.EnvoyFilter_Patch_MERGE},
+					},
+				},
+			},
+		})
+	}
+
+	cases := []struct {
+		name  string
+		proxy *Proxy
+		efw   *EnvoyFilterWrapper
+		want  EnvoyFilterImpact
+	}{
+		{
+			name:  "gateway HTTP_FILTER GATEWAY -> LDS only",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY, ""),
+			want:  EnvoyFilterImpactLDS,
+		},
+		{
+			name:  "gateway HTTP_FILTER SIDECAR_INBOUND -> none",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_SIDECAR_INBOUND, ""),
+			want:  EnvoyFilterImpactNone,
+		},
+		{
+			name:  "gateway CLUSTER ANY -> CDS only",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_ANY, ""),
+			want:  EnvoyFilterImpactCDS,
+		},
+		{
+			name:  "gateway HTTP_ROUTE ANY -> RDS only",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_ANY, ""),
+			want:  EnvoyFilterImpactRDS,
+		},
+		{
+			name:  "gateway EXTENSION_CONFIG ignores context -> ECDS only",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_EXTENSION_CONFIG, networking.EnvoyFilter_SIDECAR_OUTBOUND, ""),
+			want:  EnvoyFilterImpactECDS,
+		},
+		{
+			name:  "gateway BOOTSTRAP -> none",
+			proxy: router,
+			efw:   makeEFW(networking.EnvoyFilter_BOOTSTRAP, networking.EnvoyFilter_ANY, ""),
+			want:  EnvoyFilterImpactNone,
+		},
+		{
+			name:  "sidecar HTTP_ROUTE SIDECAR_INBOUND -> LDS only",
+			proxy: sidecar,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_SIDECAR_INBOUND, ""),
+			want:  EnvoyFilterImpactLDS,
+		},
+		{
+			name:  "sidecar HTTP_ROUTE SIDECAR_OUTBOUND -> RDS only",
+			proxy: sidecar,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_SIDECAR_OUTBOUND, ""),
+			want:  EnvoyFilterImpactRDS,
+		},
+		{
+			name:  "sidecar HTTP_ROUTE ANY -> LDS and RDS",
+			proxy: sidecar,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_ANY, ""),
+			want:  EnvoyFilterImpactLDS | EnvoyFilterImpactRDS,
+		},
+		{
+			name:  "sidecar HTTP_FILTER GATEWAY -> none",
+			proxy: sidecar,
+			efw:   makeEFW(networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY, ""),
+			want:  EnvoyFilterImpactNone,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EnvoyFilterImpactForProxy(tc.proxy, tc.efw); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("filtered gateway does not add CDS without referenced-services annotation", func(t *testing.T) {
+		test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+		efw := makeEFW(networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY, "")
+		if got := EnvoyFilterImpactForProxy(router, efw); got != EnvoyFilterImpactLDS {
+			t.Fatalf("got %v, want %v", got, EnvoyFilterImpactLDS)
+		}
+	})
+
+	t.Run("filtered gateway adds CDS when EF references extra services", func(t *testing.T) {
+		test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+		efw := makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_GATEWAY, "")
+		efw.ReferencedServices = sets.New("ext.example.com")
+		got := EnvoyFilterImpactForProxy(router, efw)
+		want := EnvoyFilterImpactRDS | EnvoyFilterImpactCDS
+		if got != want {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
 }

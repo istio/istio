@@ -409,6 +409,9 @@ type PushRequest struct {
 
 	// Forced defines that configs should be generated and pushed regardless if they have changed or not.
 	Forced bool
+
+	// envoyFilterImpacts holds the union of old and new xDS impacts for EnvoyFilters updated in this push.
+	envoyFilterImpacts map[ConfigKey]envoyFilterTypeImpacts
 }
 
 type ResourceDelta = xds.ResourceDelta
@@ -548,6 +551,8 @@ func (pr *PushRequest) Merge(other *PushRequest) *PushRequest {
 		pr.WaypointsUpdated.Merge(other.WaypointsUpdated)
 	}
 
+	pr.envoyFilterImpacts = mergeEnvoyFilterImpacts(pr.envoyFilterImpacts, other.envoyFilterImpacts)
+
 	return pr
 }
 
@@ -602,7 +607,27 @@ func (pr *PushRequest) CopyMerge(other *PushRequest) *PushRequest {
 		merged.WaypointsUpdated.Merge(other.WaypointsUpdated)
 	}
 
+	merged.envoyFilterImpacts = mergeEnvoyFilterImpacts(pr.envoyFilterImpacts, other.envoyFilterImpacts)
+
 	return merged
+}
+
+// EnvoyFilterImpact returns the xDS impact of config on proxy for this push request.
+func (pr *PushRequest) EnvoyFilterImpact(config ConfigKey, proxy *Proxy) EnvoyFilterImpact {
+	if proxy == nil || (proxy.Type != Router && proxy.Type != SidecarProxy) {
+		return EnvoyFilterImpactAll
+	}
+	if pr != nil {
+		if impacts, ok := pr.envoyFilterImpacts[config]; ok {
+			return impacts.forProxyType(proxy.Type)
+		}
+		if pr.Push != nil {
+			if impact, found := pr.Push.EnvoyFilterImpactForProxy(proxy, config.Name, config.Namespace); found {
+				return impact
+			}
+		}
+	}
+	return EnvoyFilterImpactAll
 }
 
 func (pr *PushRequest) IsRequest() bool {
@@ -1549,6 +1574,7 @@ func (ps *PushContext) updateContext(
 
 	if envoyFiltersChanged {
 		ps.initEnvoyFilters(env, changedEnvoyFilters, oldPushContext.envoyFiltersByNamespace)
+		ps.recordEnvoyFilterImpacts(pushReq, changedEnvoyFilters, oldPushContext.envoyFiltersByNamespace)
 	} else {
 		ps.envoyFiltersByNamespace = oldPushContext.envoyFiltersByNamespace
 	}
@@ -2449,6 +2475,44 @@ func (ps *PushContext) HasEnvoyFilters(name, namespace string) bool {
 		}
 	}
 	return false
+}
+
+func envoyFilterImpactsInNamespace(byNs map[string][]*EnvoyFilterWrapper, name, namespace string) envoyFilterTypeImpacts {
+	for _, efw := range byNs[namespace] {
+		if efw.Name == name {
+			return efw.impacts
+		}
+	}
+	return envoyFilterTypeImpacts{}
+}
+
+func (ps *PushContext) recordEnvoyFilterImpacts(
+	pushReq *PushRequest,
+	changed sets.Set[types.NamespacedName],
+	previousByNs map[string][]*EnvoyFilterWrapper,
+) {
+	if pushReq == nil || len(changed) == 0 {
+		return
+	}
+	impacts := make(map[ConfigKey]envoyFilterTypeImpacts, len(changed))
+	for ck := range changed {
+		oldImp := envoyFilterImpactsInNamespace(previousByNs, ck.Name, ck.Namespace)
+		newImp := envoyFilterImpactsInNamespace(ps.envoyFiltersByNamespace, ck.Name, ck.Namespace)
+		impacts[ConfigKey{Kind: kind.EnvoyFilter, Name: ck.Name, Namespace: ck.Namespace}] = oldImp.merge(newImp)
+	}
+	pushReq.envoyFilterImpacts = mergeEnvoyFilterImpacts(pushReq.envoyFilterImpacts, impacts)
+}
+
+func (ps *PushContext) EnvoyFilterImpactForProxy(proxy *Proxy, name, namespace string) (EnvoyFilterImpact, bool) {
+	if ps == nil || proxy == nil {
+		return EnvoyFilterImpactAll, false
+	}
+	for _, efw := range ps.envoyFiltersByNamespace[namespace] {
+		if efw.Name == name {
+			return efw.impacts.forProxyType(proxy.Type), true
+		}
+	}
+	return EnvoyFilterImpactNone, false
 }
 
 // pre computes gateways per namespace

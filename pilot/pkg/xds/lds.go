@@ -113,6 +113,10 @@ func ldsNeedsPush(proxy *model.Proxy, req *model.PushRequest) bool {
 				// PeerAuthentication of the configNamespace or rootNamespace can only impact lds
 				continue
 			}
+			if config.Kind == kind.EnvoyFilter &&
+				req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactLDS == 0 {
+				continue
+			}
 			return true
 		}
 	}
