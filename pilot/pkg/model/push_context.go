@@ -1484,6 +1484,7 @@ func (ps *PushContext) updateContext(
 	if servicesChanged {
 		// Services have changed. initialize service registry
 		ps.initServiceRegistry(env, pushReq.ConfigsUpdated)
+		markCrossFamilyAddressChanges(oldPushContext.ServiceIndex.HostnameAndNamespace, ps.ServiceIndex.HostnameAndNamespace, pushReq.ConfigsUpdated)
 	} else {
 		// make sure we copy over things that would be generated in initServiceRegistry
 		ps.ServiceIndex = oldPushContext.ServiceIndex
@@ -1579,6 +1580,7 @@ func (ps *PushContext) initServiceRegistry(env *Environment, configsUpdate sets.
 	// Sort the services in order of creation.
 	allServices := SortServicesByCreationTime(env.Services())
 	resolveServiceAliases(allServices, configsUpdate)
+	allocateCrossFamilyAddresses(allServices)
 
 	ps.ServiceIndex.count = len(allServices)
 
