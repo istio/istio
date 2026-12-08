@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-HUB ?= registry.istio.io/testing
+HUB ?= ghcr.io/istio/testing
 IMAGE := $(HUB)/dynamic-modules/header-injector
 PLATFORMS ?= linux/amd64,linux/arm64
 VERSIONS := 0.0.1 0.0.2
