@@ -4,20 +4,20 @@
     "name": "PROXY_REPO_SHA",
     "repoName": "proxy",
     "file": "",
-    "lastStableSHA": "20006094440423a0885961eaeb40fe327700882c"
+    "lastStableSHA": "3033378c2078680f4ff5df103f89f5d709b8da15"
   },
   {
     "_comment": "",
     "name": "ZTUNNEL_REPO_SHA",
     "repoName": "ztunnel",
     "file": "",
-    "lastStableSHA": "619bf852127539cb9834b0b03e2c378ea0a30ef7"
+    "lastStableSHA": "3d3c9d194b17e088f17cf1a41c2b38bb0fbd977e"
   },
   {
     "_comment": "",
     "name": "AGENTGATEWAY_IMAGE",
     "repoName": "agentgateway",
     "file": "",
-    "lastStableSHA": "v1.7.0"
+    "lastStableSHA": "v1.8.1"
   }
 ]

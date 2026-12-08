@@ -295,6 +295,21 @@ func Test_routeConfigurationMatch(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "sidecar port unset matches any port",
+			args: args{
+				patchContext: networking.EnvoyFilter_SIDECAR_OUTBOUND,
+				cp: &model.EnvoyFilterConfigPatchWrapper{
+					Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+						ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_RouteConfiguration{
+							RouteConfiguration: &networking.EnvoyFilter_RouteConfigurationMatch{},
+						},
+					},
+				},
+				rc: &route.RouteConfiguration{Name: "9090"},
+			},
+			want: true,
+		},
+		{
 			name: "gateway fields match",
 			args: args{
 				patchContext: networking.EnvoyFilter_GATEWAY,

@@ -378,13 +378,23 @@ func badWasmTestHelper(t framework.TestContext, filterConfigPath string, restart
 		}
 	}
 
-	// Wait until there is agent metrics for wasm download failure
+	// Wait until there is agent metrics for wasm download failure, under both the new and the deprecated names
 	retry.UntilSuccessOrFail(t, func() error {
-		q := prometheus.Query{Metric: "istio_agent_wasm_remote_fetch_count", Labels: map[string]string{"result": "download_failure"}}
-		c := to.Config().Cluster
-		if _, err := util.QueryPrometheus(t, c, q, promInst); err != nil {
-			util.PromDiff(t, promInst, c, q)
-			return err
+		for _, q := range []prometheus.Query{
+			{
+				Metric: "istio_agent_traffic_extension_remote_fetch_count",
+				Labels: map[string]string{"result": "download_failure", "extension_type": "wasm"},
+			},
+			{
+				Metric: "istio_agent_wasm_remote_fetch_count",
+				Labels: map[string]string{"result": "download_failure"},
+			},
+		} {
+			c := to.Config().Cluster
+			if _, err := util.QueryPrometheus(t, c, q, promInst); err != nil {
+				util.PromDiff(t, promInst, c, q)
+				return err
+			}
 		}
 		return nil
 	}, retry.Delay(1*time.Second), retry.Timeout(80*time.Second))
@@ -403,7 +413,7 @@ func badWasmTestHelper(t framework.TestContext, filterConfigPath string, restart
 		}, retry.Delay(1*time.Second), retry.Timeout(80*time.Second))
 	}
 
-	t.Log("got istio_agent_wasm_remote_fetch_count metric in prometheus, bad wasm filter is applied, send request to echo server again.")
+	t.Log("got istio_agent_traffic_extension_remote_fetch_count metric in prometheus, bad wasm filter is applied, send request to echo server again.")
 
 	if forbiddenAfterConfig {
 		SendTrafficOrFailExpectForbidden(t, to)

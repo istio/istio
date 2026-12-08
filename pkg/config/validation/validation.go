@@ -192,13 +192,11 @@ func validateMetadata(f ValidateFunc) ValidateFunc {
 		if _, f := config.Annotations[constants.AlwaysReject]; f {
 			return nil, fmt.Errorf("%q annotation found, rejecting", constants.AlwaysReject)
 		}
-		if _, f := config.Annotations[constants.InternalParentNamespace]; f {
-			// This internal annotation escalations privileges; ban it from use for external resources.
-			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalParentNamespace)
-		}
-		if _, f := config.Annotations[constants.InternalParentNames]; f {
-			// This internal annotation escalations privileges; ban it from use for external resources.
-			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalParentNames)
+		for _, a := range constants.UserForbiddenInternalAnnotations {
+			if _, f := config.Annotations[a]; f {
+				// These internal annotations escalate privileges; ban them from use for external resources.
+				return nil, fmt.Errorf("%q annotation found, this may not be set by users", a)
+			}
 		}
 		return f(config)
 	}
@@ -384,54 +382,61 @@ func ValidateUnixAddress(addr string) error {
 }
 
 // ValidateGateway checks gateway specifications
-var ValidateGateway = RegisterValidateFunc("ValidateGateway",
-	func(cfg config.Config) (Warning, error) {
-		name := cfg.Name
+var ValidateGateway = RegisterValidateFunc("ValidateGateway", validateGatewayUnwrapped)
 
-		// Check if this was converted from a k8s gateway-api resource
-		gatewaySemantics := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+// validateGatewayUnwrapped contains the actual Gateway validation logic, without the
+// validateMetadata wrapping (which bans internal-only annotations such as
+// InternalGatewaySemantics from user input). It is split out for tests that need to validate
+// Gateway configs carrying internally-generated annotations, simulating output of the
+// k8s gateway-api controller rather than user-submitted input. Production code should use
+// ValidateGateway instead, which rejects configs where those annotations were user-set.
+func validateGatewayUnwrapped(cfg config.Config) (Warning, error) {
+	name := cfg.Name
 
-		v := Validation{}
+	// Check if this was converted from a k8s gateway-api resource
+	gatewaySemantics := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
 
-		// Gateway name must conform to the DNS label format (no dots)
-		if !labels.IsDNS1123Label(name) && !gatewaySemantics {
-			v = AppendValidation(v, fmt.Errorf("invalid gateway name: %q", name))
-		}
-		value, ok := cfg.Spec.(*networking.Gateway)
-		if !ok {
-			v = AppendValidation(v, fmt.Errorf("cannot cast to gateway: %#v", cfg.Spec))
-			return v.Unwrap()
-		}
+	v := Validation{}
 
-		if len(value.Servers) == 0 {
-			v = AppendValidation(v, fmt.Errorf("gateway must have at least one server"))
-		} else {
-			for _, server := range value.Servers {
-				v = AppendValidation(v, validateServer(server, gatewaySemantics))
-			}
-		}
-
-		// Ensure unique port names
-		portNames := make(map[string]bool)
-
-		for _, s := range value.Servers {
-			if s == nil {
-				v = AppendValidation(v, fmt.Errorf("server may not be nil"))
-				continue
-			}
-			if s.Port != nil {
-				if portNames[s.Port.Name] {
-					v = AppendValidation(v, fmt.Errorf("port names in servers must be unique: duplicate name %s", s.Port.Name))
-				}
-				portNames[s.Port.Name] = true
-				if !protocol.Parse(s.Port.Protocol).IsHTTP() && s.GetTls().GetHttpsRedirect() {
-					v = AppendValidation(v, WrapWarning(fmt.Errorf("tls.httpsRedirect should only be used with http servers")))
-				}
-			}
-		}
-
+	// Gateway name must conform to the DNS label format (no dots)
+	if !labels.IsDNS1123Label(name) && !gatewaySemantics {
+		v = AppendValidation(v, fmt.Errorf("invalid gateway name: %q", name))
+	}
+	value, ok := cfg.Spec.(*networking.Gateway)
+	if !ok {
+		v = AppendValidation(v, fmt.Errorf("cannot cast to gateway: %#v", cfg.Spec))
 		return v.Unwrap()
-	})
+	}
+
+	if len(value.Servers) == 0 {
+		v = AppendValidation(v, fmt.Errorf("gateway must have at least one server"))
+	} else {
+		for _, server := range value.Servers {
+			v = AppendValidation(v, validateServer(server, gatewaySemantics))
+		}
+	}
+
+	// Ensure unique port names
+	portNames := make(map[string]bool)
+
+	for _, s := range value.Servers {
+		if s == nil {
+			v = AppendValidation(v, fmt.Errorf("server may not be nil"))
+			continue
+		}
+		if s.Port != nil {
+			if portNames[s.Port.Name] {
+				v = AppendValidation(v, fmt.Errorf("port names in servers must be unique: duplicate name %s", s.Port.Name))
+			}
+			portNames[s.Port.Name] = true
+			if !protocol.Parse(s.Port.Protocol).IsHTTP() && s.GetTls().GetHttpsRedirect() {
+				v = AppendValidation(v, WrapWarning(fmt.Errorf("tls.httpsRedirect should only be used with http servers")))
+			}
+		}
+	}
+
+	return v.Unwrap()
+}
 
 func validateServer(server *networking.Server, gatewaySemantics bool) (v Validation) {
 	if server == nil {
@@ -1623,7 +1628,8 @@ var ValidateAuthorizationPolicy = RegisterValidateFunc("ValidateAuthorizationPol
 					if src.NotPrincipals != nil || src.Principals != nil || src.IpBlocks != nil ||
 						src.NotIpBlocks != nil || src.Namespaces != nil ||
 						src.NotNamespaces != nil || src.RemoteIpBlocks != nil || src.NotRemoteIpBlocks != nil ||
-						src.ServiceAccounts != nil || src.NotServiceAccounts != nil {
+						src.ServiceAccounts != nil || src.NotServiceAccounts != nil ||
+						src.TrustDomains != nil || src.NotTrustDomains != nil {
 						tcpRulesInFrom = true
 					}
 				}

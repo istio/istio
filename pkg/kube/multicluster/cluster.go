@@ -43,6 +43,9 @@ var _ krt.ResourceNamer = &Cluster{}
 
 const ClusterKRTMetadataKey = "cluster"
 
+// clusterGenerationKRTMetadataKey identifies the cluster generation a collection was built for.
+const clusterGenerationKRTMetadataKey = "clusterGeneration"
+
 // ClusterCollections is a restricted, read-only view over one generation of a Cluster: its ID, its
 // client, its stop channel and the krt collections built from its informers. It exists so that code
 // outside this package can derive krt collections from a cluster's informers without ever holding
@@ -77,6 +80,15 @@ type ClusterCollections struct {
 // ID returns the ID of the cluster.
 func (cc ClusterCollections) ID() cluster.ID {
 	return cc.cluster.ID
+}
+
+// Metadata returns the metadata identifying this cluster generation. It must be set on any collection
+// that is later looked up with FetchClusterCollection.
+func (cc ClusterCollections) Metadata() krt.Metadata {
+	return krt.Metadata{
+		ClusterKRTMetadataKey:           cc.cluster.ID,
+		clusterGenerationKRTMetadataKey: cc.cluster.kubeConfigSha,
+	}
 }
 
 // Client returns the cluster's kube client.
@@ -337,7 +349,7 @@ func (c *Cluster) Run(mesh meshwatcher.WatcherCollection, handlers []handler, ac
 	filter := filter.NewDiscoveryNamespacesFilter(namespaces, mesh, c.stop)
 	kube.SetObjectFilter(c.Client, filter)
 
-	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, c.ID, c.buildMeshConfigCollection(mesh, meshFactory, opts), opts))
+	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, c.ID, false, c.buildMeshConfigCollection(mesh, meshFactory, opts), opts))
 
 	// Invoke handler callbacks (clusterAdded/clusterUpdated)
 	syncers := make([]ComponentConstraint, 0, len(handlers))
@@ -413,10 +425,12 @@ func (c *Cluster) buildMeshConfigCollection(
 }
 
 // buildClusterCollections creates the standard KRT collections for a cluster.
-// This is used for both config and remote clusters to ensure identical collection setup.
+// This is used for both config and remote clusters to ensure identical collection setup,
+// except that the remote Gateway informer is created only when ambient multi-network is enabled.
 func buildClusterCollections(
 	client kube.Client,
 	clusterID cluster.ID,
+	configCluster bool,
 	meshConfig krt.Singleton[meshwatcher.RestrictedMeshConfig],
 	opts krt.OptionsBuilder,
 ) *remoteClusterCollections {
@@ -441,13 +455,19 @@ func buildClusterCollections(
 		}),
 	)...)
 
-	gatewayClient := kclient.NewDelayedInformer[*gatewayv1.Gateway](client, gvr.KubernetesGateway, kubetypes.StandardInformer, defaultFilter)
-	Gateways := krt.WrapClient(gatewayClient, opts.With(
+	gatewayOpts := opts.With(
 		krt.WithName(fmt.Sprintf("informer/Gateways[%s]", clusterID)),
 		krt.WithMetadata(krt.Metadata{
 			ClusterKRTMetadataKey: clusterID,
 		}),
-	)...)
+	)
+	var Gateways krt.Collection[*gatewayv1.Gateway]
+	if configCluster || features.EnableAmbientMultiNetwork {
+		gatewayClient := kclient.NewDelayedInformer[*gatewayv1.Gateway](client, gvr.KubernetesGateway, kubetypes.StandardInformer, defaultFilter)
+		Gateways = krt.WrapClient(gatewayClient, gatewayOpts...)
+	} else {
+		Gateways = krt.NewDisabledCollection[*gatewayv1.Gateway](gatewayOpts...)
+	}
 	servicesClient := kclient.NewFiltered[*corev1.Service](client, defaultFilter)
 	Services := krt.WrapClient(servicesClient, opts.With(
 		krt.WithName(fmt.Sprintf("informer/Services[%s]", clusterID)),

@@ -110,7 +110,7 @@ func TestCreateSelfSignedIstioCAWithoutSecret(t *testing.T) {
 	caopts, err := NewSelfSignedIstioCAOptions(context.Background(),
 		0, testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL,
 		testMaxCertTTL, testOrg, false, false, testCaNamespace, client.CoreV1(),
-		testRootCertFile, false, testRSAKeySize)
+		testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Fatalf("Failed to create a self-signed CA Options: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestCreateSelfSignedIstioCAWithoutSecretAndUseCacertsEnabled(t *testing.T) 
 	caopts, err := NewSelfSignedIstioCAOptions(context.Background(),
 		0, testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL,
 		testMaxCertTTL, testOrg, true, false, testCaNamespace, client.CoreV1(),
-		testRootCertFile, false, testRSAKeySize)
+		testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Fatalf("Failed to create a self-signed CA Options: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestCreateSelfSignedIstioCAWithSecret(t *testing.T) {
 	caopts, err := NewSelfSignedIstioCAOptions(context.Background(),
 		0, testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL,
 		testOrg, false, false, testCaNamespace, client.CoreV1(),
-		testRootCertFile, false, testRSAKeySize)
+		testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Fatalf("Failed to create a self-signed CA Options: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestCreateSelfSignedIstioCAWithExistingSecretAndUseCacertsEnabled(t *testin
 	caopts, err := NewSelfSignedIstioCAOptions(context.Background(),
 		0, testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL,
 		testOrg, true, false, testCaNamespace, client.CoreV1(),
-		testRootCertFile, false, testRSAKeySize)
+		testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Fatalf("Failed to create a self-signed CA Options: %v", err)
 	}
@@ -301,12 +301,24 @@ func TestCreateSelfSignedIstioCAWithExistingSecretAndUseCacertsEnabled(t *testin
 }
 
 func TestSelfSignedIstioCARotatesExpiredCert(t *testing.T) {
+	t.Run("RSA", func(t *testing.T) {
+		testSelfSignedIstioCARotatesExpiredCert(t, "", "")
+	})
+	t.Run("ECDSA", func(t *testing.T) {
+		testSelfSignedIstioCARotatesExpiredCert(t, util.EcdsaSigAlg, util.P384Curve)
+	})
+}
+
+func testSelfSignedIstioCARotatesExpiredCert(t *testing.T, algorithm util.SupportedECSignatureAlgorithms, curve util.SupportedEllipticCurves) {
+	t.Helper()
 	expiredCert, expiredKey, err := util.GenCertKeyFromOptions(util.CertOptions{
 		TTL:          time.Second,
 		Org:          testOrg,
 		IsCA:         true,
 		IsSelfSigned: true,
 		RSAKeySize:   testRSAKeySize,
+		ECSigAlg:     algorithm,
+		ECCCurve:     curve,
 		NotBefore:    time.Now().Add(-10 * time.Second),
 	})
 	if err != nil {
@@ -322,7 +334,7 @@ func TestSelfSignedIstioCARotatesExpiredCert(t *testing.T) {
 	caopts, err := NewSelfSignedIstioCAOptions(context.Background(),
 		0, testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL,
 		testOrg, false, false, testCaNamespace, client.CoreV1(),
-		testRootCertFile, false, testRSAKeySize)
+		testRootCertFile, false, testRSAKeySize, util.P256Curve)
 	if err != nil {
 		t.Fatalf("Failed to create a self-signed CA Options: %v", err)
 	}
@@ -345,10 +357,20 @@ func TestSelfSignedIstioCARotatesExpiredCert(t *testing.T) {
 	if rootCert.NotAfter.Before(time.Now()) {
 		t.Error("Renewed root cert should not be expired")
 	}
+	expiredRoot, err := util.ParsePemEncodedCertificate(expiredCert)
+	if err != nil {
+		t.Fatalf("Failed to parse expired root cert: %v", err)
+	}
+	if !bytes.Equal(rootCert.RawSubjectPublicKeyInfo, expiredRoot.RawSubjectPublicKeyInfo) {
+		t.Error("Renewed root certificate should keep the existing public key")
+	}
 
 	caSecret, err := client.CoreV1().Secrets(testCaNamespace).Get(context.TODO(), CASecret, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("Failed to get secret: %v", err)
+	}
+	if !bytes.Equal(caSecret.Data[CAPrivateKeyFile], expiredKey) {
+		t.Error("CA secret should keep the existing private key")
 	}
 	updatedCert, err := util.ParsePemEncodedCertificate(caSecret.Data[CACertFile])
 	if err != nil {
@@ -414,7 +436,7 @@ func TestConcurrentRenewSelfSignedIstioCA(t *testing.T) {
 			defer cancel()
 			caOpts, err := NewSelfSignedIstioCAOptions(ctx, 0,
 				testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL, testOrg, false, false,
-				testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize)
+				testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize, "")
 			if err != nil {
 				t.Errorf("NewSelfSignedIstioCAOptions got unexpected error: %v", err)
 				return
@@ -469,7 +491,7 @@ func TestCreateSelfSignedIstioCAReadSigningCertOnly(t *testing.T) {
 	defer cancel0()
 	_, err := NewSelfSignedIstioCAOptions(ctx0, 0,
 		testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL, testOrg, false, false,
-		testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize)
+		testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Errorf("Got unexpected error: %v", err)
 	}
@@ -484,7 +506,7 @@ func TestCreateSelfSignedIstioCAReadSigningCertOnly(t *testing.T) {
 	ctx1 := t.Context()
 	caopts, err := NewSelfSignedIstioCAOptions(ctx1, 0,
 		testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL, testOrg, false, false,
-		testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize)
+		testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize, "")
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -528,7 +550,7 @@ func TestConcurrentCreateSelfSignedIstioCA(t *testing.T) {
 			defer cancel0()
 			caOpts, err := NewSelfSignedIstioCAOptions(ctx0, 0,
 				testCaCertTTL, testRootCertCheckInverval, testDefaultCertTTL, testMaxCertTTL, testOrg, false, false,
-				testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize)
+				testCaNamespace, client.CoreV1(), testRootCertFile, false, testRSAKeySize, "")
 			if err != nil {
 				t.Errorf("NewSelfSignedIstioCAOptions got unexpected error: %v", err)
 			}

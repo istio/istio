@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 		Label(label.CustomSetup).
 		Setup(func(ctx resource.Context) error {
 			var err error
-			certBundle, err = util.GenerateCaCerts(ctx)
+			certBundle, err = util.GenerateCaCerts(ctx, util.WithAllIntermediateCRLs())
 			if err != nil {
 				return err
 			}

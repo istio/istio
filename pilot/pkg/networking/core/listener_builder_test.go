@@ -1045,6 +1045,37 @@ func TestExtProcExistForInferencePoolEnabledGateway(t *testing.T) {
 	t.Fatal("expected ext proc filter to be added")
 }
 
+// TestNoPanicForGatewayNameLabelWhenGatewayAPIDisabled is a regression test: when
+// PILOT_ENABLE_GATEWAY_API is disabled the GatewayAPIController is nil. A proxy carrying the
+// attacker-settable gateway.networking.k8s.io/gateway-name label must not cause a nil pointer
+// dereference while building its inbound listeners.
+// The vulnerable lookup is not gated by ENABLE_GATEWAY_API_INFERENCE_EXTENSION, so the test runs with
+// feature flag defaults to show the crash is reachable without opting in to inference extensions.
+func TestNoPanicForGatewayNameLabelWhenGatewayAPIDisabled(t *testing.T) {
+	cg := NewConfigGenTest(t, TestOptions{
+		Services: testServices,
+	})
+	proxy := cg.SetupProxy(&model.Proxy{Labels: map[string]string{"gateway.networking.k8s.io/gateway-name": "foo-gateway"}, ConfigNamespace: "not-default"})
+
+	// GatewayAPIController is intentionally left nil (as it is when Gateway API is disabled).
+	if cg.env.PushContext().GatewayAPIController != nil {
+		t.Fatal("test precondition failed: expected nil GatewayAPIController")
+	}
+
+	// Must not panic.
+	lstnrs := cg.Listeners(proxy)
+
+	// No inference pool ext proc filter should be present since there is no controller.
+	for _, l := range lstnrs {
+		for _, fc := range l.GetFilterChains() {
+			_, httpFilters := xdstest.ExtractFilterNames(t, fc)
+			if slices.Contains(httpFilters, wellknown.HTTPExternalProcessing) {
+				t.Fatalf("did not expect ext proc filter on listener %s when GatewayAPIController is nil", l.GetName())
+			}
+		}
+	}
+}
+
 func TestWaypointInternalMultiNetworkAddresses(t *testing.T) {
 	test.SetForTest(t, &features.EnableAmbient, true)
 	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)

@@ -133,6 +133,8 @@ type destinationRuleIndex struct {
 	//  exportedByNamespace contains all dest rules pertaining to a service exported by a namespace.
 	exportedByNamespace map[string]*consolidatedDestRules
 	rootNamespaceLocal  *consolidatedDestRules
+	// passthroughHosts are the hosts of dest rules whose traffic policy, or a subset's, uses a PASSTHROUGH load balancer.
+	passthroughHosts []host.Name
 }
 
 func newDestinationRuleIndex() destinationRuleIndex {
@@ -466,6 +468,8 @@ const (
 	EndpointUpdate TriggerReason = "endpoint"
 	// HeadlessEndpointUpdate describes a push triggered by an Endpoint change for headless service
 	HeadlessEndpointUpdate TriggerReason = "headlessendpoint"
+	// EndpointMTLSChange describes an Endpoint change that flips the auto-mTLS mode clients infer for the service
+	EndpointMTLSChange TriggerReason = "endpointmtls"
 	// ConfigUpdate describes a push triggered by a config (generally and Istio CRD) change.
 	ConfigUpdate TriggerReason = "config"
 	// ServiceUpdate describes a push triggered by a Service change
@@ -2098,11 +2102,15 @@ func (ps *PushContext) setDestinationRules(configs []config.Config) {
 	namespaceLocalDestRules := make(map[string]*consolidatedDestRules)
 	exportedDestRulesByNamespace := make(map[string]*consolidatedDestRules)
 	rootNamespaceLocalDestRules := newConsolidatedDestRules()
+	var passthroughHosts []host.Name
 
 	for i := range configs {
 		rule := configs[i].Spec.(*networking.DestinationRule)
 
 		rule.Host = string(ResolveShortnameToFQDN(rule.Host, configs[i].Meta))
+		if hasPassthroughLoadBalancer(rule) {
+			passthroughHosts = append(passthroughHosts, host.Name(rule.Host))
+		}
 		var exportToSet sets.Set[visibility.Instance]
 
 		// destination rules with workloadSelector should not be exported to other namespaces
@@ -2155,6 +2163,25 @@ func (ps *PushContext) setDestinationRules(configs []config.Config) {
 	ps.destinationRuleIndex.namespaceLocal = namespaceLocalDestRules
 	ps.destinationRuleIndex.exportedByNamespace = exportedDestRulesByNamespace
 	ps.destinationRuleIndex.rootNamespaceLocal = rootNamespaceLocalDestRules
+	ps.destinationRuleIndex.passthroughHosts = passthroughHosts
+}
+
+// hasPassthroughLoadBalancer mirrors the traffic policies cluster building passes to BestEffortInferServiceMTLSMode.
+func hasPassthroughLoadBalancer(rule *networking.DestinationRule) bool {
+	if rule.GetTrafficPolicy().GetLoadBalancer().GetSimple() == networking.LoadBalancerSettings_PASSTHROUGH {
+		return true
+	}
+	for _, subset := range rule.GetSubsets() {
+		if subset.GetTrafficPolicy().GetLoadBalancer().GetSimple() == networking.LoadBalancerSettings_PASSTHROUGH {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPassthroughDestinationRule reports whether any DestinationRule for the hostname uses a PASSTHROUGH load balancer.
+func (ps *PushContext) HasPassthroughDestinationRule(hostname host.Name) bool {
+	return slices.ContainsFunc(ps.destinationRuleIndex.passthroughHosts, hostname.SubsetOf)
 }
 
 // pre computes all AuthorizationPolicies per namespace
@@ -2513,6 +2540,13 @@ func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
 	return mergeGateways(gatewayInstances, proxy, ps)
 }
 
+// isGatewayAPIGateway reports whether the config is an Istio Gateway synthesized from a Kubernetes Gateway API Gateway.
+// The annotation alone is not trusted: annotations can be set by users on resources read from the CRD store, so we
+// additionally require the in-memory provenance marker which only Istio's own controllers set.
+func isGatewayAPIGateway(cfg config.Config) bool {
+	return cfg.Synthesized && cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+}
+
 // filterStrictGatewayMerging filters gateway instances when strict gateway merging is enabled.
 // When managed GatewayAPI gateways are present, Istio gateways from different namespaces are excluded
 // to prevent cross-namespace credential leaking.
@@ -2520,9 +2554,9 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	managedGWAPINamespaces := sets.New[string]()
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		if cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway &&
-			cfg.Annotations[constants.InternalServiceAccount] != "" {
-			managedGWAPINamespaces.Insert(cfg.Namespace)
+		if isGatewayAPIGateway(cfg) && cfg.Annotations[constants.InternalServiceAccount] != "" {
+			// A ListenerSet's listeners are generated in the ListenerSet's namespace, but belong to the parent Gateway.
+			managedGWAPINamespaces.Insert(ptr.NonEmptyOrDefault(cfg.Annotations[constants.InternalParentNamespace], cfg.Namespace))
 		}
 	}
 
@@ -2537,7 +2571,7 @@ func filterStrictGatewayMerging(instances []gatewayWithInstances) []gatewayWithI
 	filtered := make([]gatewayWithInstances, 0, len(instances))
 	for _, gwi := range instances {
 		cfg := gwi.gateway
-		isGWAPI := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+		isGWAPI := isGatewayAPIGateway(cfg)
 		if isGWAPI || managedGWAPINamespaces.Contains(cfg.Namespace) {
 			filtered = append(filtered, gwi)
 		} else {
@@ -2691,6 +2725,11 @@ func (ps *PushContext) initKubernetesGateways(env *Environment) {
 // explicit authorization to be made at all in most cases. Today, this only is for allowing cross-namespace
 // secret access.
 func (ps *PushContext) SecretAllowed(ourKind config.GroupVersionKind, resourceName string, namespace string) bool {
+	// GatewayAPIController is nil when PILOT_ENABLE_GATEWAY_API is disabled. Reference grants are only
+	// implemented by the Gateway API controller, so nothing can be explicitly allowed: fail closed.
+	if ps.GatewayAPIController == nil {
+		return false
+	}
 	return ps.GatewayAPIController.SecretAllowed(ourKind, resourceName, namespace)
 }
 

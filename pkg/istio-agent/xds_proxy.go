@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,14 +38,16 @@ import (
 	istiogrpc "istio.io/istio/pilot/pkg/grpc"
 	"istio.io/istio/pkg/channels"
 	"istio.io/istio/pkg/config/constants"
+	dnsClient "istio.io/istio/pkg/dns/client"
 	dnsProto "istio.io/istio/pkg/dns/proto"
 	"istio.io/istio/pkg/istio-agent/health"
 	"istio.io/istio/pkg/istio-agent/metrics"
 	istiokeepalive "istio.io/istio/pkg/keepalive"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/model"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/uds"
-	"istio.io/istio/pkg/wasm"
+	"istio.io/istio/pkg/util/sets"
 	xdspkg "istio.io/istio/pkg/xds"
 	"istio.io/istio/security/pkg/nodeagent/caclient"
 	"istio.io/istio/security/pkg/pki/util"
@@ -84,6 +87,7 @@ type XdsProxy struct {
 	optsMutex            sync.RWMutex
 	dialOptions          []grpc.DialOption
 	handlers             map[string]ResponseHandler
+	ndsDelta             *ndsDeltaHandler
 	healthChecker        *health.WorkloadHealthChecker
 	xdsHeaders           map[string]string
 	xdsUdsPath           string
@@ -96,8 +100,8 @@ type XdsProxy struct {
 	initialDeltaHealthRequest *discovery.DeltaDiscoveryRequest
 	connectedMutex            sync.RWMutex
 
-	// Wasm cache and ecds channel are used to replace wasm remote load with local file.
-	wasmCache wasm.Cache
+	// The extension cache and ECDS channel replace remote extension sources with local files.
+	extensionCache trafficextension.Cache
 
 	// ecds version and nonce uses atomic only to prevent race in testing.
 	// In reality there should not be race as istiod will only have one
@@ -132,7 +136,7 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 		}
 	}
 
-	cache := wasm.NewLocalFileCache(constants.IstioDataDir, ia.cfg.WASMOptions)
+	cache := trafficextension.NewLocalFileCache(constants.IstioDataDir, ia.cfg.TrafficExtensionOptions)
 	proxy := &XdsProxy{
 		istiodAddress:         ia.proxyConfig.DiscoveryAddress,
 		istiodSAN:             ia.cfg.IstiodSAN,
@@ -142,7 +146,7 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 		healthChecker:         health.NewWorkloadHealthChecker(ia.proxyConfig.ReadinessProbe, envoyProbe, ia.cfg.ProxyIPAddresses, ia.cfg.IsIPv6),
 		xdsHeaders:            ia.cfg.XDSHeaders,
 		xdsUdsPath:            ia.cfg.XdsUdsPath,
-		wasmCache:             cache,
+		extensionCache:        cache,
 		proxyAddresses:        ia.cfg.ProxyIPAddresses,
 		ia:                    ia,
 		downstreamGrpcOptions: ia.cfg.DownstreamGrpcOptions,
@@ -157,6 +161,9 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 			}
 			ia.localDNSServer.UpdateLookupTable(&nt)
 			return nil
+		}
+		if ia.cfg.DeltaNDS {
+			proxy.ndsDelta = &ndsDeltaHandler{dnsServer: ia.localDNSServer, resources: sets.New[string]()}
 		}
 	}
 	if ia.cfg.EnableDynamicProxyConfig && ia.secretCache != nil {
@@ -534,7 +541,7 @@ func (p *XdsProxy) handleUpstreamResponse(con *ProxyConnection) {
 }
 
 func (p *XdsProxy) rewriteAndForward(con *ProxyConnection, resp *discovery.DiscoveryResponse, forward func(resp *discovery.DiscoveryResponse)) {
-	if err := wasm.MaybeConvertWasmExtensionConfig(resp.Resources, p.wasmCache); err != nil {
+	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache); err != nil {
 		proxyLog.Debugf("sending NACK for ECDS resources %+v, err: %+v", resp.Resources, err)
 		con.sendRequest(&discovery.DiscoveryRequest{
 			VersionInfo:   p.ecdsLastAckVersion.Load(),
@@ -581,13 +588,86 @@ func sendDownstream(downstream adsStream, response *discovery.DiscoveryResponse)
 
 func (p *XdsProxy) close() {
 	close(p.stopChan)
-	p.wasmCache.Cleanup()
+	p.extensionCache.Cleanup()
 	if p.downstreamGrpcServer != nil {
 		p.downstreamGrpcServer.Stop()
 	}
 	if p.downstreamListener != nil {
 		_ = p.downstreamListener.Close()
 	}
+}
+
+// ndsDeltaHandler applies the per-hostname NameTables sent over Delta NDS and tracks the accepted hostnames.
+type ndsDeltaHandler struct {
+	dnsServer *dnsClient.LocalDNSServer
+	mu        sync.Mutex
+	resources sets.String
+	// stream is the connection whose responses are applied; responses from retired streams are dropped.
+	stream *ProxyConnection
+}
+
+// Handle applies a response from con, returning false if con no longer owns the Delta NDS state.
+func (h *ndsDeltaHandler) Handle(con *ProxyConnection, resources []*discovery.Resource, removed []string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stream != con {
+		return false, nil
+	}
+	return true, h.apply(resources, removed)
+}
+
+func (h *ndsDeltaHandler) apply(resources []*discovery.Resource, removed []string) error {
+	// Istiod without Delta NDS support sends the legacy single unnamed table.
+	if len(resources) == 1 && resources[0].Name == "" {
+		if resources[0].GetResource() == nil {
+			return fmt.Errorf("NDS resource is empty")
+		}
+		var table dnsProto.NameTable
+		if err := resources[0].Resource.UnmarshalTo(&table); err != nil {
+			return err
+		}
+		h.resources = sets.New[string]()
+		h.dnsServer.UpdateLookupTable(&table)
+		return nil
+	}
+	// Like Envoy and ztunnel, apply the valid resources and all removals, and NACK only the rejected resources.
+	// A rejected hostname keeps its previously accepted table until istiod sends it again.
+	updated := make(map[string]*dnsProto.NameTable, len(resources))
+	var rejected []string
+	for _, resource := range resources {
+		var table dnsProto.NameTable
+		if resource.GetResource() == nil {
+			rejected = append(rejected, fmt.Sprintf("%s: empty resource", resource.GetName()))
+			continue
+		}
+		if err := resource.Resource.UnmarshalTo(&table); err != nil {
+			rejected = append(rejected, fmt.Sprintf("%s: %v", resource.GetName(), err))
+			continue
+		}
+		updated[resource.Name] = &table
+	}
+	h.resources.DeleteAll(removed...)
+	for hostname := range updated {
+		h.resources.Insert(hostname)
+	}
+	h.dnsServer.ApplyNameTables(updated, removed)
+	if len(rejected) > 0 {
+		return fmt.Errorf("rejected NDS resources: %s", strings.Join(rejected, "; "))
+	}
+	return nil
+}
+
+// initialResourceVersions hands the Delta NDS state to con and lists the accepted hostnames, so istiod can remove
+// those that went away while the stream was down.
+func (h *ndsDeltaHandler) initialResourceVersions(con *ProxyConnection) map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stream = con
+	versions := make(map[string]string, len(h.resources))
+	for hostname := range h.resources {
+		versions[hostname] = ""
+	}
+	return versions
 }
 
 func (p *XdsProxy) initDownstreamServer() error {

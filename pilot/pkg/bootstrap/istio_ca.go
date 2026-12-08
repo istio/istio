@@ -137,6 +137,9 @@ var (
 	caRSAKeySize = env.Register("CITADEL_SELF_SIGNED_CA_RSA_KEY_SIZE", 2048,
 		"Specify the RSA key size to use for self-signed Istio CA certificates.")
 
+	caECCCurve = env.Register("CITADEL_SELF_SIGNED_CA_ECC_CURVE", "",
+		"Elliptic curve for newly generated self-signed Istio CA keys. Use P256 or P384 for ECDSA, or leave empty for RSA.")
+
 	// TODO: Likely to be removed and added to mesh config
 	externalCaType = env.Register("EXTERNAL_CA", "",
 		"External CA Integration Type. Permitted value is ISTIOD_RA_KUBERNETES_API.").Get()
@@ -582,6 +585,7 @@ func (s *Server) createIstioCA(opts *caOptions) (*ca.IstioCA, error) {
 }
 
 func (s *Server) createSelfSignedCACertificateOptions(fileBundle *ca.SigningCAFileBundle, opts *caOptions) (*ca.IstioCAOptions, error) {
+	curve := pkiutil.SupportedEllipticCurves(caECCCurve.Get())
 	var caOpts *ca.IstioCAOptions
 	var err error
 	if s.kubeClient != nil {
@@ -598,14 +602,14 @@ func (s *Server) createSelfSignedCACertificateOptions(fileBundle *ca.SigningCAFi
 			selfSignedRootCertCheckInterval.Get(), workloadCertTTL.Get(),
 			maxWorkloadCertTTL.Get(), opts.TrustDomain, features.UseCacertsForSelfSignedCA, true,
 			opts.Namespace, s.kubeClient.Kube().CoreV1(), fileBundle.RootCertFile,
-			enableJitterForRootCertRotator.Get(), caRSAKeySize.Get())
+			enableJitterForRootCertRotator.Get(), caRSAKeySize.Get(), curve)
 	} else {
 		log.Warnf(
 			"Use local self-signed CA certificate for testing. Will use in-memory root CA, no K8S access and no ca key file %s",
 			fileBundle.SigningKeyFile)
 
 		caOpts, err = ca.NewSelfSignedDebugIstioCAOptions(fileBundle.RootCertFile, SelfSignedCACertTTL.Get(),
-			workloadCertTTL.Get(), maxWorkloadCertTTL.Get(), opts.TrustDomain, caRSAKeySize.Get())
+			workloadCertTTL.Get(), maxWorkloadCertTTL.Get(), opts.TrustDomain, caRSAKeySize.Get(), curve)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create a self-signed istiod CA: %v", err)

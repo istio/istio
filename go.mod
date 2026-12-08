@@ -11,7 +11,7 @@ require (
 	github.com/KimMachineGun/automemlimit v1.0.1
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/Masterminds/sprig/v3 v3.3.0
-	github.com/agentgateway/agentgateway/api v0.0.0-20261027162624-26f5aebe99a3
+	github.com/agentgateway/agentgateway/api v0.0.0-20261201153937-b22a72a024a2
 	github.com/alecholmes/xfccparser v0.4.0
 	github.com/cbeuw/connutil v1.0.1
 	github.com/cenkalti/backoff/v4 v4.3.0
@@ -23,8 +23,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.9.2+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261121235324-cf54211a9308
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261121235324-cf54211a9308
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261205014310-073e958de748
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261205014310-073e958de748
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
@@ -99,8 +99,8 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v4 v4.3.1
-	istio.io/api v1.32.0-alpha.0.0.20261124203820-859fbfc903f7
-	istio.io/client-go v1.32.0-alpha.0.0.20261124204121-ef39f654e70a
+	istio.io/api v1.32.0-alpha.0.0.20261130232941-0b6d841b7a80
+	istio.io/client-go v1.32.0-alpha.0.0.20261130233341-e4c9ab5d963f
 	k8s.io/api v0.37.1
 	k8s.io/apiextensions-apiserver v0.37.1
 	k8s.io/apimachinery v0.37.1
