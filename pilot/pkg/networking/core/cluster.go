@@ -287,7 +287,7 @@ func waypointOutboundServices(
 ) []*model.Service {
 	extraNamespacedHosts, extraHosts := push.ExtraWaypointServices(proxy, envoyFilterPatches, wps.orderedServices)
 	outboundServices := filterWaypointOutboundServices(
-		push.ServicesAttachedToMesh(), wps.services, extraNamespacedHosts, extraHosts, services,
+		push.ReferencedDestinations, wps.services, extraNamespacedHosts, extraHosts, services,
 	)
 	// For E/W gateways that also expose non-HBONE ports via the Gateway API (e.g., TLS passthrough
 	// to the Kubernetes API server), include services referenced by those gateway servers.
