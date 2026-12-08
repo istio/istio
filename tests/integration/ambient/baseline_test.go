@@ -3043,7 +3043,7 @@ func RunReachability(testCases []reachability.TestCase, t framework.TestContext)
 						check.OK(),
 						check.ReachedTargetClusters(t))
 					if expectMTLS {
-						opt.Check = check.And(opt.Check, check.MTLSForHTTP())
+						opt.Check = check.And(opt.Check, check.MTLS(t))
 					}
 				} else {
 					tpe = "negative"

@@ -22,14 +22,23 @@ import (
 )
 
 func TestParseZtunnelConnectionSecurityMetric(t *testing.T) {
-	sample := `# HELP istio_tcp_connections_opened_total The total number of TCP connections opened.
-# TYPE istio_tcp_connections_opened_total counter
-istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="mutual_tls",source_canonical_service="captured",source_workload_namespace="echo-1",destination_canonical_service="server",destination_workload_namespace="echo-1"} 3
-istio_tcp_connections_opened_total{reporter="source",connection_security_policy="mutual_tls",source_canonical_service="captured",source_workload_namespace="echo-1",destination_canonical_service="server",destination_workload_namespace="echo-1"} 2
-istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="none",source_canonical_service="naked",source_workload_namespace="echo-1",destination_canonical_service="server",destination_workload_namespace="echo-1"} 4
-istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="mutual_tls",source_canonical_service="other",source_workload_namespace="echo-2",destination_canonical_service="server",destination_workload_namespace="echo-1"} 10
-istio_tcp_connections_closed_total{reporter="destination",connection_security_policy="mutual_tls",source_canonical_service="captured",source_workload_namespace="echo-1",destination_canonical_service="server",destination_workload_namespace="echo-1"} 5
-`
+	sample := "# HELP istio_tcp_connections_opened_total The total number of TCP connections opened.\n" +
+		"# TYPE istio_tcp_connections_opened_total counter\n" +
+		`istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="mutual_tls",` +
+		`source_canonical_service="captured",source_workload_namespace="echo-1",` +
+		`destination_canonical_service="server",destination_workload_namespace="echo-1"} 3` + "\n" +
+		`istio_tcp_connections_opened_total{reporter="source",connection_security_policy="mutual_tls",` +
+		`source_canonical_service="captured",source_workload_namespace="echo-1",` +
+		`destination_canonical_service="server",destination_workload_namespace="echo-1"} 2` + "\n" +
+		`istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="none",` +
+		`source_canonical_service="naked",source_workload_namespace="echo-1",` +
+		`destination_canonical_service="server",destination_workload_namespace="echo-1"} 4` + "\n" +
+		`istio_tcp_connections_opened_total{reporter="destination",connection_security_policy="mutual_tls",` +
+		`source_canonical_service="other",source_workload_namespace="echo-2",` +
+		`destination_canonical_service="server",destination_workload_namespace="echo-1"} 10` + "\n" +
+		`istio_tcp_connections_closed_total{reporter="destination",connection_security_policy="mutual_tls",` +
+		`source_canonical_service="captured",source_workload_namespace="echo-1",` +
+		`destination_canonical_service="server",destination_workload_namespace="echo-1"} 5` + "\n"
 
 	cases := []struct {
 		name      string
