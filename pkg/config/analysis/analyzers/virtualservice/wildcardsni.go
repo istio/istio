@@ -37,6 +37,7 @@ import (
 	"istio.io/istio/pkg/config/analysis/analyzers/util"
 	"istio.io/istio/pkg/config/analysis/msg"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/gateway"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/resource"
@@ -142,11 +143,13 @@ func (a *WildcardSNIGatewayAnalyzer) Analyze(c analysis.Context) {
 					continue
 				}
 				for _, server := range gw.Servers {
-					// An HTTP server with httpsRedirect has mode PASSTHROUGH (the default), but istiod builds an HTTP
-					// filter chain for it (gateway.go, buildGatewayTCPBasedFilterChains), as gateway.IsTLSServer. A server
-					// without a port (only in files; the CRD requires it) is not configured.
-					if server.GetPort() == nil || server.GetTls().GetMode() != v1alpha3.ServerTLSSettings_PASSTHROUGH ||
-						protocol.Parse(server.Port.Protocol).IsHTTP() || !serverBindsVirtualService(server, gwNs, vs, vsNs) {
+					// istiod uses tls routes only on a TLS server (gateway.IsTLSServer): a server without tls settings gets
+					// an opaque TCP chain from the tcp routes, and an HTTP server with httpsRedirect an HTTP chain
+					// (gateway.go, createGatewayTCPFilterChainOpts and buildGatewayTCPBasedFilterChains). GetMode() alone
+					// is PASSTHROUGH for both. A server without a port (only in files; the CRD requires it) is not
+					// configured.
+					if server.GetPort() == nil || !gateway.IsTLSServer(server) ||
+						server.GetTls().GetMode() != v1alpha3.ServerTLSSettings_PASSTHROUGH || !serverBindsVirtualService(server, gwNs, vs, vsNs) {
 						continue
 					}
 					for i, tls := range vs.Tls {
@@ -284,8 +287,8 @@ type istiodFlags struct {
 	// a proxy may be served by any of them, so one istiod without the flag makes the result unknown. Without an
 	// istiod Deployment (for example, file-only analysis) the flag state is unknown too.
 	wildcardTLS bool
-	// scopeGatewayToNamespace is true when any istiod Deployment sets the flag. Limiting gateways to their own
-	// namespace can only remove warnings, so this is the safe choice when revisions differ.
+	// scopeGatewayToNamespace is true when any istiod Deployment sets the flag or its value is unknown (valueFrom,
+	// envFrom). Limiting gateways to their own namespace can only remove warnings, so this is the safe choice.
 	scopeGatewayToNamespace bool
 	// gatewayWildcardTLS is true when every istiod Deployment runs Istio 1.33 or later, which added gateway wildcard
 	// TLS support (not backported). The version comes from the image tag; without one (digest, "latest") it is unknown.
@@ -305,8 +308,11 @@ func readIstiodFlags(c analysis.Context) istiodFlags {
 		found = true
 		revisions.Insert(revisionOf(r.Metadata.Labels))
 		d := r.Message.(*appsv1.DeploymentSpec)
-		allWildcardTLS = allWildcardTLS && deploymentEnvTrue(d, wildcardTLSFlag)
-		anyScope = anyScope || deploymentEnvTrue(d, scopeGatewayToNamespaceFlag)
+		wildcardTLS, _ := deploymentEnv(d, wildcardTLSFlag)
+		allWildcardTLS = allWildcardTLS && wildcardTLS
+		// An unknown scope value counts as set: it can only remove warnings.
+		scope, known := deploymentEnv(d, scopeGatewayToNamespaceFlag)
+		anyScope = anyScope || scope || !known
 		// Without a discovery container the version is unknown.
 		supported := false
 		for _, container := range d.Template.Spec.Containers {
@@ -383,16 +389,23 @@ func gatewayServedByRevision(c analysis.Context, gw *resource.Instance, revision
 	return revisions.Contains(revisionOf(labels))
 }
 
-func deploymentEnvTrue(d *appsv1.DeploymentSpec, name string) bool {
+// deploymentEnv returns the bool value of an env var in the Deployment, and whether the value is known. A value from
+// valueFrom, or a var that is not set while a container has envFrom, is not in the Deployment.
+func deploymentEnv(d *appsv1.DeploymentSpec, name string) (value, known bool) {
+	envFrom := false
 	for _, container := range d.Template.Spec.Containers {
 		for _, e := range container.Env {
 			if e.Name == name {
+				if e.ValueFrom != nil {
+					return false, false
+				}
 				v, err := strconv.ParseBool(e.Value)
-				return err == nil && v
+				return err == nil && v, true
 			}
 		}
+		envFrom = envFrom || len(container.EnvFrom) > 0
 	}
-	return false
+	return false, !envFrom
 }
 
 func fetchMeshConfig(c analysis.Context) *meshconfig.MeshConfig {
@@ -592,7 +605,10 @@ func l4Match(port uint32, gateways []string, server *v1alpha3.Server, gateway, v
 	if port != 0 && port != server.GetPort().GetNumber() {
 		return false
 	}
-	return len(gateways) == 0 || slices.ContainsFunc(gateways, func(g string) bool { return resolveGatewayName(g, vsNamespace) == gateway })
+	// "mesh" is the mesh gateway, never a Gateway of that name (ResolveVirtualServiceShortnames keeps it as is).
+	return len(gateways) == 0 || slices.ContainsFunc(gateways, func(g string) bool {
+		return g != util.MeshGateway && resolveGatewayName(g, vsNamespace) == gateway
+	})
 }
 
 // sniHostsUnder mirrors sniHostsUnder in pilot/pkg/networking/core/gateway_wildcard_tls.go: true if there are SNI
@@ -776,8 +792,27 @@ func boundListener(spec *gatewayv1.GatewaySpec, annotations, classAnnotations ma
 	return gatewayv1.Listener{}, false
 }
 
-// acceptedParents returns the parents that istiod accepted the route for, from the route status. A route without
-// status (for example, in files) has no known binding.
+// listenerRejected reports whether the Gateway status says istiod rejected the listener: a listener in conflict with
+// an earlier one (ComputeGatewayListenerConflicts) or not accepted gets no server, so no route uses it.
+func listenerRejected(gw *resource.Instance, name gatewayv1.SectionName) bool {
+	status, ok := gw.Status.(*gatewayv1.GatewayStatus)
+	if !ok || status == nil {
+		return false
+	}
+	for _, l := range status.Listeners {
+		if l.Name != name {
+			continue
+		}
+		return slices.ContainsFunc(l.Conditions, func(c metav1.Condition) bool {
+			return (c.Type == string(gatewayv1.ListenerConditionConflicted) && c.Status == metav1.ConditionTrue) ||
+				(c.Type == string(gatewayv1.ListenerConditionAccepted) && c.Status == metav1.ConditionFalse)
+		})
+	}
+	return false
+}
+
+// acceptedParents returns the parents that istiod accepted the route for, from the route status entries of istiod's
+// controller (createRouteStatus). A route without status (for example, in files) has no known binding.
 func acceptedParents(r *resource.Instance) []gatewayv1.ParentReference {
 	status, ok := r.Status.(*gatewayv1.TLSRouteStatus)
 	if !ok || status == nil {
@@ -785,6 +820,9 @@ func acceptedParents(r *resource.Instance) []gatewayv1.ParentReference {
 	}
 	var out []gatewayv1.ParentReference
 	for _, p := range status.Parents {
+		if p.ControllerName != gatewayv1.GatewayController(features.ManagedGatewayController) {
+			continue
+		}
 		if slices.ContainsFunc(p.Conditions, func(c metav1.Condition) bool {
 			return c.Type == string(gatewayv1.RouteConditionAccepted) && c.Status == metav1.ConditionTrue
 		}) {
@@ -920,7 +958,7 @@ func analyzeGatewayTLSRoutes(c analysis.Context, serviceEntries serviceEntryInde
 			}
 			gwFullName := gwNs + "/" + string(ref.Name)
 			for _, l := range gw.Listeners {
-				if !listenerAcceptsRoute(c, l, gwResource.Metadata.Labels, ref, gwNs, routeNs) {
+				if listenerRejected(gwResource, l.Name) || !listenerAcceptsRoute(c, l, gwResource.Metadata.Labels, ref, gwNs, routeNs) {
 					continue
 				}
 				sniHosts := tlsRouteSNIHosts(route)
@@ -982,11 +1020,14 @@ func analyzeWaypointTLSRoutes(
 					}
 					ports = sets.New(uint32(*ref.Port))
 				}
-				if len(route.Hostnames) == 0 {
-					// istiod replaces "*" with the ServiceEntry hosts (augmentTLSPortMatch), so the waypoint uses the rule.
-					continue
-				}
 				sniHosts := tlsRouteSNIHosts(route)
+				if slices.Equal(sniHosts, []string{"*"}) {
+					// istiod replaces "*" with all the ServiceEntry hosts (augmentTLSPortMatch). Overlapping hosts then
+					// survive the filter below for each other, and the waypoint ignores the rule.
+					sniHosts = slices.Clone(s.r.Message.(*v1alpha3.ServiceEntry).Hosts)
+				}
+				// The message names the rule's hosts before the filter, which can leave none.
+				routeHosts := slices.Clone(sniHosts)
 				if len(sniHosts) > 1 {
 					sniHosts = slices.FilterInPlace(sniHosts, func(h string) bool { return host.Name(s.host).Matches(host.Name(h)) })
 				}
@@ -1005,7 +1046,7 @@ func analyzeWaypointTLSRoutes(
 						continue
 					}
 					c.Report(gvk.TLSRoute, msg.NewWaypointWildcardSNIMatchIgnored(r, s.r.Metadata.FullName.String(), i, portList(ports), s.host,
-						fmt.Sprint(sniHosts)))
+						fmt.Sprint(routeHosts)))
 				}
 			}
 		}

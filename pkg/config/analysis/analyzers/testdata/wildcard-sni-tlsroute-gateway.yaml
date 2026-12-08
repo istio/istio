@@ -588,3 +588,52 @@ status:
     conditions:
     - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
     - {type: ResolvedRefs, status: "False", reason: InvalidDestination, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# Port 443 has an HTTP listener first, so the TLS listener on 443 is in conflict: istiod builds no server for it
+# (ComputeGatewayListenerConflicts) and the route attaches only to "good", whose hostname narrows *.org to
+# *.wikipedia.org. No warning.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: egw-conflict, namespace: egress}
+spec:
+  gatewayClassName: istio
+  listeners:
+  - {name: good, port: 8443, protocol: TLS, hostname: "*.wikipedia.org", tls: {mode: Passthrough}}
+  - {name: http, port: 443, protocol: HTTP}
+  - {name: bad-tls, port: 443, protocol: TLS, tls: {mode: Passthrough}}
+status:
+  listeners:
+  - name: good
+    supportedKinds: [{kind: TLSRoute}]
+    attachedRoutes: 1
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: Conflicted, status: "False", reason: NoConflicts, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+  - name: http
+    supportedKinds: [{kind: HTTPRoute}]
+    attachedRoutes: 0
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: Conflicted, status: "False", reason: NoConflicts, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+  - name: bad-tls
+    supportedKinds: [{kind: TLSRoute}]
+    attachedRoutes: 0
+    conditions:
+    - {type: Accepted, status: "False", reason: ProtocolConflict, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: Conflicted, status: "True", reason: ProtocolConflict, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: t-conflict, namespace: egress}
+spec:
+  hostnames: ["*.org"]
+  parentRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: egw-conflict}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.wikipedia.org", port: 443}]
+status:
+  parents:
+  - parentRef: {group: gateway.networking.k8s.io, kind: Gateway, name: egw-conflict}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}

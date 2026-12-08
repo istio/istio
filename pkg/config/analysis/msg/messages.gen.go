@@ -286,11 +286,11 @@ var (
 
 	// GatewayWildcardSNIHostsNotUnderHost defines a diag.MessageType for message "GatewayWildcardSNIHostsNotUnderHost".
 	// Description: A gateway TLS route to a wildcard DYNAMIC_DNS ServiceEntry has SNI hosts outside the ServiceEntry host, so the gateway ignores the route.
-	GatewayWildcardSNIHostsNotUnderHost = diag.NewMessageType(diag.Warning, "IST0179", "Gateway %s ignores TLS rule %d: SNI hosts %s must all be under %s. Connections that only this rule matches fail.")
+	GatewayWildcardSNIHostsNotUnderHost = diag.NewMessageType(diag.Warning, "IST0179", "Gateway %s ignores a match in TLS rule %d: SNI hosts %s must all be under %s. Connections that only this match covers fail.")
 
 	// WaypointWildcardSNIMatchIgnored defines a diag.MessageType for message "WaypointWildcardSNIMatchIgnored".
 	// Description: A waypoint ignores a TLS route for a wildcard DYNAMIC_DNS ServiceEntry unless its SNI hosts are exactly the ServiceEntry host.
-	WaypointWildcardSNIMatchIgnored = diag.NewMessageType(diag.Warning, "IST0180", "The waypoint for ServiceEntry %s ignores TLS rule %d on ports %s. On each port, a waypoint applies a rule to all of %s or to none, and this rule covers only %s. To route only these hosts, give them their own ServiceEntry.")
+	WaypointWildcardSNIMatchIgnored = diag.NewMessageType(diag.Warning, "IST0180", "The waypoint for ServiceEntry %s ignores TLS rule %d on ports %s. A waypoint uses a TLS match only if its SNI hosts are exactly [%s], and this rule has %s. To route only some hosts, give them their own ServiceEntry.")
 )
 
 // All returns a list of all known message types.

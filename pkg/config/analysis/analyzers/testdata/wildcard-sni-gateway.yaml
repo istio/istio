@@ -378,3 +378,54 @@ spec:
   tls:
   - match: [{sniHosts: ["www.google.com"]}]
     route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A TCP server has no tls settings: istiod builds an opaque TCP chain from the tcp routes and never reads the tls
+# routes (gateway.go, createGatewayTCPFilterChainOpts). No warning.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: tcp-server
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 9443, name: tcp, protocol: TCP}
+    hosts: ["*"]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: tcp-server
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [tcp-server]
+  tls:
+  - match: [{port: 9443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A Gateway named mesh. In a match, "mesh" is the mesh gateway, not this Gateway (ResolveVirtualServiceShortnames
+# keeps it as is), so the gateway does not use the match. No warning.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: mesh
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 9444, name: tls-mesh-named, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mesh-named
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [istio-system/mesh]
+  tls:
+  - match: [{gateways: [mesh], port: 9444, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

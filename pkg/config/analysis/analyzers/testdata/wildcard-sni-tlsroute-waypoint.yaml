@@ -305,3 +305,73 @@ status:
     conditions:
     - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
     - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# No hostnames, ServiceEntry with two overlapping wildcard hosts: istiod uses both hosts as SNI hosts
+# (augmentTLSPortMatch), and both match each host (compatibleRoutesForHost), so the waypoint ignores the rule for
+# both hosts. Warning for each host.
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata: {name: wiki-t-overlap, namespace: amb-t, labels: {istio.io/use-waypoint: wp-t}}
+spec:
+  hosts: ["*.overlap.example", "*.sub.overlap.example"]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: DYNAMIC_DNS
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: w-no-hostnames-overlap, namespace: amb-t}
+spec:
+  parentRefs: [{group: networking.istio.io, kind: ServiceEntry, name: wiki-t-overlap}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.other.example", port: 443}]
+status:
+  parents:
+  - parentRef: {group: networking.istio.io, kind: ServiceEntry, name: wiki-t-overlap}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# No hostnames, ServiceEntry with two separate wildcard hosts: each host keeps only itself (compatibleRoutesForHost),
+# and the waypoint uses the rule. No warning.
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata: {name: wiki-t-separate, namespace: amb-t, labels: {istio.io/use-waypoint: wp-t}}
+spec:
+  hosts: ["*.alpha.example", "*.beta.example"]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: DYNAMIC_DNS
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: w-no-hostnames-separate, namespace: amb-t}
+spec:
+  parentRefs: [{group: networking.istio.io, kind: ServiceEntry, name: wiki-t-separate}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.other.example", port: 443}]
+status:
+  parents:
+  - parentRef: {group: networking.istio.io, kind: ServiceEntry, name: wiki-t-separate}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# Istio did not accept the parent; another controller did. istiod reads only its own status entry
+# (createRouteStatus) and builds no route. No warning.
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: w-other-controller, namespace: amb-t}
+spec:
+  hostnames: ["en.wikitls.example"]
+  parentRefs: [{group: networking.istio.io, kind: ServiceEntry, name: wiki-t}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.other.example", port: 443}]
+status:
+  parents:
+  - parentRef: {group: networking.istio.io, kind: ServiceEntry, name: wiki-t}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "False", reason: NotAllowedByListeners, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+  - parentRef: {group: networking.istio.io, kind: ServiceEntry, name: wiki-t}
+    controllerName: other.example/controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}

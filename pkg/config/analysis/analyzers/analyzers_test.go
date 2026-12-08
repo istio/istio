@@ -598,6 +598,23 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		// PILOT_SCOPE_GATEWAY_TO_NAMESPACE from valueFrom: the value is unknown, and istiod may scope the gateway, so the
+		// egress-cfg Gateway gets no warning.
+		name: "wildcardSNIGatewayScopedToNamespaceValueFrom",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-scoped-valuefrom.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+		},
+	},
+	{
 		// The analyzed istiod (no istio.io/rev label, so "default") does not serve the canary gateway pod.
 		name: "wildcardSNIGatewayOtherRevision",
 		inputFiles: []string{
@@ -815,6 +832,8 @@ var testGrid = []testCase{
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-two"},
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-none-match"},
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t2/w-cross"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
 		},
 	},
 	{
@@ -831,6 +850,8 @@ var testGrid = []testCase{
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-wider"},
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-two"},
 			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-none-match"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
 		},
 	},
 	{
@@ -1825,6 +1846,66 @@ func TestWaypointWildcardSNIIgnoredPorts(t *testing.T) {
 				inputFiles: tc.inputFiles,
 				analyzer:   &virtualservice.WildcardSNIWaypointAnalyzer{},
 			}, func(config.GroupVersionKind) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := runAnalyzer(sa)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for origin, want := range tc.want {
+				found := false
+				for _, m := range result.Messages {
+					if m.Resource != nil && m.Resource.Origin.FriendlyName() == origin {
+						found = true
+						if !strings.Contains(m.String(), want) {
+							t.Errorf("%s: message %q does not contain %q", origin, m.String(), want)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("%s: no message", origin)
+				}
+			}
+		})
+	}
+}
+
+// TestWildcardSNIMessageText checks that the IST0179 and IST0180 texts say what istiod does: the gateway skips one
+// match of a rule, and the waypoint needs SNI hosts exactly equal to the ServiceEntry host, whether the rule's hosts
+// are narrower, wider or more than one.
+func TestWildcardSNIMessageText(t *testing.T) {
+	cases := []struct {
+		name       string
+		inputFiles []string
+		analyzer   analysis.Analyzer
+		want       map[string]string
+	}{
+		{
+			name:       "gateway",
+			inputFiles: []string{"testdata/wildcard-sni-istiod-on.yaml", "testdata/wildcard-sni-gateway.yaml"},
+			analyzer:   &virtualservice.WildcardSNIGatewayAnalyzer{},
+			want: map[string]string{
+				"VirtualService istio-system/outside": "ignores a match in TLS rule 0: SNI hosts [en.wikipedia.org www.google.com] " +
+					"must all be under *.wikipedia.org. Connections that only this match covers fail.",
+			},
+		},
+		{
+			name:       "waypoint",
+			inputFiles: []string{"testdata/wildcard-sni-istiod-on.yaml", "testdata/wildcard-sni-tlsroute-waypoint.yaml"},
+			analyzer:   &virtualservice.WildcardSNIWaypointAnalyzer{},
+			want: map[string]string{
+				"TLSRoute amb-t/w-narrow": "A waypoint uses a TLS match only if its SNI hosts are exactly [*.wikitls.example], " +
+					"and this rule has [en.wikitls.example]. To route only some hosts, give them their own ServiceEntry.",
+				"TLSRoute amb-t/w-wider":                "exactly [*.wikitls.example], and this rule has [*.example].",
+				"TLSRoute amb-t/w-none-match":           "and this rule has [api.unrelated.example www.unrelated.example].",
+				"TLSRoute amb-t/w-no-hostnames-overlap": "and this rule has [*.overlap.example *.sub.overlap.example].",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sa, err := setupAnalyzerForCase(testCase{name: tc.name, inputFiles: tc.inputFiles, analyzer: tc.analyzer}, func(config.GroupVersionKind) {})
 			if err != nil {
 				t.Fatal(err)
 			}
