@@ -1733,6 +1733,7 @@ spec:
 	const liveCluster = "outbound|80||h.com"
 	for _, tt := range []struct {
 		name                string
+		proxyType           model.NodeType
 		updated             []model.ConfigKey
 		watchedClusters     []string
 		watchedNames        []string
@@ -1768,13 +1769,22 @@ spec:
 			wantRebuilt:         true,
 		},
 		{
-			name:            "deleted host was never watched",
+			name:                "gateway SNI-DNAT default cluster",
+			proxyType:           model.Router,
+			updated:             []model.ConfigKey{anotherDeleted},
+			watchedClusters:     []string{"outbound_.443_._.another.com"},
+			wantKeys:            []model.ConfigKey{anotherDeleted},
+			wantRemovedClusters: []string{"outbound_.443_._.another.com"},
+		},
+		{
+			name:            "deleted service port was never watched",
 			updated:         []model.ConfigKey{unwatched},
-			watchedClusters: []string{liveCluster, "outbound|80||not-unwatched.com"},
+			watchedClusters: []string{liveCluster, "outbound|80||not-unwatched.com", "outbound|81||unwatched.com"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			proxy := cg.SetupProxy(&model.Proxy{
+				Type:             tt.proxyType,
 				Metadata:         &model.NodeMetadata{DeltaNDS: true, IstioVersion: "1.33.0"},
 				WatchedResources: map[string]*model.WatchedResource{},
 			})
@@ -1787,6 +1797,12 @@ spec:
 				Push:           cg.PushContext(),
 				ConfigsUpdated: sets.New(tt.updated...),
 				Reason:         model.NewReasonStats(model.ServiceUpdate),
+				DeletedClusters: map[model.ConfigKey]sets.String{
+					deleted:        model.OutboundClusterNames("removed.com", sets.New(80, 443)),
+					anotherDeleted: model.OutboundClusterNames("another.com", sets.New(80, 443)),
+					unwatched:      model.OutboundClusterNames("unwatched.com", sets.New(80)),
+					shared:         model.OutboundClusterNames("h.com", sets.New(80)),
+				},
 			})
 			assert.Equal(t, needsPush, len(tt.wantKeys) > 0)
 			assert.Equal(t, req.ConfigsUpdated, sets.New(tt.wantKeys...))

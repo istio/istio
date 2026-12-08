@@ -1841,6 +1841,27 @@ func (ports PortList) GetNames() []string {
 	return names
 }
 
+// Numbers returns the distinct port numbers.
+func (ports PortList) Numbers() sets.Set[int] {
+	numbers := sets.NewWithLength[int](len(ports))
+	for _, port := range ports {
+		numbers.Insert(port.Port)
+	}
+	return numbers
+}
+
+// OutboundClusterNames returns the default outbound cluster names of the hostname, in subset key and DNS SRV forms.
+func OutboundClusterNames(hostname host.Name, ports sets.Set[int]) sets.String {
+	names := sets.NewWithLength[string](2 * len(ports))
+	for port := range ports {
+		names.InsertAll(
+			BuildSubsetKey(TrafficDirectionOutbound, "", hostname, port),
+			BuildDNSSrvSubsetKey(TrafficDirectionOutbound, "", hostname, port),
+		)
+	}
+	return names
+}
+
 // Get retrieves a port declaration by name
 func (ports PortList) Get(name string) (*Port, bool) {
 	for _, port := range ports {

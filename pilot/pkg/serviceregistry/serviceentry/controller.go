@@ -298,7 +298,7 @@ func newController(
 		s.handlers = append(
 			s.handlers,
 			s.outputs.ServiceInstancesByNamespaceHost.RegisterBatch(s.pushServiceEndpointUpdates, false),
-			s.outputs.ServicesByNamespaceHost.RegisterBatch(s.pushServiceUpdates, false),
+			s.outputs.Services.RegisterBatch(s.pushServiceUpdates, false),
 			s.outputs.ServiceInstances.RegisterBatch(s.pushProxyUpdates, false),
 		)
 	}
@@ -466,26 +466,45 @@ func (s *Controller) pushServiceEndpointUpdates(events []krt.Event[*InstancesByN
 	}
 }
 
-func (s *Controller) pushServiceUpdates(events []krt.Event[krt.IndexObject[string, *model.Service]]) {
+// pushServiceUpdates pushes namespace/hostname changes. It handles service events rather than index events,
+// since the index omits deleted services, and their ports are needed to name the deleted clusters.
+func (s *Controller) pushServiceUpdates(events []krt.Event[*model.Service]) {
 	configsUpdated := sets.New[model.ConfigKey]()
+	oldPorts := map[model.ConfigKey]sets.Set[int]{}
 	for _, e := range events {
-		obj := e.Latest()
-		namespace, hostname, _ := strings.Cut(obj.Key, "/")
-
-		configsUpdated.Insert(model.ConfigKey{
-			Kind:      kind.ServiceEntry,
-			Name:      hostname,
-			Namespace: namespace,
-		})
+		for _, svc := range e.Items() {
+			configsUpdated.Insert(model.ConfigKey{Kind: kind.ServiceEntry, Name: string(svc.Hostname), Namespace: svc.Attributes.Namespace})
+		}
+		if e.Old != nil {
+			old := *e.Old
+			key := model.ConfigKey{Kind: kind.ServiceEntry, Name: string(old.Hostname), Namespace: old.Attributes.Namespace}
+			if ports := oldPorts[key]; ports != nil {
+				ports.Merge(old.Ports.Numbers())
+			} else {
+				oldPorts[key] = old.Ports.Numbers()
+			}
+		}
+	}
+	var deletedClusters map[model.ConfigKey]sets.String
+	for key := range configsUpdated {
+		// A merged entry is deleted only when its last backing service is gone.
+		if s.outputs.ServicesByNamespaceHost.GetKey(key.Namespace+"/"+key.Name) != nil {
+			s.XdsUpdater.SvcUpdate(s.shard, key.Name, key.Namespace, model.EventAdd)
+			continue
+		}
 		// endpoint shards of deleted services are cleaned up by pushServiceEndpointUpdates
-		if e.Event != controllers.EventDelete {
-			s.XdsUpdater.SvcUpdate(s.shard, hostname, namespace, model.Event(e.Event))
+		if ports := oldPorts[key]; len(ports) > 0 {
+			if deletedClusters == nil {
+				deletedClusters = make(map[model.ConfigKey]sets.String)
+			}
+			deletedClusters[key] = model.OutboundClusterNames(host.Name(key.Name), ports)
 		}
 	}
 	if len(configsUpdated) > 0 {
 		s.XdsUpdater.ConfigUpdate(&model.PushRequest{
-			ConfigsUpdated: configsUpdated,
-			Reason:         model.NewReasonStats(model.ServiceUpdate),
+			ConfigsUpdated:  configsUpdated,
+			DeletedClusters: deletedClusters,
+			Reason:          model.NewReasonStats(model.ServiceUpdate),
 		})
 	}
 }

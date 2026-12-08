@@ -40,6 +40,7 @@ import (
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
@@ -51,6 +52,7 @@ import (
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
+	"istio.io/istio/pkg/util/sets"
 )
 
 func createConfigs(configs []*config.Config, store model.ConfigStore, t testing.TB) {
@@ -250,13 +252,13 @@ func TestServiceEndpointDeletionHandlers(t *testing.T) {
 			fx.AssertEmpty(t, 0)
 		})
 	}
-	t.Run("service handler pushes deleted index buckets", func(t *testing.T) {
+	t.Run("service handler pushes deleted hosts", func(t *testing.T) {
 		fx := xdsfake.NewFakeXDS()
-		sd := &Controller{XdsUpdater: fx}
-		bucket := krt.IndexObject[string, *model.Service]{Key: namespace + "/" + hostname}
-		sd.pushServiceUpdates([]krt.Event[krt.IndexObject[string, *model.Service]]{{
+		sd := &Controller{XdsUpdater: fx, outputs: Outputs{ServicesByNamespaceHost: servicesByNamespaceHost()}}
+		svc := &model.Service{Hostname: hostname, Attributes: model.ServiceAttributes{Namespace: namespace}}
+		sd.pushServiceUpdates([]krt.Event[*model.Service]{{
 			Event: controllers.EventDelete,
-			Old:   &bucket,
+			Old:   &svc,
 		}})
 		assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "xds", ID: hostname, Reason: model.NewReasonStats(model.ServiceUpdate)})
 		fx.AssertEmpty(t, 0)
@@ -3388,4 +3390,51 @@ func servicesDiff(os []*model.Service, ns []*model.Service) ([]*model.Service, [
 	deleted = maps.Values(oldServiceHosts)
 
 	return added, deleted, updated, unchanged
+}
+
+type pushRecorder struct {
+	model.XDSUpdater
+	requests *[]*model.PushRequest
+}
+
+func (r pushRecorder) ConfigUpdate(req *model.PushRequest) { *r.requests = append(*r.requests, req) }
+
+func (r pushRecorder) SvcUpdate(model.ShardKey, string, string, model.Event) {}
+
+func servicesByNamespaceHost(services ...*model.Service) krt.IndexCollection[string, *model.Service] {
+	return krt.NewIndex(krt.NewStaticCollection(nil, services), "namespaceHost", func(svc *model.Service) []string {
+		return []string{svc.Attributes.Namespace + "/" + string(svc.Hostname)}
+	}).AsCollection()
+}
+
+func TestPushServiceUpdatesDeletedClusters(t *testing.T) {
+	service := func(hostname string, port int) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(hostname),
+			Ports:      model.PortList{{Port: port}},
+			Attributes: model.ServiceAttributes{Namespace: "ns"},
+		}
+	}
+	deleted80, deleted8080, kept := service("deleted.com", 80), service("deleted.com", 8080), service("kept.com", 80)
+	keptOld := service("kept.com", 443)
+	var requests []*model.PushRequest
+	// The handler may run after the store is populated, so ports must come from the delete events themselves.
+	sd := &Controller{
+		XdsUpdater: pushRecorder{requests: &requests},
+		outputs:    Outputs{ServicesByNamespaceHost: servicesByNamespaceHost(kept)},
+	}
+	sd.pushServiceUpdates([]krt.Event[*model.Service]{
+		{Old: &deleted80, Event: controllers.EventDelete},
+		{Old: &deleted8080, Event: controllers.EventDelete},
+		{Old: &keptOld, New: &kept, Event: controllers.EventUpdate},
+	})
+
+	assert.Equal(t, len(requests), 1)
+	assert.Equal(t, requests[0].ConfigsUpdated, sets.New(
+		model.ConfigKey{Kind: kind.ServiceEntry, Name: "deleted.com", Namespace: "ns"},
+		model.ConfigKey{Kind: kind.ServiceEntry, Name: "kept.com", Namespace: "ns"},
+	))
+	assert.Equal(t, requests[0].DeletedClusters, map[model.ConfigKey]sets.String{
+		{Kind: kind.ServiceEntry, Name: "deleted.com", Namespace: "ns"}: model.OutboundClusterNames("deleted.com", sets.New(80, 8080)),
+	})
 }

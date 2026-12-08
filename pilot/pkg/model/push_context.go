@@ -383,6 +383,10 @@ type PushRequest struct {
 	// The kind of resources are defined in pkg/config/schemas.
 	ConfigsUpdated sets.Set[ConfigKey]
 
+	// DeletedClusters holds the default outbound cluster names of deleted services, built once per event, so late
+	// deletes are kept for proxies still watching them.
+	DeletedClusters map[ConfigKey]sets.String
+
 	AddressesUpdated sets.Set[string]
 
 	// WaypointsUpdated keeps track of the waypoints that the services/workloads behind the
@@ -538,6 +542,7 @@ func (pr *PushRequest) Merge(other *PushRequest) *PushRequest {
 	} else {
 		pr.ConfigsUpdated.Merge(other.ConfigsUpdated)
 	}
+	pr.DeletedClusters = mergeDeletedClusters(pr.DeletedClusters, other.DeletedClusters)
 
 	if pr.AddressesUpdated == nil {
 		pr.AddressesUpdated = other.AddressesUpdated
@@ -581,6 +586,8 @@ func (pr *PushRequest) CopyMerge(other *PushRequest) *PushRequest {
 		// Keep the most recent push context
 		Push: latestPushContext(pr.Push, other.Push),
 
+		DeletedClusters: mergeDeletedClusters(pr.DeletedClusters, other.DeletedClusters),
+
 		// Merge the two reasons. Note that we shouldn't deduplicate here, or we would under count
 		Reason: reason,
 	}
@@ -605,6 +612,23 @@ func (pr *PushRequest) CopyMerge(other *PushRequest) *PushRequest {
 		merged.WaypointsUpdated.Merge(other.WaypointsUpdated)
 	}
 
+	return merged
+}
+
+func mergeDeletedClusters(left, right map[ConfigKey]sets.String) map[ConfigKey]sets.String {
+	if len(left) == 0 {
+		return right
+	}
+	if len(right) == 0 {
+		return left
+	}
+	merged := maps.Clone(left)
+	for key, clusters := range right {
+		if previous := merged[key]; len(previous) > 0 {
+			clusters = previous.Union(clusters)
+		}
+		merged[key] = clusters
+	}
 	return merged
 }
 

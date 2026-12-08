@@ -15,8 +15,6 @@
 package xds
 
 import (
-	"strings"
-
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
@@ -58,7 +56,7 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 				continue
 			}
 		}
-		if staleClusterKey(proxy, config, req.Push) {
+		if staleClusterKey(proxy, config, req.Push, req.DeletedClusters[config]) {
 			relevantUpdates.Insert(config)
 			continue
 		}
@@ -149,10 +147,11 @@ func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.
 		!push.ServiceAttachedToGateway(config.Name, config.Namespace, proxy)
 }
 
-// staleClusterKey reports whether the proxy still watches CDS clusters for a deleted service's hostname.
-// The scan holds the proxy's read lock and runs only for deletion candidates, which should be infrequent.
-func staleClusterKey(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
-	if config.Kind != kind.ServiceEntry || push.ServiceIndex.HostnameAndNamespace[host.Name(config.Name)][config.Namespace] != nil {
+// staleClusterKey reports whether the proxy watches a default cluster of a deleted service. Both proxy scopes may
+// already have dropped the service by the time its delete key arrives.
+func staleClusterKey(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext, clusters sets.String) bool {
+	if config.Kind != kind.ServiceEntry || len(clusters) == 0 ||
+		push.ServiceIndex.HostnameAndNamespace[host.Name(config.Name)][config.Namespace] != nil {
 		return false
 	}
 	proxy.RLock()
@@ -161,8 +160,8 @@ func staleClusterKey(proxy *model.Proxy, config model.ConfigKey, push *model.Pus
 	if wr == nil {
 		return false
 	}
-	for name := range wr.ResourceNames {
-		if strings.HasSuffix(name, config.Name) && model.ParseSubsetKeyHostname(name) == config.Name {
+	for cluster := range clusters {
+		if wr.ResourceNames.Contains(cluster) {
 			return true
 		}
 	}

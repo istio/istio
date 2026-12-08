@@ -32,9 +32,11 @@ import (
 
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/keycertbundle"
+	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/server"
 	kubecontroller "istio.io/istio/pilot/pkg/serviceregistry/kube/controller"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/filewatcher"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/test"
@@ -42,6 +44,7 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/testcerts"
+	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/security/pkg/pki/util"
 )
 
@@ -674,6 +677,34 @@ func TestClearCRL(t *testing.T) {
 				currentCRL := s.istiodCertBundleWatcher.GetCRL()
 				return currentCRL != nil && len(currentCRL) == 0
 			}, "10s", "100ms").Should(BeTrue())
+		})
+	}
+}
+
+func TestServiceUpdatePushRequest(t *testing.T) {
+	service := &model.Service{
+		Hostname:   "catalog.default.svc.cluster.local",
+		Attributes: model.ServiceAttributes{Namespace: "default"},
+		Ports:      model.PortList{{Name: "http", Port: 80}, {Name: "https", Port: 8443}},
+	}
+	key := model.ConfigKey{Kind: kind.ServiceEntry, Name: "catalog.default.svc.cluster.local", Namespace: "default"}
+	for _, tt := range []struct {
+		name            string
+		event           model.Event
+		deletedClusters map[model.ConfigKey]sets.String
+	}{
+		{"delete", model.EventDelete, map[model.ConfigKey]sets.String{key: sets.New(
+			"outbound|80||catalog.default.svc.cluster.local", "outbound_.80_._.catalog.default.svc.cluster.local",
+			"outbound|8443||catalog.default.svc.cluster.local", "outbound_.8443_._.catalog.default.svc.cluster.local",
+		)}},
+		{"update", model.EventUpdate, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, serviceUpdatePushRequest(service, tt.event), &model.PushRequest{
+				ConfigsUpdated:  sets.New(key),
+				Reason:          model.NewReasonStats(model.ServiceUpdate),
+				DeletedClusters: tt.deletedClusters,
+			})
 		})
 	}
 }

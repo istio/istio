@@ -68,6 +68,7 @@ func TestMergeUpdateRequest(t *testing.T) {
 	push1 := &PushContext{ProxyStatus: make(map[string]map[string]ProxyPushStatus)}
 	olderPush, newerPush := NewPushContext(), NewPushContext()
 	olderPush.PushVersion, newerPush.PushVersion = "older", "newer"
+	deleted := ConfigKey{Kind: kind.ServiceEntry, Name: "example.com", Namespace: "ns1"}
 
 	var t0 time.Time
 	t1 := t0.Add(time.Minute)
@@ -120,6 +121,12 @@ func TestMergeUpdateRequest(t *testing.T) {
 				Reason: NewReasonStats(ServiceUpdate, ServiceUpdate, EndpointUpdate),
 				Forced: true,
 			},
+		},
+		{
+			"merge clusters for the same deleted service",
+			&PushRequest{DeletedClusters: map[ConfigKey]sets.String{deleted: sets.New("outbound|80||example.com")}},
+			&PushRequest{DeletedClusters: map[ConfigKey]sets.String{deleted: sets.New("outbound|443||example.com")}},
+			PushRequest{DeletedClusters: map[ConfigKey]sets.String{deleted: sets.New("outbound|80||example.com", "outbound|443||example.com")}},
 		},
 		{
 			"keep newer push context",

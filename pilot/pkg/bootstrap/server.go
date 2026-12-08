@@ -951,18 +951,25 @@ func (s *Server) cachesSynced() bool {
 	return true
 }
 
+func serviceUpdatePushRequest(service *model.Service, event model.Event) *model.PushRequest {
+	key := model.ConfigKey{Kind: kind.ServiceEntry, Name: string(service.Hostname), Namespace: service.Attributes.Namespace}
+	request := &model.PushRequest{
+		ConfigsUpdated: sets.New(key),
+		Reason:         model.NewReasonStats(model.ServiceUpdate),
+	}
+	if event == model.EventDelete {
+		request.DeletedClusters = map[model.ConfigKey]sets.String{key: model.OutboundClusterNames(service.Hostname, service.Ports.Numbers())}
+	}
+	return request
+}
+
 // initRegistryEventHandlers sets up event handlers for config and service updates
 func (s *Server) initRegistryEventHandlers() {
 	log.Info("initializing registry event handlers")
 	// Flush cached discovery responses whenever services configuration change.
-	serviceHandler := func(prev, curr *model.Service, event model.Event) {
-		pushReq := &model.PushRequest{
-			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: string(curr.Hostname), Namespace: curr.Attributes.Namespace}),
-			Reason:         model.NewReasonStats(model.ServiceUpdate),
-		}
-		s.XDSServer.ConfigUpdate(pushReq)
-	}
-	s.ServiceController().AppendServiceHandler(serviceHandler)
+	s.ServiceController().AppendServiceHandler(func(_, curr *model.Service, event model.Event) {
+		s.XDSServer.ConfigUpdate(serviceUpdatePushRequest(curr, event))
+	})
 
 	if s.configController != nil {
 		configHandler := func(prev config.Config, curr config.Config, event model.Event) {
