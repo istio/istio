@@ -189,8 +189,9 @@ func (p *tagWatcher) notifyHandlers() {
 			// This isn't valid (except maybe for a short time during a transition), so log a warning
 			defaultTag := p.webhooks.Get(defaultTagMutatingWebhookName, "")
 			if defaultTag != nil {
-				log.Warnf("Default revision is %s, but there is a tag named 'default' pointing to revision %s. " +
-					"If using a default tag, do not set the default revision to a different value")
+				log.Warnf("Default revision is %s, but there is a tag named 'default' pointing to revision %s. "+
+					"If using a default tag, do not set the default revision to a different value",
+					p.revision, defaultTag.Labels[label.IoIstioRev.Name])
 			}
 		}
 	}
