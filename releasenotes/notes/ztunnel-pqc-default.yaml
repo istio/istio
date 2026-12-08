@@ -3,7 +3,7 @@ kind: feature
 area: security
 
 issue:
-  - https://github.com/istio/ztunnel/pull/2310
+  - https://github.com/istio/ztunnel/pull/2314
 
 releaseNotes:
   - |
