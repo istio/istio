@@ -14,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	typednetworking "k8s.io/client-go/kubernetes/typed/networking/v1beta1"
 
 	"istio.io/istio/pilot/pkg/features"
@@ -34,6 +36,11 @@ import (
 )
 
 var ipalog = log.RegisterScope("ambient-ipallocator", "ambient IP allocator")
+
+// This is the name of the ConfigMap used as a dummy parent for IPAddress
+// resources allocated for remote services. It ensure that the parentRef
+// used in the IPAddresses are a valid resource reference in this cluster.
+const remoteServiceIPParentConfigMap = "istio-remote-service-ip-parent"
 
 type clusterNetwork struct {
 	cluster cluster.ID
@@ -273,6 +280,8 @@ type IPAllocator struct {
 	ipAddressCollection   krt.Collection[*networking.IPAddress]
 	ipAddressWriter       kclient.Writer[*networking.IPAddress]
 	ipAddressClient       typednetworking.IPAddressInterface
+	configMapClient       typedcore.ConfigMapInterface
+	ipAddressParent       networking.ParentReference
 	serviceCidrCollection krt.Collection[*networking.ServiceCIDR]
 	v4Allocator           allocator
 	v6Allocator           allocator
@@ -302,9 +311,15 @@ func NewIPAllocator(client kube.Client, stop <-chan struct{}, mc *multicluster.C
 	clusterNetworks := ClusterNetworksCollection(mc, "istio-system", krt.NewOptionsBuilder(stop, "ClusterNetworks", nil))
 
 	ipallocator := IPAllocator{
-		ipAddressCollection:   krt.WrapClient(kclient.New[*networking.IPAddress](client), krt.WithStop(stop)),
-		ipAddressWriter:       kclient.NewWriteClient[*networking.IPAddress](client),
-		ipAddressClient:       client.Kube().NetworkingV1beta1().IPAddresses(),
+		ipAddressCollection: krt.WrapClient(kclient.New[*networking.IPAddress](client), krt.WithStop(stop)),
+		ipAddressWriter:     kclient.NewWriteClient[*networking.IPAddress](client),
+		ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
+		configMapClient:     client.Kube().CoreV1().ConfigMaps(meshConfig.Get().RootNamespace),
+		ipAddressParent: networking.ParentReference{
+			Resource:  "configmaps",
+			Namespace: meshConfig.Get().RootNamespace,
+			Name:      remoteServiceIPParentConfigMap,
+		},
 		serviceCidrCollection: krt.WrapClient(kclient.New[*networking.ServiceCIDR](client), krt.WithStop(stop)),
 		v4Allocator:           allocator{cidrIndex: make(map[netip.Prefix]int)},
 		v6Allocator:           allocator{cidrIndex: make(map[netip.Prefix]int)},
@@ -363,6 +378,16 @@ func (a *IPAllocator) Run(stop <-chan struct{}) {
 		a.queue.ShutDownEarly()
 		return
 	}
+	if err := wait.PollUntilContextCancel(wait.ContextForChannel(stop), time.Second, true, func(ctx context.Context) (bool, error) {
+		if err := a.ensureIPParentConfigMap(ctx); err != nil {
+			ipalog.Warnf("failed to ensure IPAddress parent ConfigMap: %v", err)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		a.queue.ShutDownEarly()
+		return
+	}
 	for _, cidr := range a.serviceCidrCollection.List() {
 		a.addServiceCIDR(cidr)
 	}
@@ -392,6 +417,26 @@ func (a *IPAllocator) Run(stop <-chan struct{}) {
 	ipalog.WithLabels("ipv4CIDRs", len(a.v4Allocator.cidrs), "ipv6CIDRs", len(a.v6Allocator.cidrs), "usedAddresses", len(a.usedAddresses)).Debug("starting IP allocator queue with warmed state")
 	a.queue.Run(stop)
 	_ = a.queue.WaitForClose(0)
+}
+
+func (a *IPAllocator) ensureIPParentConfigMap(ctx context.Context) error {
+	_, err := a.configMapClient.Get(ctx, a.ipAddressParent.Name, metav1.GetOptions{})
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	_, err = a.configMapClient.Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      a.ipAddressParent.Name,
+			Namespace: a.ipAddressParent.Namespace,
+		},
+	}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
 }
 
 func (a *IPAllocator) reconcile(item any) error {
@@ -692,13 +737,7 @@ func (a *IPAllocator) allocateFrom(pool *allocator, g *GlobalService) error {
 				},
 			},
 			Spec: networking.IPAddressSpec{
-				// An invalid parent for now...
-				ParentRef: &networking.ParentReference{
-					Group:     "",
-					Resource:  "services",
-					Namespace: g.service.Namespace,
-					Name:      g.service.Name,
-				},
+				ParentRef: ptr.Of(a.ipAddressParent),
 			},
 		})
 		if apierrors.IsAlreadyExists(err) {
