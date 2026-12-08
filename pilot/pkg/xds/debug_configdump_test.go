@@ -25,6 +25,7 @@ import (
 	wasmextensions "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/protobuf/proto"
+	anypb "google.golang.org/protobuf/types/known/anypb"
 
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
@@ -34,8 +35,13 @@ import (
 )
 
 // wasmPullCredential is the resolved content of a kubernetes.io/dockerconfigjson Secret, as istiod
-// places it into an ECDS resource so that istio-agent can pull the Wasm module.
-const wasmPullCredential = `{"auths":{"example.com":{"auth":"c2VjcmV0LXVzZXI6c2VjcmV0LXBhc3N3b3Jk"}}}`
+// places it into an ECDS resource so that istio-agent can pull the Wasm module. wasmPullAuth is the
+// registry credential inside it, and is what the dumped output is searched for: it is the only part
+// that survives JSON string escaping byte for byte.
+const (
+	wasmPullAuth       = "c2VjcmV0LXVzZXI6c2VjcmV0LXBhc3N3b3Jk"
+	wasmPullCredential = `{"auths":{"example.com":{"auth":"` + wasmPullAuth + `"}}}`
+)
 
 type fakeEcdsGenerator struct {
 	resources model.Resources
@@ -79,16 +85,30 @@ func ecdsResource(name string, filter proto.Message) *discovery.Resource {
 // have no permission to read the Secret itself.
 func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 	cases := []struct {
-		name   string
-		filter proto.Message
+		name string
+		// filter is the ECDS payload istiod generated, and pluginConfig reads the Wasm plugin
+		// config back out of the dumped resource so the redaction is asserted on the message
+		// rather than on its JSON, which escapes the angle brackets of the placeholder.
+		filter       proto.Message
+		pluginConfig func(*anypb.Any) (*wasmextensions.PluginConfig, error)
 	}{
 		{
 			name:   "http wasm filter",
 			filter: &httpwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.http-extension")},
+			pluginConfig: func(res *anypb.Any) (*wasmextensions.PluginConfig, error) {
+				w := &httpwasm.Wasm{}
+				err := res.UnmarshalTo(w)
+				return w.GetConfig(), err
+			},
 		},
 		{
 			name:   "network wasm filter",
 			filter: &networkwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.network-extension")},
+			pluginConfig: func(res *anypb.Any) (*wasmextensions.PluginConfig, error) {
+				w := &networkwasm.Wasm{}
+				err := res.UnmarshalTo(w)
+				return w.GetConfig(), err
+			},
 		},
 	}
 	for _, tt := range cases {
@@ -120,11 +140,16 @@ func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(dumped, wasmPullCredential) {
+			if strings.Contains(dumped, wasmPullAuth) {
 				t.Errorf("config dump leaked the Wasm image pull secret: %v", dumped)
 			}
-			if !strings.Contains(dumped, "<Redacted>") {
-				t.Errorf("config dump did not redact the Wasm image pull secret: %v", dumped)
+
+			cfg, err := tt.pluginConfig(got[0].GetResource())
+			if err != nil {
+				t.Fatalf("dumped resource is not a %T: %v", tt.filter, err)
+			}
+			if v := cfg.GetVmConfig().GetEnvironmentVariables().GetKeyValues()[model.WasmSecretEnv]; v != "<Redacted>" {
+				t.Errorf("config dump did not redact the Wasm image pull secret, got %q", v)
 			}
 		})
 	}
