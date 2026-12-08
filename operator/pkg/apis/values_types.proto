@@ -1079,7 +1079,22 @@ message PilotConfig {
   // The terminationMessagePolicy of the discovery container.
   string terminationMessagePolicy = 73;
 
-  string resourceGroup = 74;
+  // Selects which resources this release renders, so one istiod revision can be installed as one `shared`
+  // release plus several `workload` releases, for example one per zone.
+  ResourceGroup resourceGroup = 74;
+}
+
+// Selects which resources a release of the istiod or gateway chart renders.
+enum ResourceGroup {
+  // Render every resource, as a single release does.
+  default = 0;
+  // Render everything except the Deployment and HorizontalPodAutoscaler. The Service and
+  // PodDisruptionBudget select the pods of every `workload` release of the same revision.
+  shared = 1;
+  // Render only the Deployment and HorizontalPodAutoscaler, named after the release. The Deployment
+  // selector adds `app.kubernetes.io/instance: <release>`, so each HorizontalPodAutoscaler only
+  // counts the pods of its own release.
+  workload = 2;
 }
 
 // Configuration for the istiod PodDisruptionBudget.

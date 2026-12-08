@@ -61,7 +61,7 @@ istio.io/rev: {{ . | quote }}
 {{- end }}
 
 {{- define "gateway.serviceAccountName" -}}
-{{- if or .Values.serviceAccount.create (eq (include "gateway.resourceGroup" .) "workload") }}
+{{- if .Values.serviceAccount.create }}
 {{- .Values.serviceAccount.name | default (include "gateway.name" .)    }}
 {{- else }}
 {{- .Values.serviceAccount.name | default "default" }}

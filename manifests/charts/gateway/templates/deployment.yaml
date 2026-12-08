@@ -30,7 +30,10 @@ spec:
   selector:
     matchLabels:
       {{- include "gateway.selectorLabels" . | nindent 6 }}
-      {{- if and (eq (include "gateway.resourceGroup" .) "workload") (not (hasKey (.Values.selectorLabels | default dict) "app.kubernetes.io/instance")) }}
+      {{- if eq (include "gateway.resourceGroup" .) "workload" }}
+      {{- if hasKey (.Values.selectorLabels | default dict) "app.kubernetes.io/instance" }}
+      {{- fail "selectorLabels must not set app.kubernetes.io/instance when resourceGroup is workload, the chart sets it to the release name" }}
+      {{- end }}
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
       {{- end }}
   template:
