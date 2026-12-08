@@ -1271,7 +1271,7 @@ func (ps *PushContext) gatewayScope(proxy *Proxy) *SidecarScope {
 	scopes := ps.sidecarIndex.sidecarsForGatewaysByGatewayScope
 	baseKey := GatewayScopeKey{ProxyType: proxy.Type, Namespace: proxy.ConfigNamespace}
 	var attached []*Service
-	if proxy.Type == Waypoint && !proxy.IsAmbientEastWestGateway() {
+	if features.FilterWaypointConfig && proxy.Type == Waypoint && !proxy.IsAmbientEastWestGateway() {
 		var id string
 		if id, attached = ps.waypointScopeServices(proxy); id != "" {
 			baseKey.Waypoint = id

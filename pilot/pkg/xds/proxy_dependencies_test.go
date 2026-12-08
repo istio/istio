@@ -1639,6 +1639,12 @@ func TestWaypointSkipsPushForUnrelatedService(t *testing.T) {
 	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(endpoints)})
 	assert.Equal(t, needsPush, false)
 
+	// The filter can be turned off to push every update.
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated))})
+	assert.Equal(t, needsPush, true)
+	test.SetForTest(t, &features.FilterWaypointConfig, true)
+
 	// A service attached from another namespace is outside the scope but its endpoints still matter.
 	remote := model.ConfigKey{Kind: kind.Endpoints, Name: "remote.other.svc.cluster.local", Namespace: "other"}
 	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(remote)})

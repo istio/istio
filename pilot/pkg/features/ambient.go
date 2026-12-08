@@ -98,6 +98,11 @@ var (
 			"and are skipped entirely for sidecar and gateway proxies. If disabled, every Address update triggers a "+
 			"full LDS/CDS/EDS push to all waypoints and an RDS push to all proxies.").Get()
 
+	FilterWaypointConfig = env.Register("PILOT_FILTER_WAYPOINT_CONFIG", true,
+		"If enabled, a waypoint's config scope holds only its attached services and the services they reference, "+
+			"and updates for other services are not pushed to it. If disabled, a waypoint sees every service visible "+
+			"to its namespace and receives every update.").Get()
+
 	EnableWdsDryRunAuthzPol = registerAmbient("AMBIENT_ENABLE_DRY_RUN_AUTHORIZATION_POLICY", false, false,
 		"If enabled, ztunnel will be configured with dry-run authorizationPolicies. "+
 			"Ensure ztunnel is 1.29 or above before enabling this feature. "+

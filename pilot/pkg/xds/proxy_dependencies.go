@@ -167,7 +167,7 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 		return req, true
 	}
 
-	if proxy.IsWaypointProxy() && !proxy.IsAmbientEastWestGateway() {
+	if features.FilterWaypointConfig && proxy.IsWaypointProxy() && !proxy.IsAmbientEastWestGateway() {
 		return filterWaypointUpdates(proxy, req)
 	}
 	if proxy.IsWaypointProxy() || proxy.IsZTunnel() || proxy.IsAgentgateway() {

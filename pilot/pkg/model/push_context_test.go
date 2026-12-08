@@ -4804,6 +4804,16 @@ func TestWaypointSidecarScopeOnlyHoldsAttachedServices(t *testing.T) {
 	}
 	assert.Equal(t, got, sets.New(attached.Hostname, routedTo.Hostname, waypointSvc.Hostname, unrelated.Hostname))
 	assert.Equal(t, proxy.SidecarScope == proxy2.SidecarScope, false)
+
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	proxy3 := &Proxy{
+		Type:            Waypoint,
+		ConfigNamespace: "team-a",
+		ServiceTargets:  []ServiceTarget{{Service: waypointSvc}},
+		Metadata:        &NodeMetadata{},
+	}
+	proxy3.SetSidecarScope(ps)
+	assert.Equal(t, len(proxy3.SidecarScope.Services()), len(all))
 }
 
 func TestReferencedDestinationsMatchesWildcardHosts(t *testing.T) {
