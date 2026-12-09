@@ -16,6 +16,8 @@ package cache
 
 import (
 	"bytes"
+	"crypto/mldsa"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -1550,6 +1552,47 @@ func TestResolveSymlink(t *testing.T) {
 					require.NoError(t, err)
 					require.False(t, fileInfo.Mode()&os.ModeSymlink != 0, "Resolved path should not be a symlink")
 				}
+			}
+		})
+	}
+}
+
+func TestWorkloadAgentGenerateSecretKeyAlgorithm(t *testing.T) {
+	tests := []struct {
+		name    string
+		options security.Options
+		wantML  bool
+	}{
+		{name: "ml-dsa-65", options: security.Options{WorkloadKeyAlgorithm: "ML_DSA_65", Pkcs8Keys: true}, wantML: true},
+		{name: "empty keeps legacy", options: security.Options{WorkloadRSAKeySize: 2048}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeCACli, err := mock.NewMockCAClient(time.Hour, true)
+			if err != nil {
+				t.Fatalf("Error creating Mock CA client: %v", err)
+			}
+
+			sc := createCache(t, fakeCACli, func(resourceName string) {}, tt.options)
+			secret, err := sc.GenerateSecret(security.WorkloadKeyCertResourceName)
+			if err != nil {
+				t.Fatalf("Failed to get secrets: %v", err)
+			}
+
+			key, err := pkiutil.ParsePemEncodedKey(secret.PrivateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, isML := key.(*mldsa.PrivateKey)
+			_, isRSA := key.(*rsa.PrivateKey)
+			if tt.wantML && !isML {
+				t.Fatalf("want ML-DSA key, got %T", key)
+			}
+
+			if !tt.wantML && !isRSA {
+				t.Fatalf("want RSA key, got %T", key)
 			}
 		})
 	}
