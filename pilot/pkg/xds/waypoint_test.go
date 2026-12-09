@@ -29,6 +29,7 @@ import (
 	upstream "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"istio.io/api/label"
@@ -1681,6 +1682,47 @@ spec:
 	assertSourceIPMatching(t, xdstest.ExtractListener("main_internal", listeners), true)
 	assertSourceIPMatching(t, xdstest.ExtractListener(model.VirtualInboundListenerName, listeners), false)
 	assertPeerIPFilterState(t, xdstest.ExtractListener("connect_terminate", listeners))
+}
+
+func TestWaypointInboundHBONEWindowSizes(t *testing.T) {
+	// Outbound settings must not affect the inbound listener.
+	test.SetForTest(t, &features.HBONEInitialStreamWindowSize, wrapperspb.UInt32(2<<20))
+	test.SetForTest(t, &features.HBONEInitialConnectionWindowSize, wrapperspb.UInt32(32<<20))
+
+	type windowSizes struct {
+		Stream     *wrapperspb.UInt32Value
+		Connection *wrapperspb.UInt32Value
+	}
+	for _, tc := range []struct {
+		name string
+		want windowSizes
+	}{
+		{name: "unset"},
+		{name: "configured", want: windowSizes{
+			Stream:     wrapperspb.UInt32(1 << 20),
+			Connection: wrapperspb.UInt32(24 << 20),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.HBONEInboundInitialStreamWindowSize, tc.want.Stream)
+			test.SetForTest(t, &features.HBONEInboundInitialConnectionWindowSize, tc.want.Connection)
+
+			d, proxy := setupWaypointTest(t, waypointGateway, waypointSvc, waypointInstance)
+			l := xdstest.ExtractListener("connect_terminate", d.Listeners(proxy))
+			chain := xdstest.ExtractFilterChain("default", l)
+			if chain == nil {
+				t.Fatal("missing default filter chain on connect_terminate")
+			}
+			options := xdstest.ExtractHTTPConnectionManager(t, chain).GetHttp2ProtocolOptions()
+			if options == nil {
+				t.Fatal("missing HTTP/2 options on connect_terminate")
+			}
+			assert.Equal(t, windowSizes{
+				Stream:     options.GetInitialStreamWindowSize(),
+				Connection: options.GetInitialConnectionWindowSize(),
+			}, tc.want)
+		})
+	}
 }
 
 func TestWaypointConnectOriginateHasHTTP2Keepalive(t *testing.T) {
