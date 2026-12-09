@@ -929,7 +929,7 @@ func (lb *ListenerBuilder) buildWaypointHTTPFilters(svc *model.Service) (pre []*
 		pre = append(pre, buildSetTLSFilterExchangeHTTPFilter())
 	}
 	// Separate RBAC filters which can be overridden by per-route configuration,
-	// so they are ran after filters which may clear the route cache. Per-route
+	// so they are run after filters which may clear the route cache. Per-route
 	// ALLOW/DENY configuration must have an RBAC filter to override, thus when
 	// no listener-scoped ALLOW or DENY RBAC filters exist, we have to create
 	// an empty RBAC filter to allow per-route overrides.
