@@ -552,7 +552,7 @@ func (lb *ListenerBuilder) buildSidecarOutboundListeners(node *model.Proxy,
 							// so services with no usable endpoints do no work. getConfigsForHost never returns
 							// nil, so a nil field means "not yet computed". Network filters are likewise built once.
 							if listenerOpts.precomputedTCPConfigs == nil {
-								listenerOpts.precomputedTCPConfigs = getConfigsForHost("", service.Hostname, virtualServices)
+								listenerOpts.precomputedTCPConfigs = getConfigsForHost(node.ConfigNamespace, service, virtualServices)
 								listenerOpts.precomputedNetworkFilters = &precomputedNetworkFilters{lb: lb, filters: map[networkFiltersKey][]*listener.Filter{}}
 							}
 
@@ -831,9 +831,7 @@ func buildSidecarOutboundTCPListenerOpts(opts outboundListenerOpts, virtualServi
 		// all pods of a headless service); avoid redoing the host-matching scan here.
 		svcConfigs = opts.precomputedTCPConfigs
 	case opts.service != nil:
-		// Do not filter namespace for now.
-		// TODO(https://github.com/istio/istio/issues/46146) we may need to, or something more sophisticated
-		svcConfigs = getConfigsForHost("", opts.service.Hostname, virtualServices)
+		svcConfigs = getConfigsForHost(opts.proxy.ConfigNamespace, opts.service, virtualServices)
 	default:
 		svcConfigs = virtualServices
 	}
