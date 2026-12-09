@@ -44,6 +44,7 @@ import (
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/pkg/workloadapi"
 )
 
 func TestGatewayBackendClientCredentialEDS(t *testing.T) {
@@ -1631,4 +1632,166 @@ spec:
 		req, _ := DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: cg.PushContext(), ConfigsUpdated: sets.New(inScope)})
 		assert.Equal(t, req.ConfigsUpdated, sets.New(inScope), fmt.Sprintf("sent=%v", sent))
 	}
+}
+
+type attachedServicesIndex struct {
+	model.NoopAmbientIndexes
+	attached []*model.ServiceInfo
+}
+
+func (a attachedServicesIndex) ServicesForWaypoint(model.WaypointKey) []*model.ServiceInfo {
+	return a.attached
+}
+
+func TestWaypointSkipsPushForUnrelatedService(t *testing.T) {
+	svc := func(name string) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(name + ".backend.svc.cluster.local"),
+			Attributes: model.ServiceAttributes{Name: name, Namespace: "backend", ExportTo: sets.New(visibility.Public)},
+		}
+	}
+	attached, unrelated, waypointSvc := svc("attached"), svc("unrelated"), svc("waypoint")
+	cg := core.NewConfigGenTest(t, core.TestOptions{Services: []*model.Service{attached, unrelated, waypointSvc}})
+	env := cg.Env()
+	env.AmbientIndexes = attachedServicesIndex{attached: []*model.ServiceInfo{{
+		Service: &workloadapi.Service{Namespace: "backend", Hostname: attached.Hostname.String()},
+	}}}
+	push := model.NewPushContext()
+	push.InitContext(env, nil, nil)
+
+	proxy := &model.Proxy{
+		Type:             model.Waypoint,
+		ConfigNamespace:  "backend",
+		Metadata:         &model.NodeMetadata{},
+		ServiceTargets:   []model.ServiceTarget{{Service: waypointSvc}},
+		WatchedResources: map[string]*model.WatchedResource{},
+	}
+	proxy.SetSidecarScope(push)
+
+	serviceKey := func(s *model.Service) model.ConfigKey {
+		return model.ConfigKey{Kind: kind.ServiceEntry, Name: s.Hostname.String(), Namespace: "backend"}
+	}
+	_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated))})
+	assert.Equal(t, needsPush, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(attached))})
+	assert.Equal(t, needsPush, true)
+
+	for name, req := range map[string]*model.PushRequest{
+		"own service": {ConfigsUpdated: sets.New(serviceKey(waypointSvc))},
+		"other kind": {ConfigsUpdated: sets.New(
+			serviceKey(unrelated), model.ConfigKey{Kind: kind.AuthorizationPolicy, Name: "p", Namespace: "other"},
+		)},
+		"no config keys": {},
+	} {
+		req.Push = push
+		_, needsPush := DefaultProxyNeedsPush(proxy, req)
+		assert.Equal(t, needsPush, true, name)
+	}
+	// Address updates keep the push only for waypoints that watch workloads.
+	addrReq := &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated)), AddressesUpdated: sets.New("addr")}
+	_, needsPush = DefaultProxyNeedsPush(proxy, addrReq)
+	assert.Equal(t, needsPush, false)
+	proxy.NewWatchedResource(v3.WorkloadType, nil)
+	_, needsPush = DefaultProxyNeedsPush(proxy, addrReq)
+	assert.Equal(t, needsPush, true)
+	proxy.DeleteWatchedResource(v3.WorkloadType)
+
+	// Irrelevant keys are dropped from the request so per-type generators do not push for them.
+	filtered, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+		Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated), serviceKey(attached)),
+	})
+	assert.Equal(t, needsPush, true)
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(serviceKey(attached)))
+
+	// A real Service add also carries an Address key; only the waypoints it is attached to need the push.
+	test.SetForTest(t, &features.ScopedAddressPushes, true)
+	addressKey := model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/unrelated"}
+	for name, tt := range map[string]struct {
+		waypoints sets.Set[model.WaypointReference]
+		want      bool
+	}{
+		"attached elsewhere": {sets.New(model.WaypointReference{Namespace: "other", Hostname: "waypoint.other.svc.cluster.local"}), false},
+		"unattached":         {nil, false},
+		"attached here":      {sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}), true},
+	} {
+		_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+			Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated), addressKey), WaypointsUpdated: tt.waypoints,
+		})
+		assert.Equal(t, needsPush, tt.want, name)
+	}
+	endpoints := model.ConfigKey{Kind: kind.Endpoints, Name: unrelated.Hostname.String(), Namespace: "backend"}
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(endpoints)})
+	assert.Equal(t, needsPush, false)
+
+	// The filter can be turned off to push every update.
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated))})
+	assert.Equal(t, needsPush, true)
+	test.SetForTest(t, &features.FilterWaypointConfig, true)
+
+	// A service attached from another namespace is outside the scope but its endpoints still matter.
+	remote := model.ConfigKey{Kind: kind.Endpoints, Name: "remote.other.svc.cluster.local", Namespace: "other"}
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(remote)})
+	assert.Equal(t, needsPush, false)
+	env.AmbientIndexes = attachedServicesIndex{attached: []*model.ServiceInfo{
+		{Service: &workloadapi.Service{Namespace: "backend", Hostname: attached.Hostname.String()}},
+		{Service: &workloadapi.Service{Namespace: "other", Hostname: "remote.other.svc.cluster.local"}},
+	}}
+	remotePush := model.NewPushContext()
+	remotePush.InitContext(env, nil, nil)
+	proxy.SetSidecarScope(remotePush)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: remotePush, ConfigsUpdated: sets.New(remote)})
+	assert.Equal(t, needsPush, true)
+}
+
+func TestWaypointScopeFollowsAttachment(t *testing.T) {
+	svc := func(name string) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(name + ".backend.svc.cluster.local"),
+			Attributes: model.ServiceAttributes{Name: name, Namespace: "backend", ExportTo: sets.New(visibility.Public)},
+		}
+	}
+	first, second, waypointSvc := svc("first"), svc("second"), svc("waypoint")
+	cg := core.NewConfigGenTest(t, core.TestOptions{Services: []*model.Service{first, second, waypointSvc}})
+	env := cg.Env()
+	info := func(s *model.Service) *model.ServiceInfo {
+		return &model.ServiceInfo{Service: &workloadapi.Service{Namespace: "backend", Hostname: s.Hostname.String()}}
+	}
+	newPush := func(attached ...*model.ServiceInfo) *model.PushContext {
+		env.AmbientIndexes = attachedServicesIndex{attached: attached}
+		push := model.NewPushContext()
+		push.InitContext(env, nil, nil)
+		return push
+	}
+	proxy := &model.Proxy{
+		Type:            model.Waypoint,
+		ConfigNamespace: "backend",
+		Metadata:        &model.NodeMetadata{},
+		XdsNode:         &envoycore.Node{},
+		ServiceTargets:  []model.ServiceTarget{{Service: waypointSvc}},
+	}
+	server := &DiscoveryServer{Env: env}
+	push := newPush(info(first))
+	proxy.LastPushContext = push
+	proxy.SetSidecarScope(push)
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
+
+	// Attaching a service, for example through a namespace label, only produces an Address update.
+	push = newPush(info(first), info(second))
+	server.computeProxyState(proxy, &model.PushRequest{
+		Push:             push,
+		ConfigsUpdated:   sets.New(model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/second"}),
+		WaypointsUpdated: sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}),
+	})
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) != nil, true)
+
+	// Detaching it records the waypoint it left, and the scope drops it again.
+	push = newPush(info(first))
+	server.computeProxyState(proxy, &model.PushRequest{
+		Push:             push,
+		ConfigsUpdated:   sets.New(model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/second"}),
+		WaypointsUpdated: sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}),
+	})
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
+	assert.Equal(t, proxy.SidecarScope.GetService(first.Hostname) != nil, true)
 }
