@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63251
+releaseNotes:
+  - |
+    **Fixed** an issue where a mesh `TCPRoute` or `TLSRoute` attached to a Service in a different namespace was
+    applied to sidecars in all namespaces, which could black-hole traffic to that Service for unrelated clients.
+    Such consumer routes now only apply to sidecars in the route's own namespace, consistent with `HTTPRoute`.
