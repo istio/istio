@@ -98,10 +98,10 @@ func TestIPAllocatorReconcileServiceCIDR(t *testing.T) {
 			t.Cleanup(client.Shutdown)
 			ipallocator := &IPAllocator{
 				ipAddressWriter: kclient.NewWriteClient[*networking.IPAddress](client),
-				v4Allocator:    allocator{cidrIndex: make(map[netip.Prefix]int)},
-				v6Allocator:    allocator{cidrIndex: make(map[netip.Prefix]int)},
-				usedAddresses:  make(map[netip.Addr]bool),
-				globalServices: krt.NewStaticCollection[GlobalService](nil, nil, krt.WithStop(test.NewStop(t))),
+				v4Allocator:     allocator{cidrIndex: make(map[netip.Prefix]int)},
+				v6Allocator:     allocator{cidrIndex: make(map[netip.Prefix]int)},
+				usedAddresses:   make(map[netip.Addr]bool),
+				globalServices:  krt.NewStaticCollection[GlobalService](nil, nil, krt.WithStop(test.NewStop(t))),
 			}
 			assert.NoError(t, ipallocator.reconcile(&tt.events))
 			allocationError := ipallocator.allocate(&GlobalService{
@@ -173,10 +173,10 @@ func TestIPAllocatorReconcileIPAddress(t *testing.T) {
 			t.Cleanup(client.Shutdown)
 			ipallocator := &IPAllocator{
 				ipAddressWriter: kclient.NewWriteClient[*networking.IPAddress](client),
-				v4Allocator:    allocator{cidrIndex: make(map[netip.Prefix]int)},
-				v6Allocator:    allocator{cidrIndex: make(map[netip.Prefix]int)},
-				usedAddresses:  make(map[netip.Addr]bool),
-				globalServices: krt.NewStaticCollection[GlobalService](nil, nil, krt.WithStop(test.NewStop(t))),
+				v4Allocator:     allocator{cidrIndex: make(map[netip.Prefix]int)},
+				v6Allocator:     allocator{cidrIndex: make(map[netip.Prefix]int)},
+				usedAddresses:   make(map[netip.Addr]bool),
+				globalServices:  krt.NewStaticCollection[GlobalService](nil, nil, krt.WithStop(test.NewStop(t))),
 			}
 			ipallocator.addServiceCIDR(&networking.ServiceCIDR{Spec: networking.ServiceCIDRSpec{CIDRs: []string{"10.0.0.0/24", "fd00::/120"}}})
 			assert.NoError(t, ipallocator.reconcile(&tt.events))

@@ -32,21 +32,19 @@ import (
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	typednetworking "k8s.io/client-go/kubernetes/typed/networking/v1beta1"
 
+	"istio.io/api/label"
 	"istio.io/istio/pilot/pkg/features"
+	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
+	"istio.io/istio/pkg/kube/multicluster"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/network"
-
-	"istio.io/api/label"
-	"istio.io/istio/pkg/kube/multicluster"
 	"istio.io/istio/pkg/ptr"
-
-	"istio.io/istio/pilot/pkg/model"
 )
 
 var ipalog = log.RegisterScope("ambient-ipallocator", "ambient IP allocator")

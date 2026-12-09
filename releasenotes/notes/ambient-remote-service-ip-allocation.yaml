@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+issue: []
+releaseNotes:
+  - |
+    **Added** automatic IP address allocation for remote global services in ambient
+    multicluster deployments, using Kubernetes `IPAddress` resources to provide
+    stable service addresses across networks.
+    Set `AMBIENT_ENABLE_REMOTE_SERVICE_IP_ALLOCATION=true` on Istiod to enable this
+    feature (disabled by default). `AMBIENT_REMOTE_SERVICE_IP_RETIREMENT_TIMEOUT`
+    controls how long retired addresses remain reserved before deletion (for
+    example, `24h`); its default of `0` disables automatic deletion.
