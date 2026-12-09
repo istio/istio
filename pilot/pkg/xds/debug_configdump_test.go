@@ -90,11 +90,14 @@ func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 		// config back out of the dumped resource so the redaction is asserted on the message
 		// rather than on its JSON, which escapes the angle brackets of the placeholder.
 		filter       proto.Message
+		wantName     string
 		pluginConfig func(*anypb.Any) (*wasmextensions.PluginConfig, error)
 	}{
 		{
-			name:   "http wasm filter",
-			filter: &httpwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.http-extension")},
+			// HTTP filters have always been dumped as a bare Wasm filter named after the plugin.
+			name:     "http wasm filter",
+			filter:   &httpwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.http-extension")},
+			wantName: "default.http-extension",
 			pluginConfig: func(res *anypb.Any) (*wasmextensions.PluginConfig, error) {
 				w := &httpwasm.Wasm{}
 				err := res.UnmarshalTo(w)
@@ -102,11 +105,18 @@ func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 			},
 		},
 		{
-			name:   "network wasm filter",
-			filter: &networkwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.network-extension")},
+			// Network filters keep the TypedExtensionConfig shape and the generated resource
+			// name they had before the redaction was extended to them.
+			name:     "network wasm filter",
+			filter:   &networkwasm.Wasm{Config: wasmPluginConfigWithPullSecret("default.network-extension")},
+			wantName: "default.extension",
 			pluginConfig: func(res *anypb.Any) (*wasmextensions.PluginConfig, error) {
+				tce := &core.TypedExtensionConfig{}
+				if err := res.UnmarshalTo(tce); err != nil {
+					return nil, err
+				}
 				w := &networkwasm.Wasm{}
-				err := res.UnmarshalTo(w)
+				err := tce.GetTypedConfig().UnmarshalTo(w)
 				return w.GetConfig(), err
 			},
 		},
@@ -136,6 +146,10 @@ func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 				t.Fatalf("got %d extension config resources, want 1", len(got))
 			}
 
+			if got[0].GetName() != tt.wantName {
+				t.Errorf("dumped resource name is %q, want %q", got[0].GetName(), tt.wantName)
+			}
+
 			dumped, err := protomarshal.ToJSON(got[0].GetResource())
 			if err != nil {
 				t.Fatal(err)
@@ -152,5 +166,39 @@ func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 				t.Errorf("config dump did not redact the Wasm image pull secret, got %q", v)
 			}
 		})
+	}
+}
+
+// TestConfigDumpExtensionWithoutTypedConfig covers an ECDS resource with no typed config, which an
+// EnvoyFilter can produce: the type switch must not dereference it, and the resource is dumped as
+// generated.
+func TestConfigDumpExtensionWithoutTypedConfig(t *testing.T) {
+	s := &DiscoveryServer{}
+	con := newConnection("", &fakeStream{})
+	con.SetID("proxy")
+	con.proxy = &model.Proxy{
+		Metadata: &model.NodeMetadata{},
+		WatchedResources: map[string]*model.WatchedResource{
+			v3.ExtensionConfigurationType: {
+				TypeUrl:       v3.ExtensionConfigurationType,
+				ResourceNames: sets.New("default.extension"),
+			},
+		},
+		XdsResourceGenerator: fakeEcdsGenerator{
+			resources: model.Resources{{
+				Name:     "default.extension",
+				Resource: protoconv.MessageToAny(&core.TypedExtensionConfig{Name: "default.extension"}),
+			}},
+		},
+	}
+
+	dumps := s.getConfigDumpByResourceType(con, &model.PushRequest{Start: time.Now(), Forced: true},
+		[]string{v3.ExtensionConfigurationType})
+	got := dumps[v3.ExtensionConfigurationType]
+	if len(got) != 1 {
+		t.Fatalf("got %d extension config resources, want 1", len(got))
+	}
+	if got[0].GetName() != "default.extension" {
+		t.Errorf("dumped resource name is %q, want %q", got[0].GetName(), "default.extension")
 	}
 }

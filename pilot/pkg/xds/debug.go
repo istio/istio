@@ -744,10 +744,10 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 						continue
 					}
 
-					switch tce.TypedConfig.TypeUrl {
+					switch tce.GetTypedConfig().GetTypeUrl() {
 					case xds.WasmHTTPFilterType:
 						w := &httpwasm.Wasm{}
-						if err := tce.TypedConfig.UnmarshalTo(w); err != nil {
+						if err := tce.GetTypedConfig().UnmarshalTo(w); err != nil {
 							istiolog.Warnf("failed to unmarshal wasm filter: %v", err)
 							continue
 						}
@@ -759,15 +759,18 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 						})
 					case xds.WasmNetworkFilterType:
 						w := &networkwasm.Wasm{}
-						if err := tce.TypedConfig.UnmarshalTo(w); err != nil {
+						if err := tce.GetTypedConfig().UnmarshalTo(w); err != nil {
 							istiolog.Warnf("failed to unmarshal wasm filter: %v", err)
 							continue
 						}
-						// Redact Wasm secret env variable.
+						// Redact Wasm secret env variable. tce is a local copy, so the redacted
+						// filter is put back into it and dumped under the generated resource name,
+						// keeping the shape consumers already see for these entries.
 						redactWasmPullSecret(w.GetConfig())
+						tce.TypedConfig = protoconv.MessageToAny(w)
 						dumps[resourceType] = append(dumps[resourceType], &discoveryv3.Resource{
-							Name:     w.GetConfig().GetName(),
-							Resource: protoconv.MessageToAny(w),
+							Name:     rr.GetName(),
+							Resource: protoconv.MessageToAny(tce),
 						})
 					default:
 						dumps[resourceType] = append(dumps[resourceType], rr)
