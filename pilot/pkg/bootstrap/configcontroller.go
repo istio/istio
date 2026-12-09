@@ -358,10 +358,10 @@ func (s *Server) initConfigSources(args *PilotArgs) (err error) {
 			configController := memory.NewController(collections.Pilot, false)
 			configController.RegisterHasSyncedHandler(xdsMCP.HasSynced)
 			xdsMCP.Store = configController
-			err = xdsMCP.Run()
-			if err != nil {
-				return fmt.Errorf("MCP: failed running %v", err)
-			}
+			// The source may not be reachable yet (for example, it restarts together with istiod).
+			// Keep retrying in the background instead of failing startup; istiod does not become
+			// ready until the source has synced, as HasSynced is registered above.
+			xdsMCP.RunWithRetry()
 			s.ConfigStores = append(s.ConfigStores, configController)
 			log.Infof("Started XDS configSource %s", configSource.Address)
 		case Kubernetes:

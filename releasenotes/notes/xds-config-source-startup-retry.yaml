@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63271
+releaseNotes:
+- |
+  **Fixed** istiod exiting at startup when an `xds://` source in `meshConfig.configSources` is not reachable.
+  istiod now keeps retrying in the background and becomes ready once the source has synced, as it already
+  does when the source disconnects while istiod is running.
