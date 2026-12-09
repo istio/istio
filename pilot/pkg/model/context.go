@@ -425,6 +425,10 @@ type Proxy struct {
 	// Historically, the latest was used which can cause problems when computing whether a push is
 	// required, as the computed sidecar scope version would not monotonically increase.
 	LastPushContext *PushContext
+	// PrevPushContext is the value LastPushContext had before it was last replaced. Together with LastPushContext it
+	// lets a push decision consider both the current and the previous version of a config, for example an
+	// EnvoyFilter whose workloadSelector no longer selects this proxy. It is nil until LastPushContext has changed.
+	PrevPushContext *PushContext
 	// LastPushTime records the time of the last push. This is used in conjunction with
 	// LastPushContext; the XDS cache depends on knowing the time of the PushContext to determine if a
 	// key is stale or not.

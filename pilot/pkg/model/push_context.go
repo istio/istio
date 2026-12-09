@@ -2441,6 +2441,18 @@ func (ps *PushContext) getMatchedEnvoyFilters(proxy *Proxy, namespaces string) [
 	return matchedEnvoyFilters
 }
 
+// EnvoyFilterAttachesToProxy reports whether the named EnvoyFilter in this PushContext attaches to the proxy,
+// based on its namespace and workloadSelector. It is false if the EnvoyFilter does not exist in this PushContext.
+func (ps *PushContext) EnvoyFilterAttachesToProxy(proxy *Proxy, name, namespace string) bool {
+	matcher := PolicyMatcherForProxy(proxy).WithRootNamespace(ps.Mesh.GetRootNamespace())
+	for _, efw := range ps.envoyFiltersByNamespace[namespace] {
+		if efw.Name == name {
+			return matcher.ShouldAttachPolicy(gvk.EnvoyFilter, efw.NamespacedName(), efw)
+		}
+	}
+	return false
+}
+
 // HasEnvoyFilters checks if an EnvoyFilter exists with the given name at the given namespace.
 func (ps *PushContext) HasEnvoyFilters(name, namespace string) bool {
 	for _, efw := range ps.envoyFiltersByNamespace[namespace] {
