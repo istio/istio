@@ -17,6 +17,7 @@ package ra
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"fmt"
 	"strings"
 	"sync"
@@ -74,12 +75,18 @@ func (r *KubernetesRA) kubernetesSign(ctx context.Context, csrPEM []byte, caCert
 	} else {
 		certSigner = r.raOpts.CaSigner
 	}
-	usages := []cert.KeyUsage{
-		cert.UsageDigitalSignature,
-		cert.UsageKeyEncipherment,
-		cert.UsageServerAuth,
-		cert.UsageClientAuth,
+	csr, err := util.ParsePemEncodedCSR(csrPEM)
+	if err != nil {
+		return nil, raerror.NewError(raerror.CSRError, err)
 	}
+
+	usages := []cert.KeyUsage{cert.UsageDigitalSignature}
+	// ML-DSA keys are signature-only and cannot be used for key encipherment.
+	if _, isMLDSA := csr.PublicKey.(*mldsa.PublicKey); !isMLDSA {
+		usages = append(usages, cert.UsageKeyEncipherment)
+	}
+
+	usages = append(usages, cert.UsageServerAuth, cert.UsageClientAuth)
 	certChain, _, err := chiron.SignCSRK8s(ctx, r.csrInterface, csrPEM, certSigner, usages, "", caCertFile, true, false, requestedLifetime)
 	if err != nil {
 		return nil, raerror.NewError(raerror.CertGenError, err)

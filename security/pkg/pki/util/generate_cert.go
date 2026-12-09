@@ -22,7 +22,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -113,6 +113,40 @@ type CertOptions struct {
 
 	// Subjective Alternative Name values.
 	DNSNames string
+
+	// KeyAlgorithm selects the algorithm of the generated private key.
+	// If empty, the key is chosen from the legacy ECSigAlg, ECCCurve and RSAKeySize fields.
+	KeyAlgorithm KeyAlgorithm
+}
+
+// generateKey generates the private key selected by KeyAlgorithm, falling back to the
+// legacy ECSigAlg, ECCCurve and RSAKeySize fields when KeyAlgorithm is empty.
+func (options *CertOptions) generateKey() (crypto.Signer, error) {
+	if options.KeyAlgorithm != "" {
+		return options.KeyAlgorithm.GenerateKey()
+	}
+
+	if options.ECSigAlg != "" {
+		if options.ECSigAlg != EcdsaSigAlg {
+			return nil, errors.New("csr cert generation fails due to unsupported EC signature algorithm")
+		}
+
+		if options.ECCCurve == P384Curve {
+			return KeyAlgorithmECDSAP384.GenerateKey()
+		}
+
+		return KeyAlgorithmECDSAP256.GenerateKey()
+	}
+
+	if options.RSAKeySize < MinimumRsaKeySize {
+		return nil, fmt.Errorf("requested key size does not meet the minimum required size of %d (requested: %d)", MinimumRsaKeySize, options.RSAKeySize)
+	}
+
+	priv, err := rsa.GenerateKey(rand.Reader, options.RSAKeySize)
+	if err != nil {
+		return nil, fmt.Errorf("RSA key generation failed (%w)", err)
+	}
+	return priv, nil
 }
 
 // GenCertKeyFromOptions generates a X.509 certificate and a private key with the given options.
@@ -122,42 +156,15 @@ func GenCertKeyFromOptions(options CertOptions) (pemCert []byte, pemKey []byte, 
 	// private key will be used to sign this certificate in the self-signed
 	// case, otherwise the certificate is signed by the signer private key
 	// as specified in the CertOptions.
-	if options.ECSigAlg != "" {
-		var ecPriv *ecdsa.PrivateKey
-
-		switch options.ECSigAlg {
-		case EcdsaSigAlg:
-			var curve elliptic.Curve
-			switch options.ECCCurve {
-			case P384Curve:
-				curve = elliptic.P384()
-			default:
-				curve = elliptic.P256()
-			}
-
-			ecPriv, err = ecdsa.GenerateKey(curve, rand.Reader)
-			if err != nil {
-				return nil, nil, fmt.Errorf("cert generation fails at EC key generation (%v)", err)
-			}
-
-		default:
-			return nil, nil, errors.New("cert generation fails due to unsupported EC signature algorithm")
-		}
-		return genCert(options, ecPriv, &ecPriv.PublicKey)
-	}
-
-	if options.RSAKeySize < MinimumRsaKeySize {
-		return nil, nil, fmt.Errorf("requested key size does not meet the minimum required size of %d (requested: %d)", MinimumRsaKeySize, options.RSAKeySize)
-	}
-	rsaPriv, err := rsa.GenerateKey(rand.Reader, options.RSAKeySize)
+	priv, err := options.generateKey()
 	if err != nil {
-		return nil, nil, fmt.Errorf("cert generation fails at RSA key generation (%v)", err)
+		return nil, nil, err
 	}
-	return genCert(options, rsaPriv, &rsaPriv.PublicKey)
+	return genCert(options, priv, priv.Public())
 }
 
 func genCert(options CertOptions, priv any, key any) ([]byte, []byte, error) {
-	template, err := genCertTemplateFromOptions(options)
+	template, err := genCertTemplateFromOptions(options, key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cert generation fails at cert template creation (%v)", err)
 	}
@@ -182,6 +189,8 @@ func publicKey(priv any) any {
 		return &k.PublicKey
 	case ed25519.PrivateKey:
 		return k.Public().(ed25519.PublicKey)
+	case *mldsa.PrivateKey:
+		return k.PublicKey()
 	default:
 		return nil
 	}
@@ -196,15 +205,16 @@ func GenRootCertFromExistingKey(options CertOptions) (pemCert []byte, pemKey []b
 			"available")
 	}
 
-	template, err := genCertTemplateFromOptions(options)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cert generation fails at cert template creation (%v)", err)
-	}
 	caPrivateKey, err := ParsePemEncodedKey(options.SignerPrivPem)
 	if err != nil {
 		return nil, nil, fmt.Errorf("unrecogniazed CA "+
 			"private key, skip root cert rotation: %s", err.Error())
 	}
+	template, err := genCertTemplateFromOptions(options, publicKey(caPrivateKey))
+	if err != nil {
+		return nil, nil, fmt.Errorf("cert generation fails at cert template creation (%v)", err)
+	}
+
 	certBytes, err := x509.CreateCertificate(rand.Reader, template, template, publicKey(caPrivateKey), caPrivateKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cert generation fails at X509 cert creation (%v)", err)
@@ -298,8 +308,7 @@ func genCertTemplateFromCSR(csr *x509.CertificateRequest, subjectIDs []string, t
 		// If the cert is a CA cert, the private key is allowed to sign other certificates.
 		keyUsage = x509.KeyUsageCertSign
 	} else {
-		// Otherwise the private key is allowed for digital signature and key encipherment.
-		keyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+		keyUsage = leafKeyUsage(csr.PublicKey)
 		// For now, we do not differentiate non-CA certs to be used on client auth or server auth.
 		extKeyUsages = append(extKeyUsages, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
 	}
@@ -358,14 +367,14 @@ func genCertTemplateFromCSR(csr *x509.CertificateRequest, subjectIDs []string, t
 }
 
 // genCertTemplateFromOptions generates a certificate template with the given options.
-func genCertTemplateFromOptions(options CertOptions) (*x509.Certificate, error) {
+// pub is the public key the certificate will bind.
+func genCertTemplateFromOptions(options CertOptions, pub any) (*x509.Certificate, error) {
 	var keyUsage x509.KeyUsage
 	if options.IsCA {
 		// If the cert is a CA cert, the private key is allowed to sign other certificates.
 		keyUsage = x509.KeyUsageCertSign
 	} else {
-		// Otherwise the private key is allowed for digital signature and key encipherment.
-		keyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+		keyUsage = leafKeyUsage(pub)
 	}
 
 	extKeyUsages := []x509.ExtKeyUsage{}
@@ -427,6 +436,16 @@ func genCertTemplateFromOptions(options CertOptions) (*x509.Certificate, error) 
 	}, nil
 }
 
+// leafKeyUsage returns the key usage of a non-CA certificate bound to pub. The key is allowed for
+// digital signature, and for key encipherment unless it is a signature-only ML-DSA key.
+func leafKeyUsage(pub any) x509.KeyUsage {
+	if _, ok := pub.(*mldsa.PublicKey); ok {
+		return x509.KeyUsageDigitalSignature
+	}
+
+	return x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+}
+
 func genSerialNum() (*big.Int, error) {
 	serialNumLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNum, err := rand.Int(rand.Reader, serialNumLimit)
@@ -446,6 +465,11 @@ func encodePem(isCSR bool, csrOrCert []byte, priv any, pkcs8 bool) (
 	csrOrCertPem = pem.EncodeToMemory(&pem.Block{Type: encodeMsg, Bytes: csrOrCert})
 
 	var encodedKey []byte
+	// ML-DSA keys have no PKCS#1 or SEC1 encoding.
+	if _, ok := priv.(*mldsa.PrivateKey); ok {
+		pkcs8 = true
+	}
+
 	if pkcs8 {
 		if encodedKey, err = x509.MarshalPKCS8PrivateKey(priv); err != nil {
 			return nil, nil, err
@@ -462,8 +486,9 @@ func encodePem(isCSR bool, csrOrCert []byte, priv any, pkcs8 bool) (
 				return nil, nil, err
 			}
 			privPem = pem.EncodeToMemory(&pem.Block{Type: blockTypeECPrivateKey, Bytes: encodedKey})
+		default:
+			return nil, nil, fmt.Errorf("unsupported private key type %T for non-PKCS#8 encoding", priv)
 		}
 	}
-	err = nil
-	return csrOrCertPem, privPem, err
+	return csrOrCertPem, privPem, nil
 }
