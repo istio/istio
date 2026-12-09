@@ -22,8 +22,9 @@ _internal_defaults_do_not_set:
   #   its own pods; `selectorLabels` must not set that label.
   # A `workload` release must set `name` (and `revision`, `labels`, `selectorLabels`, `serviceAccount`)
   # to the same values as the `shared` release, so its pods match the shared Service and PodDisruptionBudget
-  # and use the shared ServiceAccount. The PodDisruptionBudget is only rendered when the `shared` release
-  # has `autoscaling.minReplicas` (or `replicaCount`) above 1.
+  # and use the shared ServiceAccount. A `shared` release always renders the PodDisruptionBudget when
+  # `podDisruptionBudget` is set. To migrate an existing `default` release, install the `workload` releases
+  # first and then switch the existing release to `shared`, never to `workload`.
   resourceGroup: default
 
   rbac:

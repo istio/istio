@@ -8,4 +8,6 @@ releaseNotes:
     `shared` renders everything except the Deployment and HorizontalPodAutoscaler, and `workload` renders
     only the Deployment and HorizontalPodAutoscaler, named after the release and selecting only its own
     pods. For example, an `istiod` revision can run one `workload` release per zone with `nodeSelector`,
-    behind a `shared` release that sets `trafficDistribution: PreferSameZone`.
+    behind a `shared` release that sets `trafficDistribution: PreferSameZone`. To migrate an existing
+    install, add the `workload` releases first and then switch the existing release to `shared`, never to
+    `workload`. `istioctl install` only supports `default` and fails on any other value.

@@ -1,7 +1,7 @@
 {{- if include "gateway.renderShared" . }}
 {{- if .Values.podDisruptionBudget }}
 # a workaround for https://github.com/kubernetes/kubernetes/issues/93476
-{{- if or (and .Values.autoscaling.enabled  (gt (int .Values.autoscaling.minReplicas) 1)) (and (not .Values.autoscaling.enabled) (gt (int .Values.replicaCount) 1)) }}
+{{- if or (eq (include "gateway.resourceGroup" .) "shared") (and .Values.autoscaling.enabled  (gt (int .Values.autoscaling.minReplicas) 1)) (and (not .Values.autoscaling.enabled) (gt (int .Values.replicaCount) 1)) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

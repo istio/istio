@@ -121,8 +121,10 @@ _internal_defaults_do_not_set:
   #   PodDisruptionBudget select the istiod pods of every `workload` release of the revision.
   # - workload: render only the Deployment and HorizontalPodAutoscaler, named after the release.
   #   The Deployment selector adds `app.kubernetes.io/instance: <release>`, so each HPA only counts its own pods.
-  # A `workload` release must use the same `revision` as the `shared` release. The PodDisruptionBudget
-  # is only rendered when the `shared` release has `autoscaleMin` (or `replicaCount`) above 1.
+  # A `workload` release must use the same `revision` as the `shared` release. A `shared` release always
+  # renders the PodDisruptionBudget when `global.defaultPodDisruptionBudget.enabled` is true. To migrate an
+  # existing `default` release, install the `workload` releases first and then switch the existing release
+  # to `shared`, never to `workload`. Only `default` is supported with `istioctl install`.
   resourceGroup: default
 
   # Ambient mode only.
