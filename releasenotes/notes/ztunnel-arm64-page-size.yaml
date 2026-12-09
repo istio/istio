@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - https://github.com/istio/ztunnel/issues/2231
+releaseNotes:
+  - |
+    **Fixed** ztunnel failing to start with `<jemalloc>: Unsupported system page size` on arm64 nodes whose
+    kernel uses 16K or 64K pages, such as the Raspberry Pi 5. The arm64 ztunnel is now built for 64K pages,
+    so it runs on 4K, 16K and 64K page kernels.
