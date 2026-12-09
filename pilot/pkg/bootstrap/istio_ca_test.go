@@ -15,6 +15,8 @@
 package bootstrap
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"os"
 	"path"
 	"testing"
@@ -31,6 +33,45 @@ import (
 )
 
 const testNamespace = "istio-system"
+
+func TestSelfSignedCARootCurve(t *testing.T) {
+	cases := []struct {
+		value string
+		curve elliptic.Curve
+	}{
+		{value: "P256", curve: elliptic.P256()},
+		{value: "P384", curve: elliptic.P384()},
+		{value: "P521"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.value, func(t *testing.T) {
+			t.Setenv("CITADEL_SELF_SIGNED_CA_ECC_CURVE", tt.value)
+			for _, name := range []string{"in-memory", "kubernetes"} {
+				t.Run(name, func(t *testing.T) {
+					g := NewWithT(t)
+					server := &Server{}
+					if name == "kubernetes" {
+						client := kube.NewFakeClient()
+						client.RunAndWait(test.NewStop(t))
+						server.kubeClient = client
+					}
+					opts, err := server.createSelfSignedCACertificateOptions(&ca.SigningCAFileBundle{},
+						&caOptions{Namespace: testNamespace, TrustDomain: "cluster.local"})
+					if tt.curve == nil {
+						g.Expect(err).Should(MatchError(ContainSubstring("unsupported self-signed CA curve")))
+						return
+					}
+					g.Expect(err).Should(Succeed())
+					cert, _, _, _ := opts.KeyCertBundle.GetAll()
+					key, ok := cert.PublicKey.(*ecdsa.PublicKey)
+					g.Expect(ok).Should(BeTrue())
+					g.Expect(key.Curve).Should(Equal(tt.curve))
+					g.Expect(cert.CheckSignatureFrom(cert)).Should(Succeed())
+				})
+			}
+		})
+	}
+}
 
 func TestCheckCABundleCompleteness(t *testing.T) {
 	g := NewWithT(t)
