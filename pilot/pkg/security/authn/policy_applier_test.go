@@ -39,6 +39,7 @@ import (
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/jwt"
+	pm "istio.io/istio/pkg/model"
 	protovalue "istio.io/istio/pkg/proto"
 	istiotest "istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -1953,6 +1954,7 @@ func TestInboundMTLSSettings(t *testing.T) {
 					"AES256-GCM-SHA384",
 					"AES128-GCM-SHA256",
 				},
+				SignatureAlgorithms: pm.MeshSignatureAlgorithms,
 			},
 		},
 		RequireClientCertificate: protovalue.BoolTrue,

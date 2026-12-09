@@ -31,6 +31,7 @@ import (
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/wellknown"
@@ -220,5 +221,14 @@ func TestWaypointXFCCClientIdentityFilterConfig(t *testing.T) {
 	}
 	if f.GetTypedConfig() == nil {
 		t.Fatal("filter missing typed config")
+	}
+}
+
+func TestBuildCommonConnectTLSContextSignatureAlgorithms(t *testing.T) {
+	cg := NewConfigGenTest(t, TestOptions{})
+	proxy := cg.SetupProxy(&model.Proxy{Type: model.Waypoint})
+	ctx := buildCommonConnectTLSContext(proxy, cg.PushContext())
+	if !slices.Contains(ctx.GetTlsParams().GetSignatureAlgorithms(), "mldsa65") {
+		t.Errorf("waypoint tunnel TLS must carry mldsa65, got %v", ctx.GetTlsParams().GetSignatureAlgorithms())
 	}
 }
