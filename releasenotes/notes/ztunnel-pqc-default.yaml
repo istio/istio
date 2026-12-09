@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+
+issue:
+  - https://github.com/istio/ztunnel/pull/2314
+
+releaseNotes:
+  - |
+    **Improved** ztunnel to prefer the hybrid post-quantum key exchange `X25519MLKEM768` by default.
+    Before, ztunnel to ztunnel connections still picked `X25519` unless `COMPLIANCE_POLICY=pqc` was set.
