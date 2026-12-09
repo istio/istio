@@ -386,6 +386,16 @@ func (s *DiscoveryServer) initializeProxy(con *Connection) error {
 	return nil
 }
 
+func waypointUpdated(request *model.PushRequest, proxy *model.Proxy) bool {
+	key := model.WaypointKeyForProxy(proxy)
+	for ref := range request.WaypointsUpdated {
+		if ref.Matches(key) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.PushRequest) {
 	proxy.Lock()
 	defer proxy.Unlock()
@@ -431,6 +441,16 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 			// we intentionally skip kind.Endpoints here, as endpoints do not trigger sidecar scope computation.
 			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication, kind.Sidecar:
 				shouldResetSidecarScope = true
+			case kind.EnvoyFilter, kind.RequestAuthentication, kind.TrafficExtension:
+				// A waypoint scope holds the services these reference.
+				if proxy.Type == model.Waypoint {
+					shouldResetSidecarScope = true
+				}
+			case kind.Address:
+				// A waypoint scope holds the services attached to it, which change without a ServiceEntry update.
+				if proxy.Type == model.Waypoint && waypointUpdated(request, proxy) {
+					shouldResetSidecarScope = true
+				}
 			case kind.Gateway:
 				shouldResetGateway = true
 			case kind.Ingress:

@@ -59,6 +59,7 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/pkg/workloadapi"
 )
 
 func TestMergeUpdateRequest(t *testing.T) {
@@ -4728,4 +4729,103 @@ func TestHasPassthroughDestinationRule(t *testing.T) {
 			t.Errorf("HasPassthroughDestinationRule(%s) = %v, want %v", h, got, want)
 		}
 	}
+}
+
+type waypointServicesIndex struct {
+	NoopAmbientIndexes
+	byHostname map[string][]*ServiceInfo
+}
+
+func (w waypointServicesIndex) ServicesForWaypoint(key WaypointKey) []*ServiceInfo {
+	var out []*ServiceInfo
+	for _, h := range key.Hostnames {
+		out = append(out, w.byHostname[h]...)
+	}
+	return out
+}
+
+func TestWaypointSidecarScopeOnlyHoldsAttachedServices(t *testing.T) {
+	ps := NewPushContext()
+	ps.Mesh = mesh.DefaultMeshConfig()
+	newSvc := func(name, ns string) *Service {
+		return &Service{
+			Hostname:   host.Name(name + "." + ns + ".svc.cluster.local"),
+			Attributes: ServiceAttributes{Name: name, Namespace: ns},
+		}
+	}
+	attached := newSvc("attached", "team-a")
+	routedTo := newSvc("routed-to", "team-b")
+	unrelated := newSvc("unrelated", "team-c")
+	otherWaypointSvc := newSvc("other", "team-b")
+	waypointSvc := newSvc("waypoint", "team-a")
+	all := []*Service{attached, routedTo, unrelated, otherWaypointSvc, waypointSvc}
+	ps.ServiceIndex.public = all
+	for _, s := range all {
+		ps.ServiceIndex.HostnameAndNamespace[s.Hostname] = map[string]*Service{s.Attributes.Namespace: s}
+	}
+	ps.virtualServiceIndex.referencedDestinations[attached.Hostname.String()] = sets.New(routedTo.Hostname.String())
+	ps.ambientIndex = waypointServicesIndex{byHostname: map[string][]*ServiceInfo{
+		waypointSvc.Hostname.String(): {{Service: &workloadapi.Service{Namespace: "team-a", Hostname: attached.Hostname.String()}}},
+	}}
+
+	proxy := &Proxy{
+		Type:            Waypoint,
+		ConfigNamespace: "team-a",
+		ServiceTargets:  []ServiceTarget{{Service: waypointSvc}},
+		Metadata:        &NodeMetadata{},
+	}
+	proxy.SetSidecarScope(ps)
+
+	got := sets.New[host.Name]()
+	for _, s := range proxy.SidecarScope.Services() {
+		got.Insert(s.Hostname)
+	}
+	assert.Equal(t, got, sets.New(attached.Hostname, routedTo.Hostname, waypointSvc.Hostname))
+
+	// A set of referenced services that differs from the cached scope's must not reuse it.
+	ps.Mesh.ExtensionProviders = []*meshconfig.MeshConfig_ExtensionProvider{{
+		Name: "authz",
+		Provider: &meshconfig.MeshConfig_ExtensionProvider_EnvoyExtAuthzGrpc{
+			EnvoyExtAuthzGrpc: &meshconfig.MeshConfig_ExtensionProvider_EnvoyExternalAuthorizationGrpcProvider{
+				Service: unrelated.Hostname.String(),
+			},
+		},
+	}}
+	proxy2 := &Proxy{
+		Type:            Waypoint,
+		ConfigNamespace: "team-a",
+		ServiceTargets:  []ServiceTarget{{Service: waypointSvc}},
+		Metadata:        &NodeMetadata{},
+	}
+	proxy2.SetSidecarScope(ps)
+	got = sets.New[host.Name]()
+	for _, s := range proxy2.SidecarScope.Services() {
+		got.Insert(s.Hostname)
+	}
+	assert.Equal(t, got, sets.New(attached.Hostname, routedTo.Hostname, waypointSvc.Hostname, unrelated.Hostname))
+	assert.Equal(t, proxy.SidecarScope == proxy2.SidecarScope, false)
+
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	proxy3 := &Proxy{
+		Type:            Waypoint,
+		ConfigNamespace: "team-a",
+		ServiceTargets:  []ServiceTarget{{Service: waypointSvc}},
+		Metadata:        &NodeMetadata{},
+	}
+	proxy3.SetSidecarScope(ps)
+	assert.Equal(t, len(proxy3.SidecarScope.Services()), len(all))
+}
+
+func TestReferencedDestinationsMatchesWildcardHosts(t *testing.T) {
+	ps := NewPushContext()
+	idx := &ps.virtualServiceIndex
+	idx.referencedDestinations["a.team-a.svc.cluster.local"] = sets.New("exact")
+	idx.referencedDestinations["*.team-a.svc.cluster.local"] = sets.New("wild")
+	idx.referencedDestinations["*.team-b.svc.cluster.local"] = sets.New("other")
+	idx.referencedWildcards = []string{"*.team-a.svc.cluster.local", "*.team-b.svc.cluster.local"}
+
+	assert.Equal(t, ps.ReferencedDestinations("a.team-a.svc.cluster.local"), sets.New("exact", "wild"))
+	assert.Equal(t, ps.ReferencedDestinations("b.team-a.svc.cluster.local"), sets.New("wild"))
+	assert.Equal(t, ps.ReferencedDestinations("c.team-c.svc.cluster.local"), sets.String(nil))
+	assert.Equal(t, idx.referencedDestinations["a.team-a.svc.cluster.local"], sets.New("exact"))
 }

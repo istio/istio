@@ -194,8 +194,8 @@ _internal_defaults_do_not_set:
       # Currently supported are: [debug, distroless]
       variant: ""
 
-      # CAUTION: It is important to ensure that all Istio helm charts specify the same clusterDomain value
-      # cluster domain. Default value is "cluster.local".
+      # CAUTION: It is important to ensure that all Istio helm charts specify the same clusterDomain value.
+      # Default value is "cluster.local".
       clusterDomain: "cluster.local"
 
       # Per Component log level for proxy, applies to gateways and sidecars. If a component level is
