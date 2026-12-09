@@ -9,7 +9,7 @@ releaseNotes:
 
 securityNotes:
   - |
-    __[GHSA-r567-vfff-9c27](https://github.com/istio/istio/security/advisories/GHSA-r567-vfff-9c27)__:
+    __[CVE-2026-145368](https://nvd.nist.gov/vuln/detail/CVE-2026-145368)__ / __[GHSA-r567-vfff-9c27](https://github.com/istio/istio/security/advisories/GHSA-r567-vfff-9c27)__:
     an xDS NACK for a type the stream had never subscribed to caused istiod to dereference a nil watched
     resource and exit. The request requires no credentials on port 15010 (or any workload identity on
     port 15012), and repeating it kept the control plane down, disrupting configuration distribution,

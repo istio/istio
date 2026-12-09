@@ -9,7 +9,7 @@ releaseNotes:
     memory. Responses are now bounded by `PILOT_JWKS_RESOLVER_MAX_RESPONSE_BYTES` (default 1 MiB).
 securityNotes:
   - |
-    __[GHSA-7vw6-2xxx-fch6](https://github.com/istio/istio/security/advisories/GHSA-7vw6-2xxx-fch6)__: istiod fetched JWKS and
+    __[CVE-2026-145370](https://nvd.nist.gov/vuln/detail/CVE-2026-145370)__ / __[GHSA-7vw6-2xxx-fch6](https://github.com/istio/istio/security/advisories/GHSA-7vw6-2xxx-fch6)__: istiod fetched JWKS and
     OpenID discovery documents with an unbounded read, buffering the entire HTTP response into memory
     before validating it. A principal able to create or update a `RequestAuthentication` could point
     its `jwksUri` (or issuer) at an endpoint returning an arbitrarily large response and exhaust the
