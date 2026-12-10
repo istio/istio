@@ -191,11 +191,8 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 		if c.isDFPCluster && opts.direction == model.TrafficDirectionOutbound {
 			setAutoSniAndAutoSanValidation(c, tls)
 		}
-	case networking.ClientTLSSettings_SIMPLE:
-		tlsContext, err = constructUpstreamTLS(opts, tls, c, false)
-
-	case networking.ClientTLSSettings_MUTUAL:
-		tlsContext, err = constructUpstreamTLS(opts, tls, c, true)
+	case networking.ClientTLSSettings_SIMPLE, networking.ClientTLSSettings_MUTUAL:
+		tlsContext, err = constructUpstreamTLS(opts, tls, c, sec_model.SupportsFileCRLRotation(cb.proxyVersion))
 	}
 	if err != nil {
 		return nil, err
@@ -207,7 +204,8 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 	return tlsContext, nil
 }
 
-func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSettings, c *clusterWrapper, mutual bool) (*tlsv3.UpstreamTlsContext, error) {
+func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSettings, c *clusterWrapper, fileCRL bool) (*tlsv3.UpstreamTlsContext, error) {
+	mutual := tls.Mode == networking.ClientTLSSettings_MUTUAL
 	tlsContext := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: defaultUpstreamCommonTLSContext(),
 		Sni:              tls.Sni,
@@ -248,8 +246,9 @@ func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSetti
 		// These are certs being mounted from within the pod and specified in Destination Rules.
 		// Rather than reading directly in Envoy, which does not support rotation, we will
 		// serve them over SDS by reading the files.
+		const systemCA = "system"
 		res := security.SdsCertificateConfig{
-			CaCertificatePath: ptr.NonEmptyOrDefault(tls.CaCertificates, "system"),
+			CaCertificatePath: ptr.NonEmptyOrDefault(tls.CaCertificates, systemCA),
 		}
 		// If CredentialName is not set fallback to file based approach
 		if mutual {
@@ -263,10 +262,14 @@ func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSetti
 			tlsContext.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{}
 		} else {
 			defaultValidationContext := &tlsv3.CertificateValidationContext{MatchSubjectAltNames: util.StringToExactMatch(tls.SubjectAltNames)}
-			if tls.GetCaCrl() != "" {
+			// The agent resolves system roots only for the unpaired file-root:system resource.
+			caCrl := tls.GetCaCrl()
+			if fileCRL && res.CaCertificatePath != systemCA {
+				res.CRLPath = caCrl
+			} else if caCrl != "" {
 				defaultValidationContext.Crl = &core.DataSource{
 					Specifier: &core.DataSource_Filename{
-						Filename: tls.GetCaCrl(),
+						Filename: caCrl,
 					},
 				}
 			}

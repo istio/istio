@@ -1124,6 +1124,94 @@ func buildSniTestClustersWithMetadata(t testing.TB, sniValue string, typ model.N
 	})
 }
 
+func TestDestinationRuleCRLClusterCache(t *testing.T) {
+	test.SetForTest(t, &features.EnableCDSCaching, true)
+	const ca = "path/to/cacert"
+	const oldRoot = "file-root:" + ca
+	const pairedRootPrefix = "file-root-crl:cGF0aC90by9jYWNlcnQ~"
+
+	port := &model.Port{Name: "http", Port: 80, Protocol: protocol.HTTP}
+	rules := []struct {
+		name     string
+		crl      string
+		wantRoot string
+	}{
+		{name: "first", crl: "path/to/crl", wantRoot: pairedRootPrefix + "cGF0aC90by9jcmw"},
+		{name: "second", crl: "path/to/other.crl", wantRoot: pairedRootPrefix + "cGF0aC90by9vdGhlci5jcmw"},
+	}
+	var opts TestOptions
+	for _, rule := range rules {
+		hostname := rule.name + ".default.svc.cluster.local"
+		opts.Services = append(opts.Services, &model.Service{
+			Hostname:   host.Name(hostname),
+			Attributes: model.ServiceAttributes{Namespace: "default"},
+			Ports:      model.PortList{port},
+			Resolution: model.ClientSideLB,
+		})
+		opts.Configs = append(opts.Configs, config.Config{
+			Meta: config.Meta{
+				GroupVersionKind: gvk.DestinationRule,
+				Namespace:        "default",
+				Name:             rule.name,
+			},
+			Spec: &networking.DestinationRule{
+				Host: hostname,
+				TrafficPolicy: &networking.TrafficPolicy{
+					Tls: &networking.ClientTLSSettings{
+						Mode:           networking.ClientTLSSettings_SIMPLE,
+						CaCertificates: ca,
+						CaCrl:          rule.crl,
+					},
+				},
+			},
+		})
+	}
+
+	cg := NewConfigGenTest(t, opts)
+	cache := model.NewXdsCache()
+	configgen := NewConfigGenerator(cache)
+	req := &model.PushRequest{Push: cg.PushContext(), Start: time.Now()}
+	oldProxy := cg.SetupProxy(&model.Proxy{Metadata: &model.NodeMetadata{IstioVersion: "1.32.9"}})
+	newProxy := cg.SetupProxy(&model.Proxy{Metadata: &model.NodeMetadata{IstioVersion: "1.33.0"}})
+	oldBuilder := NewClusterBuilder(oldProxy, req, cache)
+	newBuilder := NewClusterBuilder(newProxy, req, cache)
+	configgen.BuildClusters(oldProxy, req)
+	configgen.BuildClusters(newProxy, req)
+
+	for i, rule := range rules {
+		t.Run(rule.name, func(t *testing.T) {
+			oldKey := buildClusterKey(opts.Services[i], port, oldBuilder, oldProxy, nil)
+			newKey := buildClusterKey(opts.Services[i], port, newBuilder, newProxy, nil)
+			if oldKey.Key() == newKey.Key() {
+				t.Fatal("proxy versions share a CDS cache key")
+			}
+			for _, tc := range []struct {
+				key           clusterCache
+				wantRoot      string
+				wantStaticCRL string
+			}{
+				{key: oldKey, wantRoot: oldRoot, wantStaticCRL: rule.crl},
+				{key: newKey, wantRoot: rule.wantRoot},
+			} {
+				resource := cache.Get(&tc.key)
+				if resource == nil {
+					t.Fatalf("CDS cache missed cluster %s for %s", tc.key.clusterName, tc.key.proxyVersion)
+				}
+				c := &cluster.Cluster{}
+				assert.NoError(t, resource.Resource.UnmarshalTo(c))
+				validation := getTLSContext(t, c).GetCommonTlsContext().GetCombinedValidationContext()
+				assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tc.wantRoot)
+				assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tc.wantStaticCRL)
+			}
+
+			cache.Clear(sets.New(model.ConfigKey{Kind: kind.DestinationRule, Name: rule.name, Namespace: "default"}))
+			if cache.Get(&oldKey) != nil || cache.Get(&newKey) != nil {
+				t.Fatal("updating the DestinationRule did not invalidate both versions of the cached cluster")
+			}
+		})
+	}
+}
+
 func TestBuildSidecarClustersWithMeshWideTCPKeepalive(t *testing.T) {
 	cases := []struct {
 		name      string
