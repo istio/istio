@@ -218,12 +218,8 @@ func TestSAN(t *testing.T) {
 				}
 				cluster.GetTransportSocket().GetTypedConfig()
 				tl := xdstest.UnmarshalAny[tls.UpstreamTlsContext](t, cluster.GetTransportSocket().GetTypedConfig())
-				names := sets.New[string]()
-				// nolint: staticcheck
-				for _, n := range tl.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() {
-					names.Insert(n.GetExact())
-				}
-				assert.Equal(t, sets.SortedList(names), sets.SortedList(sets.New(sans...)))
+				vc := tl.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext()
+				assert.Equal(t, xdstest.ExtractSubjectAltNames(vc, sans...), sets.SortedList(sets.New(sans...)))
 			}
 			// Run multiple assertions to verify idempotency; previous versions had issues here.
 			for i := 0; i < 2; i++ {

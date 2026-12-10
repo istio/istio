@@ -159,9 +159,11 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 		tlsContext.CommonTlsContext.TlsCertificateSdsSecretConfigs = append(tlsContext.CommonTlsContext.TlsCertificateSdsSecretConfigs,
 			sec_model.ConstructSdsSecretConfig(sec_model.SDSDefaultResourceName))
 
+		defaultValidationContext := &tlsv3.CertificateValidationContext{}
+		util.ApplySubjectAltNames(defaultValidationContext, tls.SubjectAltNames, serviceDerivedSANs(opts))
 		tlsContext.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
 			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
-				DefaultValidationContext:         &tlsv3.CertificateValidationContext{MatchSubjectAltNames: util.StringToExactMatch(tls.SubjectAltNames)},
+				DefaultValidationContext:         defaultValidationContext,
 				ValidationContextSdsSecretConfig: sec_model.ConstructSdsSecretConfig(sec_model.SDSRootResourceName),
 			},
 		}
@@ -205,6 +207,12 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 		sec_model.EnforceCompliance(tlsContext.CommonTlsContext)
 	}
 	return tlsContext, nil
+}
+
+// serviceDerivedSANs reports whether the cluster's SANs come from the service rather than from
+// DestinationRule subjectAltNames, which are user pins and always matched exactly.
+func serviceDerivedSANs(opts *buildClusterOpts) bool {
+	return len(opts.serviceAccounts) > 0 && len(opts.policy.GetTls().GetSubjectAltNames()) == 0
 }
 
 func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSettings, c *clusterWrapper, mutual bool) (*tlsv3.UpstreamTlsContext, error) {
