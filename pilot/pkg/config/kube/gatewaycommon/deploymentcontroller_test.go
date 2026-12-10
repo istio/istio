@@ -1550,6 +1550,151 @@ metadata:
 	}
 }
 
+// TestApplyOwnershipConflict verifies that a Gateway cannot take over managed resources that belong to another
+// Gateway in the same namespace, e.g. by pointing the name-override or service-account annotations at them.
+func TestApplyOwnershipConflict(t *testing.T) {
+	managedMeta := func(name, owner string, ownerRef bool) metav1.ObjectMeta {
+		m := metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "default",
+			Labels:    map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"},
+		}
+		if owner != "" {
+			m.Labels[label.IoK8sNetworkingGatewayGatewayName.Name] = owner
+		}
+		if ownerRef {
+			m.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: gvk.KubernetesGateway.GroupVersion(),
+				Kind:       gvk.KubernetesGateway.Kind,
+				Name:       owner,
+				UID:        types.UID(owner + "-old-uid"),
+			}}
+		}
+		return m
+	}
+	deployment := func(m metav1.ObjectMeta) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{label.IoK8sNetworkingGatewayGatewayName.Name: m.Name}},
+		}}
+	}
+	c := kube.NewFakeClient(
+		deployment(managedMeta("victim-istio", "victim", true)),
+		&corev1.Service{ObjectMeta: managedMeta("victim-istio", "victim", true)},
+		&corev1.ServiceAccount{ObjectMeta: managedMeta("victim-istio", "victim", true)},
+		// Managed ServiceAccount without an ownerReference; ownership is determined by the gateway-name label
+		&corev1.ServiceAccount{ObjectMeta: managedMeta("legacy-sa", "victim", false)},
+		// Managed, but with no owner information at all; can still be adopted
+		deployment(managedMeta("orphan-istio", "", false)),
+		deployment(metav1.ObjectMeta{Name: "unmanaged-istio", Namespace: "default"}),
+	)
+	deployments := kclient.New[*appsv1.Deployment](c)
+	services := kclient.New[*corev1.Service](c)
+	serviceAccounts := kclient.New[*corev1.ServiceAccount](c)
+	stop := test.NewStop(t)
+	c.RunAndWait(stop)
+
+	var patched []string
+	d := &DeploymentController{
+		clients: map[schema.GroupVersionResource]Getter{
+			gvr.Deployment:     NewUntypedWrapper(deployments),
+			gvr.Service:        NewUntypedWrapper(services),
+			gvr.ServiceAccount: NewUntypedWrapper(serviceAccounts),
+		},
+		deployments: deployments,
+		patcher: func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+			patched = append(patched, g.Resource+"/"+name)
+			return nil
+		},
+	}
+
+	input := func(gw, deploymentName, serviceAccount string) TemplateInput {
+		return TemplateInput{
+			Gateway:        &k8s.Gateway{ObjectMeta: metav1.ObjectMeta{Name: gw, Namespace: "default", UID: types.UID(gw + "-new-uid")}},
+			DeploymentName: deploymentName,
+			ServiceAccount: serviceAccount,
+		}
+	}
+	obj := func(apiVersion, kind, name string) string {
+		return fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n  namespace: default\n", apiVersion, kind, name)
+	}
+
+	tests := []struct {
+		name          string
+		yml           string
+		input         TemplateInput
+		errorContains string
+		expectPatch   bool
+	}{
+		{
+			name:          "name-override pointing at another gateway's deployment",
+			yml:           obj("apps/v1", "Deployment", "victim-istio"),
+			input:         input("attacker", "victim-istio", "attacker-istio"),
+			errorContains: `deployments default/victim-istio is already managed by Gateway "victim"`,
+		},
+		{
+			name:          "name-override pointing at another gateway's service",
+			yml:           obj("v1", "Service", "victim-istio"),
+			input:         input("attacker", "victim-istio", "attacker-istio"),
+			errorContains: `services default/victim-istio is already managed by Gateway "victim"`,
+		},
+		{
+			name:  "service-account pointing at another gateway's service account is left untouched",
+			yml:   obj("v1", "ServiceAccount", "victim-istio"),
+			input: input("attacker", "attacker-istio", "victim-istio"),
+		},
+		{
+			name:  "service-account pointing at another gateway's service account without ownerReference is left untouched",
+			yml:   obj("v1", "ServiceAccount", "legacy-sa"),
+			input: input("attacker", "attacker-istio", "legacy-sa"),
+		},
+		{
+			name:        "owning gateway can update its deployment",
+			yml:         obj("apps/v1", "Deployment", "victim-istio"),
+			input:       input("victim", "victim-istio", "victim-istio"),
+			expectPatch: true,
+		},
+		{
+			name:        "recreated gateway (new UID, same name) can update its service account",
+			yml:         obj("v1", "ServiceAccount", "victim-istio"),
+			input:       input("victim", "victim-istio", "victim-istio"),
+			expectPatch: true,
+		},
+		{
+			name:        "owning gateway can update its service account without ownerReference",
+			yml:         obj("v1", "ServiceAccount", "legacy-sa"),
+			input:       input("victim", "victim-istio", "legacy-sa"),
+			expectPatch: true,
+		},
+		{
+			name:        "managed resource without owner information can be adopted",
+			yml:         obj("apps/v1", "Deployment", "orphan-istio"),
+			input:       input("attacker", "orphan-istio", "attacker-istio"),
+			expectPatch: true,
+		},
+		{
+			name:  "unmanaged resource is never touched",
+			yml:   obj("apps/v1", "Deployment", "unmanaged-istio"),
+			input: input("attacker", "unmanaged-istio", "attacker-istio"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			patched = nil
+			err := d.apply("test-controller", tt.yml, tt.input)
+			if tt.errorContains != "" {
+				assert.Error(t, err)
+				if !strings.Contains(err.Error(), tt.errorContains) {
+					t.Fatalf("error %q does not contain %q", err.Error(), tt.errorContains)
+				}
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, len(patched) == 1, tt.expectPatch)
+		})
+	}
+}
+
 // TestDeploymentControllerWaitsForPushContext verifies that the deployment
 // controller's queue does not start processing until PushContext is ready.
 func TestDeploymentControllerWaitsForPushContext(t *testing.T) {
