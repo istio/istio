@@ -108,6 +108,9 @@ type clusterWrapper struct {
 	httpProtocolOptions *http.HttpProtocolOptions
 	// isDFPCluster indicates whether the cluster is a dynamic forward proxy cluster
 	isDFPCluster bool
+	// headlessHBONE indicates a sidecar's outbound cluster of a headless Kubernetes service that tunnels to the
+	// dialed pod address over HBONE, through connect_originate. See https://github.com/istio/istio/issues/54921.
+	headlessHBONE bool
 
 	// dnsWrappedLocalityLbEndpoints are the locality lb endpoints wrapped with IstioEndpoints, one
 	// entry per locality group. It is used to do failover priority label match with proxy labels.
@@ -312,24 +315,33 @@ func (cb *ClusterBuilder) buildSubsetCluster(
 
 	isPassthrough := subset.GetTrafficPolicy().GetLoadBalancer().GetSimple() == networking.LoadBalancerSettings_PASSTHROUGH
 	clusterType := opts.mutable.cluster.GetType()
-	if isPassthrough {
+	// A headless HBONE default cluster is STATIC, but the subset starts from ORIGINAL_DST like any headless subset.
+	if isPassthrough || opts.mutable.headlessHBONE {
 		clusterType = cluster.Cluster_ORIGINAL_DST
 	}
 	if !(isPassthrough || clusterType == cluster.Cluster_EDS) {
 		lbEndpoints = endpointBuilder.WithSubset(subset.Name).FromServiceEndpoints()
 	}
 
+	// If subset has a traffic policy, apply it so that it overrides the destination rule traffic policy.
+	opts.policy = util.MergeSubsetTrafficPolicy(opts.policy, subset.TrafficPolicy, opts.port)
+
+	headlessHBONE := clusterType == cluster.Cluster_ORIGINAL_DST && opts.clusterMode == DefaultClusterMode &&
+		cb.useHeadlessHBONE(service, opts.port, opts.policy)
+	if headlessHBONE {
+		clusterType = cluster.Cluster_STATIC
+		lbEndpoints = headlessHBONEEndpoints()
+	}
+
 	subsetCluster := cb.buildCluster(subsetClusterName, clusterType, lbEndpoints, model.TrafficDirectionOutbound, opts.port, service, nil, subset.Name)
 	if subsetCluster == nil {
 		return nil
 	}
+	subsetCluster.headlessHBONE = headlessHBONE
 
 	// Apply traffic policy for subset cluster with the destination rule traffic policy.
 	opts.mutable = subsetCluster
 	opts.istioMtlsSni = defaultSni
-
-	// If subset has a traffic policy, apply it so that it overrides the destination rule traffic policy.
-	opts.policy = util.MergeSubsetTrafficPolicy(opts.policy, subset.TrafficPolicy, opts.port)
 
 	if destRule != nil {
 		destinationRule := CastDestinationRule(destRule)
@@ -341,7 +353,7 @@ func (cb *ClusterBuilder) buildSubsetCluster(
 	maybeApplyEdsConfig(subsetCluster.cluster)
 
 	cb.applyMetadataExchange(opts.mutable.cluster)
-	cb.maybeApplyBaggageMetadataDiscovery(opts.mutable.cluster)
+	cb.maybeApplyBaggageMetadataDiscovery(opts.mutable)
 
 	// Add the DestinationRule+subsets metadata. Metadata here is generated on a per-cluster
 	// basis in buildCluster, so we can just insert without a copy.
@@ -415,7 +427,7 @@ func (cb *ClusterBuilder) applyDestinationRule(mc *clusterWrapper, clusterMode C
 	maybeApplyEdsConfig(mc.cluster)
 
 	cb.applyMetadataExchange(opts.mutable.cluster)
-	cb.maybeApplyBaggageMetadataDiscovery(opts.mutable.cluster)
+	cb.maybeApplyBaggageMetadataDiscovery(opts.mutable)
 
 	if service.MeshExternal || opts.allInstancesHBONE {
 		// Conditionally skips based on config
@@ -465,9 +477,9 @@ func (cb *ClusterBuilder) applyMetadataExchange(c *cluster.Cluster) {
 	}
 }
 
-func (cb *ClusterBuilder) maybeApplyBaggageMetadataDiscovery(c *cluster.Cluster) {
-	if cb.sendHbone && (c.GetType() == cluster.Cluster_EDS || isHeadlessHBONECluster(c)) {
-		applyBaggageMetadataDiscovery(c)
+func (cb *ClusterBuilder) maybeApplyBaggageMetadataDiscovery(mc *clusterWrapper) {
+	if cb.sendHbone && (mc.cluster.GetType() == cluster.Cluster_EDS || mc.headlessHBONE) {
+		applyBaggageMetadataDiscovery(mc.cluster)
 	}
 }
 

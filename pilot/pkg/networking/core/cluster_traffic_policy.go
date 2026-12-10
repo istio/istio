@@ -56,6 +56,13 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 		cb.applyH2Upgrade(opts.mutable, opts.port, opts.mesh, connectionPool)
 	}
 	cb.applyConnectionPool(opts.mesh, opts.mutable, connectionPool, retryBudget)
+	if opts.mutable.headlessHBONE {
+		// The only endpoint is connect_originate, which tunnels to the address the application dialed. Outlier
+		// detection, load balancing, TLS and PROXY protocol do not apply: ejecting the endpoint would black-hole
+		// the whole service, and connect_originate adds mTLS.
+		applyHeadlessHBONETransport(opts.mutable.cluster)
+		return
+	}
 	if opts.direction != model.TrafficDirectionInbound {
 		applyOutlierDetection(service, opts.mutable.cluster, outlierDetection)
 		if outlierDetection != nil && len(outlierDetection.OutlierDetectionHttpErrorCodes) > 0 {
@@ -68,7 +75,6 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 			cb.proxyType, cb.proxyID, enableSelfDiscovery,
 		)
 		if opts.clusterMode != SniDnatClusterMode {
-			headlessHBONE := cb.shouldSendHeadlessHBONE(service, &opts, tls, proxyProtocol)
 			autoMTLSEnabled := opts.mesh.GetEnableAutoMtls().Value
 			tls, mtlsCtxType := cb.buildUpstreamTLSSettings(tls, opts.serviceAccounts, opts.istioMtlsSni,
 				autoMTLSEnabled, opts.meshExternal, opts.serviceMTLSMode)
@@ -81,9 +87,6 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 						applyHBONEConnectWaitPool(opts.mutable.cluster)
 					}
 				}
-			}
-			if headlessHBONE {
-				applyHeadlessHBONE(opts.mutable.cluster)
 			}
 		}
 	}

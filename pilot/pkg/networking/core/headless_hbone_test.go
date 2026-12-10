@@ -26,6 +26,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
+	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
@@ -111,6 +112,17 @@ func buildHeadlessHBONETest(t *testing.T, pods []headlessPod, dr *networking.Des
 	return cg.Clusters(proxy), cg.Listeners(proxy)
 }
 
+// isHeadlessHBONECluster reports whether c is a headless HBONE cluster: one endpoint, the connect_originate
+// internal listener.
+func isHeadlessHBONECluster(c *cluster.Cluster) bool {
+	if c.GetType() != cluster.Cluster_STATIC || len(c.GetLoadAssignment().GetEndpoints()) != 1 {
+		return false
+	}
+	lbe := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()
+	return len(lbe) == 1 &&
+		lbe[0].GetEndpoint().GetAddress().GetEnvoyInternalAddress().GetServerListenerName() == ConnectOriginate
+}
+
 func assertOriginalDst(t *testing.T, c *cluster.Cluster) {
 	t.Helper()
 	assert.Equal(t, c.GetType(), cluster.Cluster_ORIGINAL_DST)
@@ -182,6 +194,33 @@ func TestHeadlessHBONECluster(t *testing.T) {
 		})
 		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
+	t.Run("DestinationRule connection pool is applied", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
+		clusters, _ := buildHeadlessHBONETest(t, mixed, &networking.DestinationRule{
+			Host: headlessHost,
+			TrafficPolicy: &networking.TrafficPolicy{
+				ConnectionPool: &networking.ConnectionPoolSettings{Tcp: &networking.ConnectionPoolSettings_TCPSettings{MaxConnections: 7}},
+			},
+		})
+		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
+		assertHeadlessHBONE(t, c)
+		assert.Equal(t, c.GetCircuitBreakers().GetThresholds()[0].GetMaxConnections().GetValue(), uint32(7))
+	})
+	t.Run("DestinationRule subsets get headless HBONE clusters", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
+		clusters, _ := buildHeadlessHBONETest(t, mixed, &networking.DestinationRule{
+			Host: headlessHost,
+			Subsets: []*networking.Subset{
+				{Name: "v1", Labels: map[string]string{"version": "v1"}},
+				{Name: "plain", Labels: map[string]string{"version": "v2"}, TrafficPolicy: &networking.TrafficPolicy{
+					Tls: &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_DISABLE},
+				}},
+			},
+		})
+		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
+		assertHeadlessHBONE(t, xdstest.ExtractCluster("outbound|9091|v1|"+headlessHost, clusters))
+		assertOriginalDst(t, xdstest.ExtractCluster("outbound|9091|plain|"+headlessHost, clusters))
+	})
 	t.Run("proxy with DisableHBONESend keeps ORIGINAL_DST", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		svc := &model.Service{
@@ -221,21 +260,21 @@ func TestHeadlessHBONEListenerFilterState(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		_, listeners := buildHeadlessHBONETest(t, mixed, nil)
 		for _, name := range firstFilters(t, listeners) {
-			assert.Equal(t, name, headlessHBONEOriginalDstFilter.GetName())
+			assert.Equal(t, name, xdsfilters.HeadlessHBONEOriginalDstFilter.GetName())
 		}
 	})
 	t.Run("flag on, all sidecars: filter is still present", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		_, listeners := buildHeadlessHBONETest(t, []headlessPod{{ip: "10.0.0.10", sidecar: true}, {ip: "10.0.0.11", sidecar: true}}, nil)
 		for _, name := range firstFilters(t, listeners) {
-			assert.Equal(t, name, headlessHBONEOriginalDstFilter.GetName())
+			assert.Equal(t, name, xdsfilters.HeadlessHBONEOriginalDstFilter.GetName())
 		}
 	})
 	t.Run("flag off: no filter", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, false)
 		_, listeners := buildHeadlessHBONETest(t, mixed, nil)
 		for _, name := range firstFilters(t, listeners) {
-			if name == headlessHBONEOriginalDstFilter.GetName() {
+			if name == xdsfilters.HeadlessHBONEOriginalDstFilter.GetName() {
 				t.Fatalf("unexpected %s filter with the flag off", name)
 			}
 		}
