@@ -650,6 +650,40 @@ func TestEndpointSliceMetadataOnlyUpdate(t *testing.T) {
 	fx.MatchOrFail(t, xdsfake.Event{Type: "xds full", ID: host})
 }
 
+func TestEndpointSliceDeletedServiceLeavesNoShardKey(t *testing.T) {
+	c, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{})
+	createServiceWait(c, "svc1", "nsa", []string{"10.0.0.1"}, nil, nil, []int32{8080}, map[string]string{"app": "test"}, t)
+	hostname := kube.ServiceHostname("svc1", "nsa", c.opts.DomainSuffix)
+	writer := clienttest.NewWriter[*discovery.EndpointSlice](t, c.client)
+	portName, port := "tcp-port", int32(8080)
+	slices := clienttest.Wrap(t, c.endpoints.slices)
+	for i, ip := range []string{"128.0.0.1", "128.0.0.2"} {
+		writer.CreateOrUpdate(&discovery.EndpointSlice{
+			ObjectMeta:  metav1.ObjectMeta{Name: fmt.Sprintf("svc1-%d", i), Namespace: "nsa", Labels: map[string]string{discovery.LabelServiceName: "svc1"}},
+			AddressType: discovery.AddressTypeIPv4,
+			Ports:       []discovery.EndpointPort{{Name: &portName, Port: &port}},
+			Endpoints:   []discovery.Endpoint{{Addresses: []string{ip}}},
+		})
+	}
+	assert.EventuallyEqual(t, func() int { return len(c.endpoints.endpointCache.Get(hostname)) }, 2)
+
+	// The Service is gone before its slices are, so the slice events arrive for an unknown Service.
+	clienttest.Wrap(t, c.services).Delete("svc1", "nsa")
+	assert.EventuallyEqual(t, func() bool { return c.GetService(hostname) == nil }, true)
+	fx.Clear()
+	slices.Delete("svc1-0", "nsa")
+	slices.Delete("svc1-1", "nsa")
+	assert.EventuallyEqual(t, func() bool { return c.endpoints.endpointCache.Has(hostname) }, false)
+
+	// The first slice delete still has endpoints left; the last one is for a Service that is gone.
+	fx.MatchOrFail(t,
+		xdsfake.Event{Type: "eds", ID: string(hostname)},
+		xdsfake.Event{Type: "service", ID: string(hostname)},
+	)
+	_, found := c.Endpoints.ShardsForService(string(hostname), "nsa")
+	assert.Equal(t, found, false)
+}
+
 // A pod metadata update must refresh every affected slice without replacing
 // endpoint objects in unrelated slices, including across selecting Services.
 func TestPodLabelUpdatePreservesUnchangedSlices(t *testing.T) {
