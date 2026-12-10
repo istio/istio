@@ -793,9 +793,7 @@ func buildSidecarOutboundTCPListenerOpts(opts outboundListenerOpts, virtualServi
 	out := make([]*filterChainOpts, 0)
 	var svcConfigs []*config.Config
 	if opts.service != nil {
-		// Do not filter namespace for now.
-		// TODO(https://github.com/istio/istio/issues/46146) we may need to, or something more sophisticated
-		svcConfigs = getConfigsForHost("", opts.service.Hostname, virtualServices)
+		svcConfigs = getConfigsForHost(opts.proxy.ConfigNamespace, opts.service, virtualServices)
 	} else {
 		svcConfigs = virtualServices
 	}
