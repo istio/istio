@@ -615,7 +615,7 @@ func AdsPushAll(s *DiscoveryServer) {
 func (s *DiscoveryServer) AdsPushAll(req *model.PushRequest) {
 	s.pushMu.Lock()
 	req.Push = s.globalPushContext()
-	s.StartPush(req)
+	s.startPushLocked(req)
 	s.pushMu.Unlock()
 
 	s.recordPush(req)
@@ -629,9 +629,9 @@ func (s *DiscoveryServer) recordPush(req *model.PushRequest) {
 	monServices.Record(float64(totalService))
 }
 
-// StartPush sends a signal to all connections, with a push event.
-// It does not lock: the caller MUST hold pushMu, so that req.Push, the cache clear and req.Start are consistent.
-func (s *DiscoveryServer) StartPush(req *model.PushRequest) {
+// startPushLocked stamps req.Start and enqueues the request for all connections.
+// The caller must hold pushMu so req.Push, the cache clear, and req.Start are consistent.
+func (s *DiscoveryServer) startPushLocked(req *model.PushRequest) {
 	// Make sure the ConfigsUpdated map exists
 	if req.ConfigsUpdated == nil {
 		req.ConfigsUpdated = make(sets.Set[model.ConfigKey])

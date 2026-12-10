@@ -1296,7 +1296,6 @@ func multipleRequest(s *xdsfake.FakeDiscoveryServer, inc bool, nclients,
 					Kind: kind.Endpoints,
 					Name: edsIncSvc,
 				}),
-				Push: s.Discovery.Env.PushContext(),
 			})
 		} else {
 			xds.AdsPushAll(s.Discovery)
@@ -2539,7 +2538,7 @@ func TestEdsCacheNotPoisonedByMergedPush(t *testing.T) {
 		}
 		return xdstest.ExtractEndpoints(cla)
 	}
-	// push mirrors DiscoveryServer.Push + StartPush: drop the cache for the updated configs, then stamp Start.
+	// push mirrors DiscoveryServer.Push: drop the cache for the updated configs, then stamp Start.
 	push := func(configs ...model.ConfigKey) *model.PushRequest {
 		req := &model.PushRequest{Push: s.PushContext(), ConfigsUpdated: sets.New(configs...), Reason: model.NewReasonStats(model.EndpointUpdate)}
 		s.Discovery.Cache.Clear(req.ConfigsUpdated)

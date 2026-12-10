@@ -358,12 +358,12 @@ func (s *DiscoveryServer) Push(req *model.PushRequest, initializePushContext boo
 // context order and (req.Push, req.Start) consistent with the clear. Logging and metrics stay outside the lock.
 func (s *DiscoveryServer) pushAndPublish(req *model.PushRequest, next *model.PushContext) {
 	s.pushMu.Lock()
-	// Clear before publishing, then stamp Start (in StartPush): a cache write stamped before the clear is
+	// Clear before publishing, then stamp Start (in startPushLocked): a cache write stamped before the clear is
 	// dropped, and anything stamped after it is built from the new context.
 	s.dropCacheForRequest(req)
 	s.Env.SetPushContext(next)
 	req.Push = next
-	s.StartPush(req)
+	s.startPushLocked(req)
 	s.pushMu.Unlock()
 
 	s.recordPush(req)
@@ -375,7 +375,7 @@ func (s *DiscoveryServer) pushCurrent(req *model.PushRequest) {
 	s.pushMu.Lock()
 	s.dropCacheForRequest(req)
 	req.Push = s.globalPushContext()
-	s.StartPush(req)
+	s.startPushLocked(req)
 	s.pushMu.Unlock()
 
 	s.recordPush(req)
