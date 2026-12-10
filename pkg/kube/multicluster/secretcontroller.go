@@ -208,9 +208,8 @@ func NewController(opts ControllerOptions) *Controller {
 	// Build config cluster collections so they are available before Run() is called.
 	// The client's ObjectFilter is already set by the caller (server.go / fake.go).
 	clusterOpts := krt.NewOptionsBuilder(controller.stop, fmt.Sprintf("cluster[%s]", opts.ClusterID), opts.Debugger)
-	controller.configCluster.remoteClusterCollections.Store(
-		buildClusterCollections(opts.Client, controller.ConfigCluster(), true, meshwatcher.NewRestrictedCollection(opts.MeshConfig, nil, 0, clusterOpts), clusterOpts),
-	)
+	meshConfig := meshwatcher.NewRestrictedCollection(opts.MeshConfig, nil, 0, clusterOpts)
+	controller.configCluster.remoteClusterCollections.Store(buildClusterCollections(opts.Client, controller.ConfigCluster(), true, meshConfig, clusterOpts))
 
 	return controller
 }

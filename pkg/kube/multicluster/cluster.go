@@ -389,7 +389,8 @@ func (c *Cluster) Run(mesh meshwatcher.WatcherCollection, handlers []handler, ac
 	filter := filter.NewDiscoveryNamespacesFilter(namespaces, mesh, c.stop)
 	kube.SetObjectFilter(c.Client, filter)
 
-	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, ClusterCollections{cluster: c}, false, c.buildMeshConfigCollection(mesh, meshFactory, opts), opts))
+	meshConfig := c.buildMeshConfigCollection(mesh, meshFactory, opts)
+	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, ClusterCollections{cluster: c}, false, meshConfig, opts))
 
 	// Invoke handler callbacks (clusterAdded/clusterUpdated)
 	syncers := make([]ComponentConstraint, 0, len(handlers))
