@@ -556,6 +556,13 @@ func (esc *endpointSliceController) pushEDS(hostnames []host.Name, namespace str
 			}
 		}
 
+		// An empty update keeps the shard key to avoid full pushes while endpoints flap; for a deleted
+		// Service nothing else would ever remove it.
+		if len(endpoints) == 0 && esc.c.GetService(hostname) == nil {
+			esc.c.opts.XDSUpdater.SvcUpdate(shard, string(hostname), namespace, model.EventDelete)
+			continue
+		}
+
 		esc.c.opts.XDSUpdater.EDSUpdate(shard, string(hostname), namespace, endpoints)
 	}
 }
