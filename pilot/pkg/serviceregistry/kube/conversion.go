@@ -154,6 +154,7 @@ func ConvertService(svc corev1.Service, nsAnnotations map[string]string, domainS
 	istioService.Attributes.TrafficDistribution = model.GetTrafficDistribution(svc.Spec.TrafficDistribution, svc.Annotations, nsAnnotations)
 	istioService.Attributes.NodeLocal = nodeLocal
 	istioService.Attributes.PublishNotReadyAddresses = svc.Spec.PublishNotReadyAddresses
+	istioService.Attributes.HeadlessHBONE = model.GetHeadlessHBONE(svc.Annotations)
 	if len(svc.Spec.ExternalIPs) > 0 {
 		istioService.Attributes.ClusterExternalAddresses.AddAddressesFor(clusterID, svc.Spec.ExternalIPs)
 	}

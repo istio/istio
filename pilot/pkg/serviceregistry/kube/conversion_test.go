@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"istio.io/api/annotation"
+	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/kube"
 	"istio.io/istio/pkg/config/protocol"
@@ -506,6 +507,40 @@ func TestInternalTrafficPolicyServiceConversion(t *testing.T) {
 
 	if !service.Attributes.NodeLocal {
 		t.Fatal("not node local")
+	}
+}
+
+func TestHeadlessTransportAnnotationConversion(t *testing.T) {
+	headless := func(annotations map[string]string) *model.Service {
+		return ConvertService(corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "kafka-brokers", Namespace: "kafka", Annotations: annotations},
+			Spec: corev1.ServiceSpec{
+				ClusterIP: corev1.ClusterIPNone,
+				Ports:     []corev1.ServicePort{{Name: "tcp-replication", Port: 9091, Protocol: corev1.ProtocolTCP}},
+			},
+		}, nil, domainSuffix, clusterID, "")
+	}
+	cases := []struct {
+		name        string
+		annotations map[string]string
+		want        bool
+	}{
+		{name: "no annotation", want: false},
+		{name: "hbone", annotations: map[string]string{model.HeadlessTransportAnnotation: "hbone"}, want: true},
+		{name: "case insensitive", annotations: map[string]string{model.HeadlessTransportAnnotation: "HBONE"}, want: true},
+		{name: "other value", annotations: map[string]string{model.HeadlessTransportAnnotation: "mtls"}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := headless(tc.annotations).Attributes.HeadlessHBONE; got != tc.want {
+				t.Fatalf("HeadlessHBONE = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// A change of the annotation must change the Service, so that istiod pushes a ServiceUpdate.
+	if headless(nil).Equals(headless(map[string]string{model.HeadlessTransportAnnotation: "hbone"})) {
+		t.Fatal("Services that differ only in the annotation are equal")
 	}
 }
 

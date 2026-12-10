@@ -33,7 +33,6 @@ import (
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
-	"istio.io/istio/pkg/network"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -79,6 +78,14 @@ func headlessInstances(svc *model.Service, pods []headlessPod) []*model.ServiceI
 }
 
 func buildHeadlessHBONETest(t *testing.T, pods []headlessPod, dr *networking.DestinationRule) ([]*cluster.Cluster, []*listener.Listener) {
+	return buildHeadlessHBONETestWith(t, pods, dr, true, nil)
+}
+
+// buildHeadlessHBONETestWith builds the clusters and listeners of a sidecar for one headless Service. annotated sets
+// the HeadlessTransportAnnotation on the Service.
+func buildHeadlessHBONETestWith(t *testing.T, pods []headlessPod, dr *networking.DestinationRule, annotated bool,
+	meta *model.NodeMetadata,
+) ([]*cluster.Cluster, []*listener.Listener) {
 	svc := &model.Service{
 		Hostname:       host.Name(headlessHost),
 		DefaultAddress: constants.UnspecifiedIP,
@@ -90,6 +97,7 @@ func buildHeadlessHBONETest(t *testing.T, pods []headlessPod, dr *networking.Des
 		Attributes: model.ServiceAttributes{
 			Namespace:       "kafka",
 			ServiceRegistry: provider.Kubernetes,
+			K8sAttributes:   model.K8sAttributes{HeadlessHBONE: annotated},
 		},
 	}
 	var configs []config.Config
@@ -104,10 +112,13 @@ func buildHeadlessHBONETest(t *testing.T, pods []headlessPod, dr *networking.Des
 		Instances: headlessInstances(svc, pods),
 		Configs:   configs,
 	})
+	if meta == nil {
+		meta = &model.NodeMetadata{Namespace: "kafka"}
+	}
 	proxy := cg.SetupProxy(&model.Proxy{
 		Type:        model.SidecarProxy,
 		IPAddresses: []string{"10.0.0.99"},
-		Metadata:    &model.NodeMetadata{Namespace: "kafka"},
+		Metadata:    meta,
 	})
 	return cg.Clusters(proxy), cg.Listeners(proxy)
 }
@@ -145,34 +156,27 @@ func TestHeadlessHBONECluster(t *testing.T) {
 	test.SetForTest(t, &features.EnableHBONESend, true)
 	sidecars := []headlessPod{{ip: "10.0.0.10", sidecar: true}, {ip: "10.0.0.11", sidecar: true}}
 	mixed := []headlessPod{{ip: "10.0.0.10", sidecar: true}, {ip: "10.0.0.11", ambient: true}}
-	withPlain := []headlessPod{{ip: "10.0.0.10", sidecar: true}, {ip: "10.0.0.11", ambient: true}, {ip: "10.0.0.12"}}
 
-	t.Run("flag off: mixed stays ORIGINAL_DST", func(t *testing.T) {
+	t.Run("flag off: annotated Service stays ORIGINAL_DST", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, false)
 		clusters, _ := buildHeadlessHBONETest(t, mixed, nil)
 		assertOriginalDst(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
-	t.Run("all sidecars keep legacy mTLS", func(t *testing.T) {
+	t.Run("Service without the annotation stays ORIGINAL_DST", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		clusters, _ := buildHeadlessHBONETest(t, sidecars, nil)
+		clusters, _ := buildHeadlessHBONETestWith(t, mixed, nil, false, nil)
 		assertOriginalDst(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
-	t.Run("all sidecars with PreferHBONESend use HBONE", func(t *testing.T) {
+	t.Run("annotated Service with only sidecars uses HBONE", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		test.SetForTest(t, &features.PreferHBONESend, true)
 		clusters, _ := buildHeadlessHBONETest(t, sidecars, nil)
 		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
-	t.Run("sidecar plus ambient uses HBONE on TCP ports only", func(t *testing.T) {
+	t.Run("annotated Service uses HBONE on TCP ports only", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		clusters, _ := buildHeadlessHBONETest(t, mixed, nil)
 		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 		assertOriginalDst(t, xdstest.ExtractCluster(headlessHTTPCluster, clusters))
-	})
-	t.Run("a pod outside the mesh keeps ORIGINAL_DST", func(t *testing.T) {
-		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		clusters, _ := buildHeadlessHBONETest(t, withPlain, nil)
-		assertOriginalDst(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
 	t.Run("DestinationRule tls DISABLE is respected", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
@@ -223,19 +227,8 @@ func TestHeadlessHBONECluster(t *testing.T) {
 	})
 	t.Run("proxy with DisableHBONESend keeps ORIGINAL_DST", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		svc := &model.Service{
-			Hostname:   host.Name(headlessHost),
-			Ports:      model.PortList{{Name: "tcp-replication", Port: 9091, Protocol: protocol.TCP}},
-			Resolution: model.Passthrough,
-			Attributes: model.ServiceAttributes{Namespace: "kafka", ServiceRegistry: provider.Kubernetes},
-		}
-		cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, Instances: headlessInstances(svc, mixed)})
-		proxy := cg.SetupProxy(&model.Proxy{
-			Type:        model.SidecarProxy,
-			IPAddresses: []string{"10.0.0.99"},
-			Metadata:    &model.NodeMetadata{Namespace: "kafka", DisableHBONESend: true},
-		})
-		assertOriginalDst(t, xdstest.ExtractCluster(headlessTCPCluster, cg.Clusters(proxy)))
+		clusters, _ := buildHeadlessHBONETestWith(t, mixed, nil, true, &model.NodeMetadata{Namespace: "kafka", DisableHBONESend: true})
+		assertOriginalDst(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
 	})
 }
 
@@ -281,8 +274,8 @@ func TestHeadlessHBONEListenerFilterState(t *testing.T) {
 	})
 }
 
-// The headless HBONE decision depends on the proxy network, which the cluster cache key does not otherwise
-// include for ORIGINAL_DST clusters. Two sidecars on different networks must not share a cached cluster.
+// The headless HBONE decision depends on DisableHBONESend in the proxy metadata, which the cluster cache key does not
+// otherwise include. Two sidecars that differ only in this setting must not share a cached cluster.
 func TestHeadlessHBONEClusterCacheKey(t *testing.T) {
 	test.SetForTest(t, &features.EnableHBONESend, true)
 	test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
@@ -291,26 +284,27 @@ func TestHeadlessHBONEClusterCacheKey(t *testing.T) {
 		DefaultAddress: constants.UnspecifiedIP,
 		Ports:          model.PortList{{Name: "tcp-replication", Port: 9091, Protocol: protocol.TCP}},
 		Resolution:     model.Passthrough,
-		Attributes:     model.ServiceAttributes{Namespace: "kafka", ServiceRegistry: provider.Kubernetes},
+		Attributes: model.ServiceAttributes{
+			Namespace:       "kafka",
+			ServiceRegistry: provider.Kubernetes,
+			K8sAttributes:   model.K8sAttributes{HeadlessHBONE: true},
+		},
 	}
 	instances := headlessInstances(svc, []headlessPod{{ip: "10.0.0.10", sidecar: true}, {ip: "10.0.0.11", ambient: true}})
-	for _, i := range instances {
-		i.Endpoint.Network = "net1"
-	}
 	cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, Instances: instances})
-	key := func(nw network.ID) clusterCache {
+	key := func(disable bool) clusterCache {
 		proxy := cg.SetupProxy(&model.Proxy{
 			Type:        model.SidecarProxy,
 			IPAddresses: []string{"10.0.0.99"},
-			Metadata:    &model.NodeMetadata{Namespace: "kafka", Network: nw},
+			Metadata:    &model.NodeMetadata{Namespace: "kafka", DisableHBONESend: model.StringBool(disable)},
 		})
 		cb := NewClusterBuilder(proxy, &model.PushRequest{Push: cg.PushContext()}, nil)
 		return buildClusterKey(svc, svc.Ports[0], cb, proxy, nil)
 	}
-	same, other := key("net1"), key("net2")
-	assert.Equal(t, same.headlessHBONE, true)
-	assert.Equal(t, other.headlessHBONE, false)
-	if same.Key() == other.Key() {
-		t.Fatal("proxies on different networks share a cluster cache key")
+	enabled, disabled := key(false), key(true)
+	assert.Equal(t, enabled.headlessHBONE, true)
+	assert.Equal(t, disabled.headlessHBONE, false)
+	if enabled.Key() == disabled.Key() {
+		t.Fatal("proxies with and without DisableHBONESend share a cluster cache key")
 	}
 }

@@ -18,7 +18,8 @@ package core
 //
 // Sidecars reach headless services through ORIGINAL_DST clusters, which can only send plaintext or legacy Istio
 // mTLS. When a headless service has ambient pods, that traffic is rejected under STRICT. With
-// PILOT_ENABLE_HEADLESS_HBONE_SEND, the outbound cluster of such a service is built as a single-endpoint cluster
+// PILOT_ENABLE_HEADLESS_HBONE_SEND and the networking.istio.io/headless-transport: hbone annotation on the
+// Service, the outbound cluster is built as a single-endpoint cluster
 // pointing at the connect_originate internal listener, and every headless TCP filter chain records the dialed pod
 // address in the envoy.filters.listener.original_dst.local_ip filter state. The original_dst listener filter on
 // connect_originate restores that address, so the tunnel is CONNECT <podIP:port> to <podIP>:15008, the same as the
@@ -35,7 +36,6 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
-	"istio.io/istio/pkg/network"
 	"istio.io/istio/pkg/util/protomarshal"
 )
 
@@ -49,22 +49,11 @@ func isHeadlessKubernetesService(service *model.Service) bool {
 	return model.IsHeadlessKubernetesService(service)
 }
 
-func (cb *ClusterBuilder) proxyNetwork() network.ID {
-	if cb.proxyMetadata == nil {
-		return ""
-	}
-	return cb.proxyMetadata.Network
-}
-
-// headlessHBONECacheKey reports the headless HBONE decision for the default cluster of service and port. It is part
-// of the cluster cache key: the decision depends on the proxy network, which the key does not otherwise include for
-// ORIGINAL_DST clusters.
+// headlessHBONECacheKey reports the headless HBONE decision for the default cluster of service and port, without the
+// DestinationRule, which the cache key already includes. It is part of the cluster cache key, as it depends on
+// DisableHBONESend in the proxy metadata.
 func (cb *ClusterBuilder) headlessHBONECacheKey(service *model.Service, port *model.Port) bool {
-	if !features.EnableHeadlessHBONESend || !cb.sidecarProxy() || !isHeadlessKubernetesService(service) ||
-		port == nil || !port.Protocol.IsTCP() {
-		return false
-	}
-	return cb.req.Push.HeadlessServiceNeedsHBONE(service, port, cb.proxyNetwork())
+	return cb.useHeadlessHBONE(service, port, nil)
 }
 
 // maybeAddHeadlessHBONEFilterState prepends HeadlessHBONEOriginalDstFilter to the TCP filter chains built for a
@@ -83,7 +72,8 @@ func maybeAddHeadlessHBONEFilterState(opts outboundListenerOpts, chains []*filte
 }
 
 // useHeadlessHBONE reports whether an outbound cluster of service and port, which would otherwise be ORIGINAL_DST,
-// is built as a headless HBONE cluster instead. policy is the DestinationRule traffic policy of the cluster.
+// is built as a headless HBONE cluster instead. The Service must have the HeadlessTransportAnnotation. policy is the
+// DestinationRule traffic policy of the cluster.
 func (cb *ClusterBuilder) useHeadlessHBONE(service *model.Service, port *model.Port, policy *networking.TrafficPolicy) bool {
 	if !features.EnableHeadlessHBONESend || !features.EnableHBONESend || !cb.sidecarProxy() {
 		return false
@@ -99,7 +89,7 @@ func (cb *ClusterBuilder) useHeadlessHBONE(service *model.Service, port *model.P
 	if tls := policy.GetTls(); (tls != nil && tls.Mode != networking.ClientTLSSettings_ISTIO_MUTUAL) || policy.GetProxyProtocol() != nil {
 		return false
 	}
-	return cb.req.Push.HeadlessServiceNeedsHBONE(service, port, cb.proxyNetwork())
+	return service.Attributes.HeadlessHBONE
 }
 
 // headlessHBONEEndpoints returns the only endpoint of a headless HBONE cluster: the connect_originate internal
