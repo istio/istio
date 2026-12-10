@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"istio.io/istio/cni/pkg/config"
+	"istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/cni/pkg/util"
 	testutils "istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/file"
@@ -369,6 +370,7 @@ func TestWriteCNIConfigKeepsPreviousNetworkName(t *testing.T) {
 	cases := []struct {
 		name         string
 		istioOwned   bool
+		previousFile string
 		previousConf string
 		expectedName string
 	}{
@@ -390,6 +392,19 @@ func TestWriteCNIConfigKeepsPreviousNetworkName(t *testing.T) {
 			expectedName: "k8s-pod-network",
 		},
 		{
+			name:         "istio owned to in place",
+			previousFile: constants.DefaultIstioOwnedCNIConfigFilename,
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
+			name:         "in place to istio owned",
+			istioOwned:   true,
+			previousFile: "bridge.conflist",
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
 			name:         "previous list without istio-cni",
 			previousConf: `{"cniVersion":"0.3.1","name":"k8s-pod-network","plugins":[{"type":"bridge"}]}`,
 			expectedName: "dbnet",
@@ -404,12 +419,16 @@ func TestWriteCNIConfigKeepsPreviousNetworkName(t *testing.T) {
 				ChainedCNIPlugin: true,
 				PluginLogLevel:   "debug",
 			}
-			previousPath := filepath.Join(dir, "bridge.conflist")
+			expectedPath := filepath.Join(dir, "bridge.conflist")
 			if c.istioOwned {
 				cfg.AmbientEnabled = true
 				cfg.IstioOwnedCNIConfig = true
 				cfg.IstioOwnedCNIConfigFilename = "02-istio-conf.conflist"
-				previousPath = filepath.Join(dir, cfg.IstioOwnedCNIConfigFilename)
+				expectedPath = filepath.Join(dir, cfg.IstioOwnedCNIConfigFilename)
+			}
+			previousPath := expectedPath
+			if c.previousFile != "" {
+				previousPath = filepath.Join(dir, c.previousFile)
 			}
 			if err := file.AtomicCopy(filepath.Join("testdata", "bridge.conf"), dir, "bridge.conf"); err != nil {
 				t.Fatal(err)
@@ -422,7 +441,7 @@ func TestWriteCNIConfigKeepsPreviousNetworkName(t *testing.T) {
 			defer cancel()
 			resultFilepath, err := createCNIConfigFile(ctx, cfg)
 			assert.NoError(t, err)
-			assert.Equal(t, resultFilepath, previousPath)
+			assert.Equal(t, resultFilepath, expectedPath)
 			result, err := util.ReadCNIConfigMap(resultFilepath)
 			assert.NoError(t, err)
 			assert.Equal(t, result["name"], any(c.expectedName))
