@@ -40,8 +40,12 @@ import (
 // key and is not returned. The lookup then reports nothing, and the transformation is recomputed once
 // the collection for its own generation shows up.
 //
-// The generation is read from the collection's metadata (see ClusterCollections.Metadata), which the
-// nested builders require of every collection. Local collections are indexed under
+// Use FetchOne only when each generation has at most one collection, as with
+// NestedCollectionFromLocalAndRemote. With NestedManyCollectionsFromLocalAndRemote, use Fetch to
+// track dependencies or Lookup for a direct read, since multiple collections can share a key.
+//
+// The index reads the generation from each collection's metadata (see ClusterCollections.Metadata)
+// and panics if the metadata is missing or invalid. Local collections are indexed under
 // Controller.ConfigCluster().Key().
 func NestedCollectionIndexByCluster[T any](
 	collection krt.Collection[krt.Collection[T]],
@@ -49,7 +53,8 @@ func NestedCollectionIndexByCluster[T any](
 	return krt.NewIndex(collection, "cluster", func(col krt.Collection[T]) []ClusterGeneration {
 		generation, ok := clusterGenerationFromMetadata(col.Metadata())
 		if !ok {
-			return nil
+			panic(fmt.Sprintf("NestedCollectionIndexByCluster: collection %q has missing or invalid cluster generation metadata. "+
+				"Build it with krt.WithMetadata(c.Metadata()).", krt.GetKey(col)))
 		}
 		return []ClusterGeneration{generation}
 	})

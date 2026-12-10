@@ -384,6 +384,27 @@ func TestNestedCollectionIndexByClusterAcrossRotation(t *testing.T) {
 	assert.EventuallyEqual(t, remoteServices, sets.New("later"))
 }
 
+func TestNestedCollectionIndexByClusterRequiresGenerationMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		metadata krt.Metadata
+	}{
+		{name: "missing"},
+		{name: "invalid", metadata: krt.Metadata{clusterGenerationKRTMetadataKey: "c0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := krt.NewStaticCollection[string](nil, nil, krt.WithName("inner"), krt.WithMetadata(tt.metadata))
+			nested := krt.NewStaticCollection(nil, []krt.Collection[string]{inner}, krt.WithName("nested"))
+			defer func() {
+				if recover() == nil {
+					t.Error("expected indexing to panic for missing or invalid cluster generation metadata")
+				}
+			}()
+			NestedCollectionIndexByCluster(nested)
+		})
+	}
+}
+
 // TestNestedCollectionsRequireGenerationMetadata checks that a per-cluster collection is only accepted
 // if it carries the metadata of the cluster generation it is returned for. The cluster store hands out
 // copies of the clusters it holds, so a generation must not depend on which copy it is read from.
