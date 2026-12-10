@@ -504,16 +504,20 @@ func (c *Controller) recomputeServiceForPod(pod *v1.Pod) {
 	allServices := c.services.List(pod.Namespace, klabels.Everything())
 	cu := sets.New[model.ConfigKey]()
 	services := getPodServices(allServices, pod)
+	shard := model.ShardKeyFromRegistry(c)
 	for _, svc := range services {
 		hostname := kube.ServiceHostname(svc.Name, svc.Namespace, c.opts.DomainSuffix)
 		c.Lock()
 		conv, f := c.servicesMap[hostname]
 		c.Unlock()
+		c.endpoints.updateEndpointCacheForPod(svc.Name, svc.Namespace, hostname, pod)
 		if !f {
-			return
+			// Converting the service later pushes it but does not rebuild its endpoints, so update the EDS cache now.
+			if endpoints := c.endpoints.buildIstioEndpointsWithService(svc.Name, svc.Namespace, hostname, false); len(endpoints) > 0 {
+				c.opts.XDSUpdater.EDSCacheUpdate(shard, string(hostname), svc.Namespace, endpoints)
+			}
+			continue
 		}
-		shard := model.ShardKeyFromRegistry(c)
-		c.endpoints.updateEndpointCacheForPod(conv, pod)
 		endpoints := c.buildEndpointsForService(conv, false)
 		if len(endpoints) > 0 {
 			c.opts.XDSUpdater.EDSCacheUpdate(shard, string(hostname), svc.Namespace, endpoints)
