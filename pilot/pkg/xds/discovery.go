@@ -37,6 +37,7 @@ import (
 	"istio.io/istio/pkg/kube/krt"
 	istiolog "istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/maps"
+	"istio.io/istio/pkg/monitoring"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/slices"
 )
@@ -439,11 +440,42 @@ func debounce(
 		}
 	}
 
+	// Un-debounced EDS/WDS pushes bypass the debounce timer, but at most one push per lane is in flight at a time.
+	// Events arriving while a push is running are merged into a single pending request, which is pushed as soon
+	// as the running push completes. Endpoints-only requests have their own lane so they are never merged with
+	// Address requests, which would lose EDS-only optimizations (skipping computeProxyState, partial EDS pushes).
+	edsLane := newFastLane("eds")
+	wdsLane := newFastLane("wds")
+
+	startFast := func(l *fastLane) {
+		if !l.free || l.req == nil {
+			return
+		}
+		l.free = false
+		req, events := l.req, l.events
+		l.req, l.events = nil, 0
+		l.eventsPerPush.Record(float64(events))
+		if events > 1 {
+			log.Debugf("Push bypassing debounce (%s) with %d merged events for config %s", l.name, events, configsUpdated(req))
+		}
+		go func() {
+			pushFn(req, false)
+			updateSent.Add(int64(events))
+			l.freeCh <- struct{}{}
+		}()
+	}
+
 	for {
 		select {
 		case <-freeCh:
 			free = true
 			pushWorker()
+		case <-edsLane.freeCh:
+			edsLane.free = true
+			startFast(edsLane)
+		case <-wdsLane.freeCh:
+			wdsLane.free = true
+			startFast(wdsLane)
 		case r := <-ch:
 			// If reason is not set, record it as an unknown reason
 			if len(r.Reason) == 0 {
@@ -451,10 +483,14 @@ func debounce(
 			}
 			if !opts.shouldDebounce(r) {
 				// Trigger EDS and/or WDS pushes immediately, reusing the current push context.
-				go func(req *model.PushRequest) {
-					pushFn(req, false)
-					updateSent.Inc()
-				}(r)
+				// If a push is already in flight on this lane, merge into the pending request instead.
+				l := edsLane
+				if model.HasConfigsOfKind(r.ConfigsUpdated, kind.Address) {
+					l = wdsLane
+				}
+				l.req = l.req.Merge(r)
+				l.events++
+				startFast(l)
 				continue
 			}
 
@@ -473,6 +509,31 @@ func debounce(
 		case <-stopCh:
 			return
 		}
+	}
+}
+
+// fastLane tracks un-debounced pushes of one kind (EDS or WDS). It is only accessed from the debounce goroutine,
+// except for freeCh, which the push goroutine signals when it completes.
+type fastLane struct {
+	name string
+	// req is the pending request, merged from all events received while a push was in flight.
+	req *model.PushRequest
+	// events is the number of events merged into req.
+	events int
+	// free is true when no push is in flight on this lane.
+	free bool
+	// freeCh is signaled when the in-flight push completes. Buffered so the push goroutine never blocks.
+	freeCh chan struct{}
+	// eventsPerPush records how many events each push carried.
+	eventsPerPush monitoring.Metric
+}
+
+func newFastLane(name string) *fastLane {
+	return &fastLane{
+		name:          name,
+		free:          true,
+		freeCh:        make(chan struct{}, 1),
+		eventsPerPush: debounceBypassEvents.With(typeTag.Value(name)),
 	}
 }
 
