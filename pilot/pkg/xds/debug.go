@@ -1191,8 +1191,9 @@ func (s *DiscoveryServer) getDebugConnection(req *http.Request) (string, *Connec
 				if s.Env != nil && s.Env.Mesh() != nil && s.Env.Mesh().GetRootNamespace() != "" {
 					systemNamespace = s.Env.Mesh().GetRootNamespace()
 				}
-				// Non-system namespaces can only access proxies in their own namespace
-				if callerNamespace != systemNamespace && con.proxy.ConfigNamespace != callerNamespace {
+				// Non-system, non-allowlisted namespaces can only access proxies in their own namespace
+				if callerNamespace != systemNamespace && !features.DebugEndpointAuthAllowedNamespaces.Contains(callerNamespace) &&
+					con.proxy.ConfigNamespace != callerNamespace {
 					return proxyID, nil // Return nil connection to deny access
 				}
 			}
