@@ -46,6 +46,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/validation/agent"
+	"istio.io/istio/pkg/file"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/labels"
 	"istio.io/istio/pkg/log"
@@ -79,7 +80,12 @@ var (
 
 const (
 	istioEastWestGatewayServiceName = "istio-eastwestgateway"
-	filePerms                       = os.FileMode(0o744)
+
+	// The generated bundle contains istio-token, a service account token for the workload
+	// group, so it is written owner-only. The CNI installer uses the same mode for its own
+	// token-bearing kubeconfig.
+	filePerms = os.FileMode(0o600)
+	dirPerms  = os.FileMode(0o700)
 )
 
 func Cmd(ctx cli.Context) *cobra.Command {
@@ -315,7 +321,7 @@ func readWorkloadGroup(filename string, wg *clientnetworking.WorkloadGroup) erro
 func createConfig(kubeClient kube.CLIClient, wg *clientnetworking.WorkloadGroup, istioNamespace, clusterID, ingressIP, internalIP,
 	externalIP string, outputDir string, out io.Writer,
 ) error {
-	if err := os.MkdirAll(outputDir, filePerms); err != nil {
+	if err := os.MkdirAll(outputDir, dirPerms); err != nil {
 		return err
 	}
 	var (
@@ -393,7 +399,7 @@ func createClusterEnv(wg *clientnetworking.WorkloadGroup, config *meshconfig.Pro
 		}
 	}
 
-	return os.WriteFile(filepath.Join(dir, "cluster.env"), []byte(mapToString(clusterEnv)), filePerms)
+	return file.AtomicWrite(filepath.Join(dir, "cluster.env"), []byte(mapToString(clusterEnv)), filePerms)
 }
 
 // Get and store the needed certificate and token. The certificate comes from the CA root cert, and
@@ -405,7 +411,7 @@ func createCertsTokens(kubeClient kube.CLIClient, wg *clientnetworking.WorkloadG
 	if err != nil {
 		return fmt.Errorf("configmap %s was not found in namespace %s: %v", controller.CACertNamespaceConfigMap, wg.Namespace, err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "root-cert.pem"), []byte(rootCert.Data[constants.CACertNamespaceConfigMapDataName]), filePerms); err != nil {
+	if err = file.AtomicWrite(filepath.Join(dir, "root-cert.pem"), []byte(rootCert.Data[constants.CACertNamespaceConfigMapDataName]), filePerms); err != nil {
 		return err
 	}
 
@@ -427,7 +433,7 @@ func createCertsTokens(kubeClient kube.CLIClient, wg *clientnetworking.WorkloadG
 	if err != nil {
 		return fmt.Errorf("could not create a token under service account %s in namespace %s: %v", serviceAccount, wg.Namespace, err)
 	}
-	if err := os.WriteFile(tokenPath, []byte(tokenReq.Status.Token), filePerms); err != nil {
+	if err := file.AtomicWrite(tokenPath, []byte(tokenReq.Status.Token), filePerms); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Warning: a security token for namespace %q and service account %q has been generated and "+
@@ -534,7 +540,7 @@ func createMeshConfig(kubeClient kube.CLIClient, wg *clientnetworking.WorkloadGr
 		return nil, err
 	}
 
-	return meshConfig.DefaultConfig, os.WriteFile(filepath.Join(dir, "mesh.yaml"), proxyYAML, filePerms)
+	return meshConfig.DefaultConfig, file.AtomicWrite(filepath.Join(dir, "mesh.yaml"), proxyYAML, filePerms)
 }
 
 func marshalWorkloadEntryPodPorts(p map[string]uint32) string {
@@ -583,7 +589,7 @@ func createHosts(kubeClient kube.CLIClient, istioNamespace, ingressIP, dir strin
 		log.Warnf("Could not auto-detect IP for %s/%s. Use --ingressIP to manually specify the Gateway address to reach istiod from the VM.",
 			IstiodHost(istioNamespace, revision), istioNamespace)
 	}
-	return os.WriteFile(filepath.Join(dir, "hosts"), []byte(hosts), filePerms)
+	return file.AtomicWrite(filepath.Join(dir, "hosts"), []byte(hosts), filePerms)
 }
 
 func isRevisioned(revision string) bool {

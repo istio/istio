@@ -322,7 +322,24 @@ func TestWorkloadEntryConfigure(t *testing.T) {
 			}
 
 			checkOutputFiles(t, testdir, checkFiles)
+			checkOutputFilePermissions(t, testdir)
 		})
+	}
+}
+
+// checkOutputFilePermissions asserts the generated bundle is not readable by group or other.
+// istio-token is a service account token for the workload group's service account.
+func checkOutputFilePermissions(t *testing.T, testdir string) {
+	t.Helper()
+
+	for name := range generated {
+		info, err := os.Stat(path.Join(testdir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+			t.Errorf("%s is group/other accessible: %#o", name, perm)
+		}
 	}
 }
 
