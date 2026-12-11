@@ -4,14 +4,14 @@
     "name": "PROXY_REPO_SHA",
     "repoName": "proxy",
     "file": "",
-    "lastStableSHA": "cd12349cdfeeffed1dc7efca67a4d59d0c06d8ce"
+    "lastStableSHA": "82aba31a60990e81deea9dae9b957cde7fbdd2e5"
   },
   {
     "_comment": "",
     "name": "ZTUNNEL_REPO_SHA",
     "repoName": "ztunnel",
     "file": "",
-    "lastStableSHA": "9b6fb03b8da4147ffdeff201e1aed0c50ead82d0"
+    "lastStableSHA": "041f8ab3d73c751200414bf4dacdc89291e65d60"
   },
   {
     "_comment": "",

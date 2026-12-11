@@ -55,6 +55,7 @@ func (a *index) buildGlobalCollections(
 	localGatewayClasses krt.Collection[*gatewayv1.GatewayClass],
 	localWorkloadEntries krt.Collection[*networkingclient.WorkloadEntry],
 	localServiceEntries krt.Collection[*networkingclient.ServiceEntry],
+	localHTTPRoutes krt.Collection[*gatewayv1.HTTPRoute],
 	localServiceEntryInformers kclient.Informer[*networkingclient.ServiceEntry],
 	localServiceInformers kclient.Informer[*v1.Service],
 	localAuthzInformers kclient.Informer[*securityclient.AuthorizationPolicy],
@@ -74,7 +75,7 @@ func (a *index) buildGlobalCollections(
 			ClusterID: localCluster.ID(),
 			Object:    &obj,
 		}
-	}, opts.WithName("LocalGatewaysWithCluster")...)
+	}, append(opts.WithName("LocalGatewaysWithCluster"), krt.WithMetadata(localCluster.Metadata()))...)
 	GlobalGatewaysWithCluster := multicluster.NestedCollectionFromLocalAndRemote(
 		a.mcController,
 		LocalGatewaysWithCluster,
@@ -109,7 +110,6 @@ func (a *index) buildGlobalCollections(
 		a.mcController,
 		LocalNamespaces,
 		LocalGateways,
-		GlobalGatewaysWithCluster,
 		globalGatewaysByCluster,
 		options,
 		opts,
@@ -123,7 +123,8 @@ func (a *index) buildGlobalCollections(
 	}
 
 	// we need networks to be initialized before we can build waypoints
-	LocalWaypoints := builder.WaypointsCollection(options.ClusterID, LocalGateways, localGatewayClasses, LocalPods, opts)
+	// The local waypoints are also the local cluster's entry in GlobalWaypoints, so they carry its metadata.
+	LocalWaypoints := builder.WaypointsCollection(LocalGateways, localGatewayClasses, LocalPods, opts, krt.WithMetadata(localCluster.Metadata()))
 
 	// We need this because there may be services and waypoints on remote clusters that aren't represented
 	// in our local config cluster
@@ -148,7 +149,6 @@ func (a *index) buildGlobalCollections(
 	LocalServiceEntryVisibility := model.ServiceEntryVisibilityCollection(LocalMeshConfig.AsCollection(), opts)
 
 	LocalWorkloadServices := builder.ServicesCollection(
-		localCluster.ID(),
 		localCluster.Services(),
 		localServiceEntries,
 		LocalWaypoints,
@@ -169,6 +169,7 @@ func (a *index) buildGlobalCollections(
 			LocalWaypoints,
 			localCluster.Services(),
 			localServiceEntries,
+			localHTTPRoutes,
 			localGatewayClasses,
 			LocalMeshConfig,
 			LocalServiceEntryVisibility,
@@ -201,7 +202,6 @@ func (a *index) buildGlobalCollections(
 		LocalWaypoints,
 		a.mcController,
 		localServiceEntries,
-		GlobalWaypoints,
 		WaypointsByCluster,
 		LocalMeshConfig,
 		GlobalNetworks,
@@ -247,15 +247,12 @@ func (a *index) buildGlobalCollections(
 		a.mcController,
 		localWorkloadEntries,
 		localServiceEntries,
-		GlobalNodeLocality,
 		GlobalNodeLocalityByCluster,
 		options.MeshConfig,
 		authPoliciesByNs,
 		localPeerAuthsByNs,
-		GlobalWaypoints,
 		WaypointsByCluster,
 		LocalWorkloadServices,
-		GlobalWorkloadServicesWithCluster,
 		GlobalWorkloadServicesWithClusterByCluster,
 		GlobalNetworks,
 		options.ClusterID,

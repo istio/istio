@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	envoycore "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/api/label"
 	mesh "istio.io/api/mesh/v1alpha1"
@@ -27,11 +28,14 @@ import (
 	"istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pilot/pkg/networking/core"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/host"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/config/visibility"
@@ -40,7 +44,89 @@ import (
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/pkg/workloadapi"
 )
+
+func TestGatewayBackendClientCredentialEDS(t *testing.T) {
+	services := []*model.Service{}
+	clusters := sets.New[string]()
+	for _, name := range []string{"eds-1.default.svc.cluster.local", "eds-2.default.svc.cluster.local"} {
+		services = append(services, &model.Service{
+			Hostname: host.Name(name),
+			Ports: model.PortList{{
+				Name: "http", Port: 80, Protocol: protocol.HTTP,
+			}},
+			Attributes: model.ServiceAttributes{Namespace: "default"},
+		})
+		clusters.Insert("outbound|80||" + name)
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{
+		Services: services,
+		Configs: []config.Config{{
+			Meta: config.Meta{
+				GroupVersionKind: gvk.Gateway, Name: "gateway", Namespace: "default",
+				Annotations: map[string]string{constants.InternalGatewayParent: "default/gateway"},
+			},
+			Spec: &networking.Gateway{Servers: []*networking.Server{{
+				Port: &networking.Port{Number: 80, Name: "http", Protocol: "HTTP"}, Hosts: []string{"*"},
+			}}},
+		}},
+	})
+	parent := types.NamespacedName{Namespace: "default", Name: "gateway"}
+	refs := map[types.NamespacedName]string{}
+	push := cg.PushContext()
+	push.GatewayAPIController = model.FakeController{BackendClientCredentials: refs}
+	gen := &EdsGenerator{Cache: model.DisabledCache{}, EndpointIndex: cg.Env().EndpointIndex}
+	watch := &model.WatchedResource{TypeUrl: v3.EndpointType, ResourceNames: clusters}
+	const (
+		a = "kubernetes-gateway://default/client-a"
+		b = "kubernetes-gateway://default/client-b"
+	)
+	for _, tt := range []struct {
+		name, previous, current string
+	}{
+		{"unconfigured", "", ""},
+		{"unchanged", a, a},
+		{"added", "", a},
+		{"replaced", a, b},
+		{"removed", a, ""},
+		{"invalidated", a, credentials.InvalidSecretTypeURI},
+		{"recovered", credentials.InvalidSecretTypeURI, a},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			refs[parent] = tt.previous
+			proxy := cg.SetupProxy(&model.Proxy{Type: model.Router})
+			refs[parent] = tt.current
+			proxy.SetGatewaysForProxy(push)
+			for _, mixed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("mixed=%v", mixed), func(t *testing.T) {
+					updates := sets.New(model.ConfigKey{Kind: kind.Gateway, Name: "gateway", Namespace: "default"})
+					want := sets.New[string]()
+					if mixed {
+						updates.Insert(model.ConfigKey{Kind: kind.Endpoints, Name: "eds-1.default.svc.cluster.local", Namespace: "default"})
+						want.Insert("outbound|80||eds-1.default.svc.cluster.local")
+					}
+					if tt.previous != tt.current {
+						want = clusters
+					}
+					req := &model.PushRequest{Push: push, ConfigsUpdated: updates}
+					resources, _, err := gen.Generate(proxy, watch, req)
+					assert.NoError(t, err)
+					delta, removed, _, _, err := gen.GenerateDeltas(proxy, req, watch)
+					assert.NoError(t, err)
+					assert.Equal(t, len(removed), 0)
+					for _, result := range []model.Resources{resources, delta} {
+						got := sets.New[string]()
+						for _, resource := range result {
+							got.Insert(resource.Name)
+						}
+						assert.Equal(t, got, want)
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestWorkloadSubscriberNeedsAddressPush(t *testing.T) {
 	test.SetForTest(t, &features.ScopedAddressPushes, true)
@@ -1048,7 +1134,7 @@ func TestCanSendPartialFullPushesIgnoresSkippedConfigs(t *testing.T) {
 					endpoint,
 					model.ConfigKey{Kind: skippedKind, Name: "unrelated"},
 				),
-			}), true)
+			}, &model.Proxy{Type: model.SidecarProxy}), true)
 		})
 	}
 }
@@ -1083,7 +1169,7 @@ func TestCanSendPartialFullPushesConservativeFallbacks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, canSendPartialFullPushes(tt.req), false)
+			assert.Equal(t, canSendPartialFullPushes(tt.req, &model.Proxy{Type: model.SidecarProxy}), false)
 		})
 	}
 }
@@ -1435,6 +1521,62 @@ spec:
 	}
 }
 
+// A ServiceEntry key without a gateway cluster, e.g. behind a wildcard route, is requeued as DNSName for NDS only.
+func TestGatewayFilteredNameTableNeedsPush(t *testing.T) {
+	test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+	cg := core.NewConfigGenTest(t, core.TestOptions{ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: se
+  namespace: a
+spec:
+  hosts: [backend.com]
+  addresses: [240.0.0.1]
+  ports: [{number: 80, name: http, protocol: HTTP}]
+  resolution: STATIC
+  endpoints: [{address: 1.1.1.1}]
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: se
+  namespace: private
+spec:
+  hosts: [private.com]
+  exportTo: ["."]
+  addresses: [240.0.0.2]
+  ports: [{number: 80, name: http, protocol: HTTP}]
+  resolution: STATIC
+  endpoints: [{address: 2.2.2.2}]
+`})
+	backend := model.ConfigKey{Kind: kind.ServiceEntry, Name: "backend.com", Namespace: "a"}
+	vs := model.ConfigKey{Kind: kind.VirtualService, Name: "vs", Namespace: "unrelated"}
+	for _, tt := range []struct {
+		name    string
+		nds     bool
+		updates sets.Set[model.ConfigKey]
+		want    sets.Set[model.ConfigKey]
+	}{
+		{"service", true, sets.New(backend), sets.New(model.ConfigKey{Kind: kind.DNSName, Name: "backend.com", Namespace: "a"})},
+		{"service and virtual service", true, sets.New(backend, vs), sets.New(model.ConfigKey{Kind: kind.DNSName, Name: "backend.com", Namespace: "a"})},
+		{"no nds", false, sets.New(backend), nil},
+		{"not visible", true, sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "private.com", Namespace: "private"}), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := cg.SetupProxy(&model.Proxy{Type: model.Router, WatchedResources: map[string]*model.WatchedResource{}})
+			if tt.nds {
+				proxy.NewWatchedResource(v3.NameTableType, nil)
+			}
+			req, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: cg.PushContext(), ConfigsUpdated: tt.updates})
+			assert.Equal(t, needsPush, tt.want != nil)
+			if tt.want != nil {
+				assert.Equal(t, req.ConfigsUpdated, tt.want)
+			}
+		})
+	}
+}
+
 // A ServiceEntry or DNSName key that matches neither scope is requeued as DNSName, which only NDS pushes, for a
 // hostname the proxy has a Delta NDS resource for. Neither scope has renamed.com, as when its delete lands a push after
 // the add of the new host.
@@ -1630,4 +1772,165 @@ func TestScopedSecretPushes(t *testing.T) {
 			assert.Equal(t, got, tt.want)
 		})
 	}
+}
+type attachedServicesIndex struct {
+	model.NoopAmbientIndexes
+	attached []*model.ServiceInfo
+}
+
+func (a attachedServicesIndex) ServicesForWaypoint(model.WaypointKey) []*model.ServiceInfo {
+	return a.attached
+}
+
+func TestWaypointSkipsPushForUnrelatedService(t *testing.T) {
+	svc := func(name string) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(name + ".backend.svc.cluster.local"),
+			Attributes: model.ServiceAttributes{Name: name, Namespace: "backend", ExportTo: sets.New(visibility.Public)},
+		}
+	}
+	attached, unrelated, waypointSvc := svc("attached"), svc("unrelated"), svc("waypoint")
+	cg := core.NewConfigGenTest(t, core.TestOptions{Services: []*model.Service{attached, unrelated, waypointSvc}})
+	env := cg.Env()
+	env.AmbientIndexes = attachedServicesIndex{attached: []*model.ServiceInfo{{
+		Service: &workloadapi.Service{Namespace: "backend", Hostname: attached.Hostname.String()},
+	}}}
+	push := model.NewPushContext()
+	push.InitContext(env, nil, nil)
+
+	proxy := &model.Proxy{
+		Type:             model.Waypoint,
+		ConfigNamespace:  "backend",
+		Metadata:         &model.NodeMetadata{},
+		ServiceTargets:   []model.ServiceTarget{{Service: waypointSvc}},
+		WatchedResources: map[string]*model.WatchedResource{},
+	}
+	proxy.SetSidecarScope(push)
+
+	serviceKey := func(s *model.Service) model.ConfigKey {
+		return model.ConfigKey{Kind: kind.ServiceEntry, Name: s.Hostname.String(), Namespace: "backend"}
+	}
+	_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated))})
+	assert.Equal(t, needsPush, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(attached))})
+	assert.Equal(t, needsPush, true)
+
+	for name, req := range map[string]*model.PushRequest{
+		"own service": {ConfigsUpdated: sets.New(serviceKey(waypointSvc))},
+		"other kind": {ConfigsUpdated: sets.New(
+			serviceKey(unrelated), model.ConfigKey{Kind: kind.AuthorizationPolicy, Name: "p", Namespace: "other"},
+		)},
+		"no config keys": {},
+	} {
+		req.Push = push
+		_, needsPush := DefaultProxyNeedsPush(proxy, req)
+		assert.Equal(t, needsPush, true, name)
+	}
+	// Address updates keep the push only for waypoints that watch workloads.
+	addrReq := &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated)), AddressesUpdated: sets.New("addr")}
+	_, needsPush = DefaultProxyNeedsPush(proxy, addrReq)
+	assert.Equal(t, needsPush, false)
+	proxy.NewWatchedResource(v3.WorkloadType, nil)
+	_, needsPush = DefaultProxyNeedsPush(proxy, addrReq)
+	assert.Equal(t, needsPush, true)
+	proxy.DeleteWatchedResource(v3.WorkloadType)
+
+	// Irrelevant keys are dropped from the request so per-type generators do not push for them.
+	filtered, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+		Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated), serviceKey(attached)),
+	})
+	assert.Equal(t, needsPush, true)
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(serviceKey(attached)))
+
+	// A real Service add also carries an Address key; only the waypoints it is attached to need the push.
+	test.SetForTest(t, &features.ScopedAddressPushes, true)
+	addressKey := model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/unrelated"}
+	for name, tt := range map[string]struct {
+		waypoints sets.Set[model.WaypointReference]
+		want      bool
+	}{
+		"attached elsewhere": {sets.New(model.WaypointReference{Namespace: "other", Hostname: "waypoint.other.svc.cluster.local"}), false},
+		"unattached":         {nil, false},
+		"attached here":      {sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}), true},
+	} {
+		_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+			Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated), addressKey), WaypointsUpdated: tt.waypoints,
+		})
+		assert.Equal(t, needsPush, tt.want, name)
+	}
+	endpoints := model.ConfigKey{Kind: kind.Endpoints, Name: unrelated.Hostname.String(), Namespace: "backend"}
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(endpoints)})
+	assert.Equal(t, needsPush, false)
+
+	// The filter can be turned off to push every update.
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(serviceKey(unrelated))})
+	assert.Equal(t, needsPush, true)
+	test.SetForTest(t, &features.FilterWaypointConfig, true)
+
+	// A service attached from another namespace is outside the scope but its endpoints still matter.
+	remote := model.ConfigKey{Kind: kind.Endpoints, Name: "remote.other.svc.cluster.local", Namespace: "other"}
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: push, ConfigsUpdated: sets.New(remote)})
+	assert.Equal(t, needsPush, false)
+	env.AmbientIndexes = attachedServicesIndex{attached: []*model.ServiceInfo{
+		{Service: &workloadapi.Service{Namespace: "backend", Hostname: attached.Hostname.String()}},
+		{Service: &workloadapi.Service{Namespace: "other", Hostname: "remote.other.svc.cluster.local"}},
+	}}
+	remotePush := model.NewPushContext()
+	remotePush.InitContext(env, nil, nil)
+	proxy.SetSidecarScope(remotePush)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{Push: remotePush, ConfigsUpdated: sets.New(remote)})
+	assert.Equal(t, needsPush, true)
+}
+
+func TestWaypointScopeFollowsAttachment(t *testing.T) {
+	svc := func(name string) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(name + ".backend.svc.cluster.local"),
+			Attributes: model.ServiceAttributes{Name: name, Namespace: "backend", ExportTo: sets.New(visibility.Public)},
+		}
+	}
+	first, second, waypointSvc := svc("first"), svc("second"), svc("waypoint")
+	cg := core.NewConfigGenTest(t, core.TestOptions{Services: []*model.Service{first, second, waypointSvc}})
+	env := cg.Env()
+	info := func(s *model.Service) *model.ServiceInfo {
+		return &model.ServiceInfo{Service: &workloadapi.Service{Namespace: "backend", Hostname: s.Hostname.String()}}
+	}
+	newPush := func(attached ...*model.ServiceInfo) *model.PushContext {
+		env.AmbientIndexes = attachedServicesIndex{attached: attached}
+		push := model.NewPushContext()
+		push.InitContext(env, nil, nil)
+		return push
+	}
+	proxy := &model.Proxy{
+		Type:            model.Waypoint,
+		ConfigNamespace: "backend",
+		Metadata:        &model.NodeMetadata{},
+		XdsNode:         &envoycore.Node{},
+		ServiceTargets:  []model.ServiceTarget{{Service: waypointSvc}},
+	}
+	server := &DiscoveryServer{Env: env}
+	push := newPush(info(first))
+	proxy.LastPushContext = push
+	proxy.SetSidecarScope(push)
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
+
+	// Attaching a service, for example through a namespace label, only produces an Address update.
+	push = newPush(info(first), info(second))
+	server.computeProxyState(proxy, &model.PushRequest{
+		Push:             push,
+		ConfigsUpdated:   sets.New(model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/second"}),
+		WaypointsUpdated: sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}),
+	})
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) != nil, true)
+
+	// Detaching it records the waypoint it left, and the scope drops it again.
+	push = newPush(info(first))
+	server.computeProxyState(proxy, &model.PushRequest{
+		Push:             push,
+		ConfigsUpdated:   sets.New(model.ConfigKey{Kind: kind.Address, Name: "Kubernetes//Service/backend/second"}),
+		WaypointsUpdated: sets.New(model.WaypointReference{Namespace: "backend", Hostname: waypointSvc.Hostname.String()}),
+	})
+	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
+	assert.Equal(t, proxy.SidecarScope.GetService(first.Hostname) != nil, true)
 }

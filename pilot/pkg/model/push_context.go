@@ -49,6 +49,7 @@ import (
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/util/hash"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/workloadapi"
 	"istio.io/istio/pkg/xds"
@@ -111,6 +112,8 @@ type virtualServiceIndex struct {
 
 	// Map of VS hostname -> referenced hostnames
 	referencedDestinations map[string]sets.String
+	// Wildcard keys of referencedDestinations, which match more than their own name.
+	referencedWildcards []string
 }
 
 func newVirtualServiceIndex() virtualServiceIndex {
@@ -935,8 +938,17 @@ func (ps *PushContext) GatewayServices(proxy *Proxy, patches *MergedEnvoyFilterW
 	return gwSvcs
 }
 
-func (ps *PushContext) ServicesAttachedToMesh() map[string]sets.String {
-	return ps.virtualServiceIndex.referencedDestinations
+// ReferencedDestinations returns the hostnames referenced by the mesh VirtualServices whose hosts match hostname,
+// including wildcard hosts.
+func (ps *PushContext) ReferencedDestinations(hostname string) sets.String {
+	idx := &ps.virtualServiceIndex
+	out := idx.referencedDestinations[hostname]
+	for _, w := range idx.referencedWildcards {
+		if w != hostname && host.Name(w).Matches(host.Name(hostname)) {
+			out = out.Union(idx.referencedDestinations[w])
+		}
+	}
+	return out
 }
 
 func (ps *PushContext) ServiceAttachedToGateway(hostname string, namespace string, proxy *Proxy) bool {
@@ -1258,9 +1270,18 @@ func (ps *PushContext) doGetSidecarScope(proxy *Proxy, workloadLabels labels.Ins
 func (ps *PushContext) gatewayScope(proxy *Proxy) *SidecarScope {
 	scopes := ps.sidecarIndex.sidecarsForGatewaysByGatewayScope
 	baseKey := GatewayScopeKey{ProxyType: proxy.Type, Namespace: proxy.ConfigNamespace}
+	var attached []*Service
+	if features.FilterWaypointConfig && proxy.Type == Waypoint && !proxy.IsAmbientEastWestGateway() {
+		var id string
+		if id, attached = ps.waypointScopeServices(proxy); id != "" {
+			baseKey.Waypoint = id
+		}
+	}
 	base, found := scopes[baseKey]
 	if !found {
-		if proxy.Type == Waypoint {
+		if baseKey.Waypoint != "" {
+			base = waypointScopeForServices(ps, proxy.ConfigNamespace, attached)
+		} else if proxy.Type == Waypoint {
 			base = DefaultSidecarScopeForWaypoint(ps, proxy.ConfigNamespace)
 		} else {
 			base = DefaultSidecarScopeForGateway(ps, proxy.ConfigNamespace)
@@ -1281,6 +1302,55 @@ func (ps *PushContext) gatewayScope(proxy *Proxy) *SidecarScope {
 	computed := gatewaySidecarScope(ps, base, gateways)
 	scopes[key] = computed
 	return computed
+}
+
+// waypointScopeServices returns the services a waypoint's scope needs: the waypoint's own service, the services
+// attached to it, the destinations of their mesh VirtualServices, and services referenced by extensions. The
+// identity is a fingerprint of that set, so waypoints and pods that resolve the same set share a scope and any
+// change to the set selects a new one. It is empty when the waypoint cannot be identified, which keeps the
+// namespace-wide scope.
+func (ps *PushContext) waypointScopeServices(proxy *Proxy) (string, []*Service) {
+	if ps.ambientIndex == nil || len(proxy.ServiceTargets) == 0 {
+		return "", nil
+	}
+	key := WaypointKeyForProxy(proxy)
+
+	wanted := sets.New(key.Hostnames...)
+	var attached []*Service
+	for _, si := range ps.ServicesForWaypoint(key) {
+		hostname := si.Service.GetHostname()
+		if svc, ok := ps.ServiceIndex.HostnameAndNamespace[host.Name(hostname)][si.Service.GetNamespace()]; ok {
+			attached = append(attached, svc)
+		}
+		wanted.Insert(hostname)
+		wanted.Merge(ps.ReferencedDestinations(hostname))
+	}
+
+	wantedNamespaced, hosts := ps.extraServicesForProxy(proxy, ps.EnvoyFilters(proxy), attached)
+	wanted.Merge(hosts)
+
+	var out []*Service
+	for _, s := range ps.servicesExportedToNamespace(proxy.ConfigNamespace) {
+		if wanted.Contains(s.Hostname.String()) ||
+			wantedNamespaced.Contains(NamespacedHostname{Hostname: s.Hostname, Namespace: s.Attributes.Namespace}) {
+			out = append(out, s)
+		}
+	}
+	return waypointScopeID(out), out
+}
+
+func waypointScopeID(services []*Service) string {
+	names := make([]string, 0, len(services))
+	for _, s := range services {
+		names = append(names, s.Attributes.Namespace+"/"+s.Hostname.String())
+	}
+	slices.Sort(names)
+	h := hash.New()
+	for _, n := range names {
+		h.WriteString(n)
+		h.WriteString("\x00")
+	}
+	return h.Sum()
 }
 
 // destinationRule returns a destination rule for a service name in a given namespace.
@@ -1562,8 +1632,8 @@ func (ps *PushContext) updateContext(
 	ps.initAmbient(env)
 
 	// Must be initialized in the end
-	// Sidecars need to be updated if services, virtual services, destination rules, or the sidecar configs change
-	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || sidecarsChanged {
+	// Sidecars need to be updated if services, virtual services, destination rules, envoy filters, or the sidecar configs change
+	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || sidecarsChanged || envoyFiltersChanged {
 		ps.initSidecarScopes(env)
 	} else {
 		// new ADS connection may insert new entry to computedSidecarsByNamespace/gatewayDefaultSidecarsByNamespace.
@@ -1816,6 +1886,7 @@ func (ps *PushContext) initVirtualServices(env *Environment) {
 	ps.virtualServiceIndex.privateByNamespaceAndGateway = map[types.NamespacedName][]*config.Config{}
 	ps.virtualServiceIndex.publicByGateway = map[string][]*config.Config{}
 	ps.virtualServiceIndex.referencedDestinations = map[string]sets.String{}
+	ps.virtualServiceIndex.referencedWildcards = nil
 
 	if features.FilterGatewayClusterConfig {
 		ps.virtualServiceIndex.destinationsByGateway = make(map[string]sets.String)
@@ -1886,12 +1957,15 @@ func (ps *PushContext) initVirtualServices(env *Environment) {
 
 		// For mesh virtual services, build a map of host -> referenced destinations
 		if features.EnableAmbientWaypoints && (len(rule.Gateways) == 0 || slices.Contains(rule.Gateways, constants.IstioMeshGateway)) {
-			for host := range virtualServiceDestinations(rule) {
+			for dest := range virtualServiceDestinations(rule) {
 				for _, rhost := range rule.Hosts {
 					if _, f := ps.virtualServiceIndex.referencedDestinations[rhost]; !f {
 						ps.virtualServiceIndex.referencedDestinations[rhost] = sets.New[string]()
+						if host.Name(rhost).IsWildCarded() {
+							ps.virtualServiceIndex.referencedWildcards = append(ps.virtualServiceIndex.referencedWildcards, rhost)
+						}
 					}
-					ps.virtualServiceIndex.referencedDestinations[rhost].Insert(host)
+					ps.virtualServiceIndex.referencedDestinations[rhost].Insert(dest)
 				}
 			}
 		}
@@ -2470,6 +2544,31 @@ func (ps *PushContext) initGateways(env *Environment) {
 	}
 }
 
+// kubernetesGatewayParent returns the Kubernetes Gateway parent for a given
+// Istio Gateway config, and a boolean representing whether a parentGateway exists.
+func kubernetesGatewayParent(gatewayConfig config.Config) (types.NamespacedName, bool) {
+	if parent := gatewayConfig.Annotations[constants.InternalGatewayParent]; parent != "" {
+		namespace, name, found := strings.Cut(parent, "/")
+		if found && namespace != "" && name != "" {
+			return types.NamespacedName{Namespace: namespace, Name: name}, true
+		}
+	}
+	for parent := range strings.SplitSeq(gatewayConfig.Annotations[constants.InternalParentNames], ",") {
+		encoded, found := strings.CutPrefix(parent, gvk.KubernetesGateway.Kind+"/")
+		if !found {
+			continue
+		}
+		namespaceSeparator := strings.LastIndexByte(encoded, '.')
+		if namespaceSeparator < 0 {
+			continue
+		}
+		nameAndSection, namespace := encoded[:namespaceSeparator], encoded[namespaceSeparator+1:]
+		name, _, _ := strings.Cut(nameAndSection, "/")
+		return types.NamespacedName{Namespace: namespace, Name: name}, true
+	}
+	return types.NamespacedName{}, false
+}
+
 func (ps *PushContext) initAmbient(env *Environment) {
 	ps.ambientIndex = env
 }
@@ -2487,6 +2586,7 @@ type gatewayWithInstances struct {
 	// This supports the legacy behavior of selecting gateways by pod label selector
 	legacyGatewaySelector bool
 	instances             []ServiceTarget
+	clientCertificateRef  string
 }
 
 func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
@@ -2500,6 +2600,11 @@ func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
 	}
 
 	for _, cfg := range configs {
+		var clientCertificateRef string
+		parentGateway, ok := kubernetesGatewayParent(cfg)
+		if ok {
+			clientCertificateRef = ps.GatewayAPIController.GetGatewayBackendClientCredentialName(parentGateway)
+		}
 		gw := cfg.Spec.(*networking.Gateway)
 		if gwsvcstr, f := cfg.Annotations[InternalGatewayServiceAnnotation]; f {
 			gwsvcs := strings.Split(gwsvcstr, ",")
@@ -2513,15 +2618,15 @@ func (ps *PushContext) mergeGateways(proxy *Proxy) *MergedGateway {
 			}
 			// Only if we have a matching instance should we apply the configuration
 			if len(matchingInstances) > 0 {
-				gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, false, matchingInstances})
+				gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, false, matchingInstances, clientCertificateRef})
 			}
 		} else if gw.GetSelector() == nil {
 			// no selector. Applies to all workloads asking for the gateway
-			gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, true, proxy.ServiceTargets})
+			gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, true, proxy.ServiceTargets, clientCertificateRef})
 		} else {
 			gatewaySelector := labels.Instance(gw.GetSelector())
 			if gatewaySelector.SubsetOf(proxy.Labels) {
-				gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, true, proxy.ServiceTargets})
+				gatewayInstances = append(gatewayInstances, gatewayWithInstances{cfg, true, proxy.ServiceTargets, clientCertificateRef})
 			}
 		}
 	}
@@ -2763,6 +2868,9 @@ func (ps *PushContext) WorkloadsForWaypoint(key WaypointKey) []*WorkloadInfo {
 // ServicesForWaypoint returns all services associated with a given waypoint identified by it's WaypointKey
 // Used when calculating the services which should be configured for a specific waypoint proxy
 func (ps *PushContext) ServicesForWaypoint(key WaypointKey) []*ServiceInfo {
+	if ps.ambientIndex == nil {
+		return nil
+	}
 	return ps.ambientIndex.ServicesForWaypoint(key)
 }
 

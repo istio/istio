@@ -1,0 +1,52 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+
+issue:
+  - 62888
+
+releaseNotes:
+- |
+  **Added** experimental support to waypoints for targeting Gateway API
+  `HTTPRoute` resources from an `AuthorizationPolicy` via `targetRefs`,
+  allowing `ALLOW` and `DENY` rules to be scoped to an individual route
+  rather than all traffic handled by a waypoint. This feature is enabled by
+  setting `ENABLE_GATEWAY_API_HTTPROUTE_AUTH=true` on `istiod`. The policy
+  must live in the same namespace as the `HTTPRoute` it targets.
+
+upgradeNotes:
+- title: EnvoyFilter patches matching the waypoint RBAC filter by name
+  content: |
+    When `ENABLE_GATEWAY_API_HTTPROUTE_AUTH=true`, the `ALLOW` action's HTTP
+    filter on a waypoint is emitted as `istio.authorization.allow` instead of
+    `envoy.filters.http.rbac`. A distinct name is required so that route-scoped
+    configuration can address the `ALLOW` filter without also affecting the
+    `DENY` and `AUDIT` filters, which continue to use
+    `envoy.filters.http.rbac`.
+
+    This affects any `EnvoyFilter` that matches the RBAC filter by name, for example:
+
+    ```yaml
+    match:
+      context: SIDECAR_INBOUND
+      listener:
+        filterChain:
+          filter:
+            name: envoy.filters.http.http_connection_manager
+            subFilter:
+              name: envoy.filters.http.rbac
+    ```
+
+    Such a patch no longer matches the `ALLOW` filter. `MERGE`, `REPLACE` and `REMOVE` operations
+    silently stop applying to it, while `INSERT_BEFORE` and `INSERT_AFTER` drop the supplied filter
+    from the chain entirely rather than falling back to another position.
+    Waypoint application HTTP filter chains whose only authorization policies
+    use ALLOW no longer contain `envoy.filters.http.rbac`.
+
+    No warning is emitted when a patch fails to match unless `PILOT_ENVOY_FILTER_STATS=true` is
+    set on `istiod`, which exposes the `pilot_envoy_filter_status` metric.
+
+    If you rely on such a patch, either add a second `EnvoyFilter` matching
+    `istio.authorization.allow`, or leave `ENABLE_GATEWAY_API_HTTPROUTE_AUTH` disabled. Envoy
+    statistics are unaffected, as RBAC filter metrics are derived from the connection manager's
+    stat prefix rather than the filter name.

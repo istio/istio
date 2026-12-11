@@ -112,7 +112,7 @@ func TestBinarySizes(t *testing.T) {
 		// (istio#60350); bump max to 32 to leave reasonable headroom without
 		// thrashing on merge conflicts.
 		"pilot-agent":     {20, 32},
-		"pilot-discovery": {60, 130},
+		"pilot-discovery": {60, 135},
 		"bug-report":      {60, 80},
 		"client":          {15, 31},
 		"server":          {15, 35},

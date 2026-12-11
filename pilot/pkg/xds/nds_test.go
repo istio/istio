@@ -492,13 +492,8 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
-// TestNDSDeltaFilteredGateway documents Delta NDS on a gateway with PILOT_FILTER_GATEWAY_CLUSTER_CONFIG. The gateway
-// still gets every exported hostname on a full push, but updates to services that its gateways don't reference are not
-// pushed, as for SotW. Those hostnames stay stale until a full push (SotW catches up on any push), which doesn't
-// affect traffic: the gateway has no clusters for them. Waypoints are not filtered.
-func TestNDSDeltaFilteredGateway(t *testing.T) {
-	test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
-	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{ConfigString: `
+// filteredGatewayConfig routes the gateway only to attached.example.com.
+const filteredGatewayConfig = `
 apiVersion: networking.istio.io/v1
 kind: Gateway
 metadata:
@@ -522,7 +517,13 @@ spec:
   http:
   - route:
     - destination: {host: attached.example.com}
-`})
+`
+
+// TestNDSDeltaFilteredGateway covers Delta NDS on a gateway with PILOT_FILTER_GATEWAY_CLUSTER_CONFIG. The name table
+// has every exported hostname, so updates to services without a gateway cluster are still pushed per hostname.
+func TestNDSDeltaFilteredGateway(t *testing.T) {
+	test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{ConfigString: filteredGatewayConfig})
 	addNDSService(s, "attached.example.com", "10.0.0.1")
 	addNDSService(s, "other.example.com", "10.0.0.2")
 	s.EnsureSynced(t)
@@ -532,24 +533,65 @@ spec:
 	ads := s.ConnectDeltaADS().WithType(v3.NameTableType).
 		WithID("router~10.0.0.1~egressgateway.istio-system~istio-system.svc.cluster.local").
 		WithMetadata(gatewayMetadata)
-	// The full push includes the unreferenced service.
+	// The full push includes the service without a gateway cluster.
 	want := map[string][]string{"attached.example.com": {"10.0.0.1"}, "other.example.com": {"10.0.0.2"}}
 	if diff := cmp.Diff(want, deltaNDSIPs(t, ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{}))); diff != "" {
 		t.Fatalf("unexpected full push (-want +got):\n%s", diff)
 	}
 
-	// Updates to unreferenced services are not pushed.
-	addNDSService(s, "other.example.com", "10.0.0.20")
-	addNDSService(s, "new.example.com", "10.0.0.30")
-	ads.ExpectNoResponse()
-
-	// A referenced service update only sends its hostname, so other.example.com keeps its old address.
-	addNDSService(s, "attached.example.com", "10.0.0.10")
-	response := ads.ExpectResponse()
-	if diff := cmp.Diff(map[string][]string{"attached.example.com": {"10.0.0.10"}}, deltaNDSIPs(t, response)); diff != "" {
-		t.Fatalf("unexpected partial push (-want +got):\n%s", diff)
+	// Updates to services without gateway clusters still reach the name table, one hostname at a time.
+	for hostname, address := range map[string]string{
+		"other.example.com":    "10.0.0.20",
+		"new.example.com":      "10.0.0.30",
+		"attached.example.com": "10.0.0.10",
+	} {
+		addNDSService(s, hostname, address)
+		response := ads.ExpectResponse()
+		if diff := cmp.Diff(map[string][]string{hostname: {address}}, deltaNDSIPs(t, response)); diff != "" {
+			t.Fatalf("unexpected partial push (-want +got):\n%s", diff)
+		}
+		ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
 	}
-	ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
+
+	// Removing a service without a gateway cluster removes its hostname.
+	s.MemRegistry.RemoveService("new.example.com")
+	response := ads.ExpectResponse()
+	if len(response.Resources) != 0 || !cmp.Equal(response.RemovedResources, []string{"new.example.com"}) {
+		t.Fatalf("hostname was not removed: resources=%v removed=%v", response.Resources, response.RemovedResources)
+	}
+}
+
+// TestNDSFilteredGateway is the SotW counterpart of TestNDSDeltaFilteredGateway.
+func TestNDSFilteredGateway(t *testing.T) {
+	test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{ConfigString: filteredGatewayConfig})
+	addNDSService(s, "attached.example.com", "10.0.0.1")
+	addNDSService(s, "other.example.com", "10.0.0.2")
+	s.EnsureSynced(t)
+	ads := s.ConnectADS().WithType(v3.NameTableType).
+		WithID("router~10.0.0.1~egressgateway.istio-system~istio-system.svc.cluster.local").
+		WithMetadata(model.NodeMetadata{
+			DNSCapture: true,
+			Labels:     map[string]string{"istio": "egressgateway"},
+			Namespace:  "istio-system",
+		})
+	ads.RequestResponseAck(t, nil)
+
+	// Each update to a service without a gateway cluster resends the full table.
+	want := map[string]string{"attached.example.com": "10.0.0.1", "other.example.com": "10.0.0.2"}
+	for hostname, address := range map[string]string{"other.example.com": "10.0.0.20", "new.example.com": "10.0.0.30"} {
+		addNDSService(s, hostname, address)
+		want[hostname] = address
+		response := ads.ExpectResponse(t)
+		got := map[string]string{}
+		for name, info := range ndsTable(t, response.Resources[0]).GetTable() {
+			got[name] = info.GetIps()[0]
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("unexpected table (-want +got):\n%s", diff)
+		}
+		ads.Request(t, &discovery.DiscoveryRequest{ResponseNonce: response.Nonce, VersionInfo: response.VersionInfo})
+	}
 }
 
 // TestNDSDeltaTrailingDeleteKey covers a delete key pushed after the scope already dropped the service, as when the
@@ -708,8 +750,12 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 		sotwMetadata := metadata
 		sotwMetadata.DeltaNDS = false
 		proxy := s.SetupProxy(&model.Proxy{ConfigNamespace: "app", Metadata: &sotwMetadata})
+		// The last PushContext may include a ServiceEntry that was removed before it was ever pushed.
+		push := model.NewPushContext()
+		push.InitContext(s.Env(), nil, nil)
+		proxy.SetSidecarScope(push)
 		resources, _, err := s.Discovery.Generators[v3.NameTableType].Generate(proxy, nil,
-			&model.PushRequest{Push: s.PushContext(), Forced: true, Start: time.Now()})
+			&model.PushRequest{Push: push, Forced: true, Start: time.Now()})
 		if err != nil || len(resources) != 1 {
 			t.Fatalf("SotW generation failed: resources=%v err=%v", resources, err)
 		}
@@ -724,6 +770,7 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 				t.Logf("step %d: delta tables differ from SotW (-want +got):\n%s", step, diff)
 			}
 		}()
+		deadline := time.Now().Add(5 * time.Second)
 		for {
 			s.EnsureSynced(t)
 			diff = cmp.Diff(sotw(), accumulated(), protocmp.Transform(),
@@ -731,9 +778,13 @@ func testNDSDeltaMatchesSotW(t *testing.T, r *rand.Rand) {
 			if diff == "" {
 				return
 			}
-			response := ads.ExpectResponse()
-			apply(response)
-			ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
+			if time.Now().After(deadline) {
+				t.Fatal("delta tables did not converge to SotW")
+			}
+			if response := ads.ResponseWithin(50 * time.Millisecond); response != nil {
+				apply(response)
+				ads.Request(&discovery.DeltaDiscoveryRequest{ResponseNonce: response.Nonce})
+			}
 		}
 	}
 	apply(ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{}))

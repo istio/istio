@@ -200,6 +200,13 @@ func New(options Options) Index {
 	gatewayClassClient.Start(a.stop)
 	GatewayClasses := krt.WrapClient[*gatewayv1.GatewayClass](gatewayClassClient, opts.WithName("informer/GatewayClasses")...)
 
+	var HTTPRoutes krt.Collection[*gatewayv1.HTTPRoute]
+	if features.EnableAmbientStatus && features.EnableGatewayAPIHTTPRouteAuth {
+		httpRoutes := kclient.NewDelayedInformer[*gatewayv1.HTTPRoute](client, gvr.HTTPRoute, kubetypes.StandardInformer, configFilter)
+		httpRoutes.Start(a.stop)
+		HTTPRoutes = krt.WrapClient(httpRoutes, opts.WithName("informer/HTTPRoutes")...)
+	}
+
 	serviceEntries := kclient.NewDelayedInformer[*networkingclient.ServiceEntry](client,
 		gvr.ServiceEntry, kubetypes.StandardInformer, configFilter)
 	// Start with a.stop to ensure the informer respects the index's stop channel
@@ -225,6 +232,7 @@ func New(options Options) Index {
 			GatewayClasses,
 			WorkloadEntries,
 			ServiceEntries,
+			HTTPRoutes,
 			serviceEntries,
 			servicesClient,
 			authzPolicies,
@@ -245,7 +253,7 @@ func New(options Options) Index {
 		Networks:     Networks,
 	}
 	// N.B Waypoints depends on networks
-	Waypoints := builder.WaypointsCollection(options.ClusterID, Gateways, GatewayClasses, Pods, opts)
+	Waypoints := builder.WaypointsCollection(Gateways, GatewayClasses, Pods, opts)
 
 	AuthorizationPolicies, AllPolicies := a.buildAndRegisterPolicyCollections(
 		AuthzPolicies,
@@ -257,7 +265,7 @@ func New(options Options) Index {
 	serviceEntryVisibility := model.ServiceEntryVisibilityCollection(a.meshConfig.AsCollection(), opts)
 
 	// these are workloadapi-style services combined from kube services and service entries
-	WorkloadServices := builder.ServicesCollection(options.ClusterID, Services, ServiceEntries, Waypoints,
+	WorkloadServices := builder.ServicesCollection(Services, ServiceEntries, Waypoints,
 		Namespaces, a.meshConfig, serviceEntryVisibility, opts, true)
 
 	if features.EnableAmbientStatus {
@@ -270,6 +278,7 @@ func New(options Options) Index {
 			Waypoints,
 			Services,
 			ServiceEntries,
+			HTTPRoutes,
 			GatewayClasses,
 			a.meshConfig,
 			serviceEntryVisibility,

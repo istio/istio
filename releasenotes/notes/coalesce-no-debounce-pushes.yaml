@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+- |
+  **Fixed** an issue where istiod could stop pushing configuration to proxies during heavy endpoint or
+  address churn when `PILOT_ENABLE_EDS_DEBOUNCE` or `PILOT_ENABLE_WDS_DEBOUNCE` is set to `false`.
+  Each such update started its own push, and under sustained churn these pushes piled up on the push queue,
+  driving istiod CPU and memory up and blocking regular pushes, so proxies kept stale configuration.
+  Updates that arrive while a push is running are now merged into the next push. The new
+  `pilot_debounce_bypass_events` metric reports how many updates each such push carried.

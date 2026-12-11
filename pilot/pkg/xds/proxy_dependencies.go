@@ -19,6 +19,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/model/credentials"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
@@ -43,7 +44,8 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 	relevantUpdates := make(sets.Set[model.ConfigKey])
 	changed := false
 	for config := range req.ConfigsUpdated {
-		if proxyDependentOnConfig(proxy, config, req.Push) {
+		filteredClusterForGateway := filteredForGateway(proxy, config, req.Push)
+		if !filteredClusterForGateway && proxyDependentOnConfig(proxy, config, req.Push) {
 			relevantUpdates.Insert(config)
 			continue
 		}
@@ -56,16 +58,24 @@ func filterRelevantUpdates(proxy *model.Proxy, req *model.PushRequest) *model.Pu
 				continue
 			}
 		}
+		// With PILOT_FILTER_GATEWAY_CLUSTER_CONFIG, services without a gateway cluster are still in the gateway name
+		// table, so keep their NDS updates as DNSName, which only NDS pushes.
+		if filteredClusterForGateway {
+			nameTableKey := model.ConfigKey{Kind: kind.DNSName, Name: config.Name, Namespace: config.Namespace}
+			if proxyDependentOnConfig(proxy, nameTableKey, req.Push) {
+				relevantUpdates.Insert(nameTableKey)
+				changed = true
+				continue
+			}
+		}
 		// A filtered key can still be needed to fix a stale Delta NDS entry of the proxy. It is requeued as DNSName,
 		// which only NDS pushes. For example:
 		//   - Renaming a ServiceEntry host from old.com to new.com publishes new.com, then old.com. If they land in
 		//     separate pushes, the first sends only new.com and by the second neither scope has old.com. old.com is
 		//     requeued and removed.
-		//   - On a gateway with PILOT_FILTER_GATEWAY_CLUSTER_CONFIG, a stale hostname that a VirtualService of the
-		//     gateway routes to is requeued and removed. Other stale hostnames are left to the next full push.
 		//   - Renaming h.com in namespace b, when a also has it, leaves b's address in h.com. h.com is requeued and
 		//     rebuilt with only a's address.
-		if key, ok := staleNameTableKey(proxy, config, req.Push); ok {
+		if key, ok := staleNameTableKey(proxy, config); ok {
 			relevantUpdates.Insert(key)
 			changed = true
 			continue
@@ -123,13 +133,7 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 	}
 	// Detailed config dependencies check.
 	switch proxy.Type {
-	case model.Router:
-		if filteredForGateway(proxy, config, push) {
-			return false
-		}
-		// fallthrough to the standard sidecar proxy dependency check.
-		fallthrough
-	case model.SidecarProxy:
+	case model.Router, model.SidecarProxy:
 		if proxy.SidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
 			return true
 		} else if proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
@@ -143,7 +147,7 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 }
 
 // filteredForGateway reports whether a gateway with filtered gateway clusters skips the config. Only services
-// referenced by the proxy's gateways are pushed, whatever their visibility. The ServiceEntry key names the FQDN.
+// referenced by the proxy's gateways get clusters, whatever their visibility. The ServiceEntry key names the FQDN.
 func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
 	return proxy.Type == model.Router && config.Kind == kind.ServiceEntry && features.FilterGatewayClusterConfig &&
 		!push.ServiceAttachedToGateway(config.Name, config.Namespace, proxy)
@@ -151,9 +155,8 @@ func filteredForGateway(proxy *model.Proxy, config model.ConfigKey, push *model.
 
 // staleNameTableKey returns the DNSName key for a ServiceEntry or DNSName key of a hostname the proxy has a Delta NDS
 // resource for.
-func staleNameTableKey(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) (model.ConfigKey, bool) {
-	if (config.Kind != kind.ServiceEntry && config.Kind != kind.DNSName) ||
-		!proxyNameTableHasHostname(proxy, config.Name) || filteredForGateway(proxy, config, push) {
+func staleNameTableKey(proxy *model.Proxy, config model.ConfigKey) (model.ConfigKey, bool) {
+	if (config.Kind != kind.ServiceEntry && config.Kind != kind.DNSName) || !proxyNameTableHasHostname(proxy, config.Name) {
 		return model.ConfigKey{}, false
 	}
 	return model.ConfigKey{Kind: kind.DNSName, Name: config.Name, Namespace: config.Namespace}, true
@@ -215,6 +218,9 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 		return req, true
 	}
 
+	if features.FilterWaypointConfig && proxy.IsWaypointProxy() && !proxy.IsAmbientEastWestGateway() {
+		return filterWaypointUpdates(proxy, req)
+	}
 	if proxy.IsWaypointProxy() || proxy.IsZTunnel() || proxy.IsAgentgateway() {
 		// Optimizations do not apply since scoping uses different mechanism
 		// TODO: implement ambient aware scoping
@@ -224,4 +230,63 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 	req = filterRelevantUpdates(proxy, req)
 	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
 	return req, workloadsUpdated || len(req.ConfigsUpdated) > 0
+}
+
+// filterWaypointUpdates drops the updates a waypoint's scope does not depend on: services and their
+// endpoints outside the scope, and Address changes attached to other waypoints. Other kinds depend on
+// more than the scope, such as policies, and are always kept.
+func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.PushRequest, bool) {
+	if len(req.ConfigsUpdated) == 0 {
+		return req, true
+	}
+	rootNs := req.Push.Mesh.RootNamespace
+	addressRelevant := waypointNeedsPush(req, proxy)
+	relevant := make(sets.Set[model.ConfigKey], len(req.ConfigsUpdated))
+	var attached sets.Set[model.NamespacedHostname]
+	for config := range req.ConfigsUpdated {
+		switch config.Kind {
+		case kind.Address:
+			if addressRelevant {
+				relevant.Insert(config)
+			}
+		case kind.ServiceEntry, kind.Endpoints:
+			if proxy.SidecarScope.DependsOnConfig(config, rootNs) ||
+				(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, rootNs)) ||
+				isWaypointService(proxy, config) ||
+				isAttachedService(req.Push, proxy, config, &attached) {
+				relevant.Insert(config)
+			}
+		default:
+			relevant.Insert(config)
+		}
+	}
+	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
+	needsPush := len(relevant) > 0 || workloadsUpdated
+	if len(relevant) == len(req.ConfigsUpdated) {
+		return req, needsPush
+	}
+	filtered := *req
+	filtered.ConfigsUpdated = relevant
+	return &filtered, needsPush
+}
+
+func isWaypointService(proxy *model.Proxy, config model.ConfigKey) bool {
+	for _, target := range proxy.ServiceTargets {
+		if config.Name == string(target.Service.Hostname) && config.Namespace == target.Service.Attributes.Namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// isAttachedService reports whether the config is a service attached to the waypoint. Such a service can sit
+// outside the scope, for example when it is exported only to its own namespace.
+func isAttachedService(push *model.PushContext, proxy *model.Proxy, config model.ConfigKey, attached *sets.Set[model.NamespacedHostname]) bool {
+	if *attached == nil {
+		*attached = sets.New[model.NamespacedHostname]()
+		for _, si := range push.ServicesForWaypoint(model.WaypointKeyForProxy(proxy)) {
+			attached.Insert(model.NamespacedHostname{Hostname: host.Name(si.Service.GetHostname()), Namespace: si.Service.GetNamespace()})
+		}
+	}
+	return attached.Contains(model.NamespacedHostname{Hostname: host.Name(config.Name), Namespace: config.Namespace})
 }

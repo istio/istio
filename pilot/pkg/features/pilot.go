@@ -411,15 +411,21 @@ var (
 		return blockedCIDRs
 	}()
 
-	// BlockedCIDRsInWasmFetch is additive to the always-on link-local block applied to Wasm
-	// module fetches (see pkg/wasm/ssrf.go); it lets operators also block private ranges or
+	// BlockedCIDRsInTrafficExtensionFetch is additive to the always-on link-local block applied to traffic
+	// extension module fetches (see pkg/trafficextension/ssrf.go); it lets operators also block private ranges or
 	// specific in-cluster addresses (e.g. the Kubernetes API server or kubelet) if their
-	// environment does not need to fetch Wasm modules from internal registries/servers.
-	BlockedCIDRsInWasmFetch = func() []*net.IPNet {
-		v := env.Register(
+	// environment does not need to fetch extension modules from internal registries/servers.
+	BlockedCIDRsInTrafficExtensionFetch = func() []*net.IPNet {
+		legacy := env.Register(
 			"BLOCKED_CIDRS_IN_WASM_FETCH",
 			"",
-			"Comma separated list of CIDR ranges that are blocked when fetching Wasm modules (e.g., 10.0.0.0/8,192.168.1.0/24).").Get()
+			"Deprecated: Use BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH instead. "+
+				"Comma separated list of CIDR ranges that are blocked when fetching Wasm modules (e.g., 10.0.0.0/8,192.168.1.0/24).").Get()
+		v := env.Register(
+			"BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH",
+			legacy,
+			"Comma separated list of CIDR ranges that are blocked when fetching traffic extension modules "+
+				"(e.g., 10.0.0.0/8,192.168.1.0/24). Defaults to BLOCKED_CIDRS_IN_WASM_FETCH.").Get()
 		if v == "" {
 			return nil
 		}

@@ -3059,3 +3059,71 @@ func TestFilterChainMergeUndecodedTransportSocket(t *testing.T) {
 		})
 	}
 }
+
+func Test_listenerMatch(t *testing.T) {
+	withPort := func(name string, port uint32) *listener.Listener {
+		return &listener.Listener{
+			Name: name,
+			Address: &core.Address{Address: &core.Address_SocketAddress{SocketAddress: &core.SocketAddress{
+				Address:       "0.0.0.0",
+				PortSpecifier: &core.SocketAddress_PortValue{PortValue: port},
+			}}},
+		}
+	}
+	tests := []struct {
+		name     string
+		listener *listener.Listener
+		applyTo  networking.EnvoyFilter_ApplyTo
+		match    *networking.EnvoyFilter_ListenerMatch
+		want     bool
+	}{
+		{
+			name:     "port match",
+			listener: withPort("0.0.0.0_80", 80),
+			applyTo:  networking.EnvoyFilter_LISTENER,
+			match:    &networking.EnvoyFilter_ListenerMatch{PortNumber: 80},
+			want:     true,
+		},
+		{
+			name:     "port mismatch",
+			listener: withPort("0.0.0.0_80", 80),
+			applyTo:  networking.EnvoyFilter_LISTENER,
+			match:    &networking.EnvoyFilter_ListenerMatch{PortNumber: 9090},
+			want:     false,
+		},
+		{
+			name:     "port unset matches any port",
+			listener: withPort("0.0.0.0_9090", 9090),
+			applyTo:  networking.EnvoyFilter_LISTENER,
+			match:    &networking.EnvoyFilter_ListenerMatch{},
+			want:     true,
+		},
+		{
+			name:     "port set but listener has no socket address",
+			listener: &listener.Listener{Name: "internal"},
+			applyTo:  networking.EnvoyFilter_LISTENER,
+			match:    &networking.EnvoyFilter_ListenerMatch{PortNumber: 80},
+			want:     false,
+		},
+		{
+			name:     "virtual listener skips port check for filters",
+			listener: withPort(model.VirtualOutboundListenerName, 15001),
+			applyTo:  networking.EnvoyFilter_NETWORK_FILTER,
+			match:    &networking.EnvoyFilter_ListenerMatch{PortNumber: 80},
+			want:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lp := &model.EnvoyFilterConfigPatchWrapper{
+				ApplyTo: tt.applyTo,
+				Match: &networking.EnvoyFilter_EnvoyConfigObjectMatch{
+					ObjectTypes: &networking.EnvoyFilter_EnvoyConfigObjectMatch_Listener{Listener: tt.match},
+				},
+			}
+			if got := listenerMatch(tt.listener, lp); got != tt.want {
+				t.Errorf("listenerMatch() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
