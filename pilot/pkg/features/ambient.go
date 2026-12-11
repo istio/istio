@@ -15,6 +15,8 @@
 package features
 
 import (
+	"fmt"
+
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 
 	"istio.io/istio/pkg/env"
@@ -137,6 +139,7 @@ var (
 
 // registerAmbient registers a variable that is allowed only if EnableAmbient is set
 func registerAmbient[T env.Parseable](name string, defaultWithAmbient, defaultWithoutAmbient T, description string) T {
+	description = ambientDescription(defaultWithAmbient, defaultWithoutAmbient, description)
 	if EnableAmbient {
 		return env.Register(name, defaultWithAmbient, description).Get()
 	}
@@ -146,4 +149,15 @@ func registerAmbient[T env.Parseable](name string, defaultWithAmbient, defaultWi
 		log.Warnf("ignoring %v; requires PILOT_ENABLE_AMBIENT=true", name)
 	}
 	return defaultWithoutAmbient
+}
+
+// ambientDescription notes the ambient default in a variable's description when it differs from the
+// default without ambient. Generated references (such as the pilot-discovery environment variable
+// docs) are built without PILOT_ENABLE_AMBIENT, so they would otherwise only show the non-ambient default.
+func ambientDescription[T env.Parseable](defaultWithAmbient, defaultWithoutAmbient T, description string) string {
+	withAmbient := fmt.Sprint(defaultWithAmbient)
+	if withAmbient == fmt.Sprint(defaultWithoutAmbient) {
+		return description
+	}
+	return fmt.Sprintf("%s Defaults to %s when PILOT_ENABLE_AMBIENT=true.", description, withAmbient)
 }
