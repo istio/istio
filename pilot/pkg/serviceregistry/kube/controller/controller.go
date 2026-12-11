@@ -871,6 +871,11 @@ func (c *Controller) getPodLocality(pod *v1.Pod) string {
 func nodeLocality(node *v1.Node) string {
 	region := getLabelValue(node.ObjectMeta, NodeRegionLabelGA, NodeRegionLabel)
 	zone := getLabelValue(node.ObjectMeta, NodeZoneLabelGA, NodeZoneLabel)
+	if features.EnableAWSZoneID {
+		if zoneID := node.Labels[labelutil.LabelTopologyAWSZoneID]; zoneID != "" {
+			zone = zoneID
+		}
+	}
 	subzone := getLabelValue(node.ObjectMeta, label.TopologySubzone.Name, "")
 
 	if region == "" && zone == "" && subzone == "" {
