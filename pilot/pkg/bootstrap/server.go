@@ -182,6 +182,8 @@ type Server struct {
 	// favor of AddStartFunc. This is only required if we *must* start something outside of this process.
 	// For example, everything depends on mesh config, so we use it there rather than trying to sequence everything
 	// in AddStartFunc
+	// It is closed once the secure gRPC server has stopped or shutdownDuration has elapsed, and is also the stop
+	// channel of the components added with AddStartFunc.
 	internalStop chan struct{}
 
 	webhookInfo *webhookInfo
@@ -477,8 +479,13 @@ func (s *Server) Start(stop <-chan struct{}) error {
 		log.Warn("Server is starting with unsafe features enabled")
 	}
 
+	// Components are stopped by internalStop, which waitForShutdown closes once the secure gRPC server
+	// has stopped or shutdownDuration has elapsed. It has to be installed before components start, for a
+	// stop during startup to stop them.
+	s.waitForShutdown(stop)
+
 	// Now start all of the components.
-	if err := s.server.Start(stop); err != nil {
+	if err := s.server.Start(s.internalStop); err != nil {
 		return err
 	}
 	if !s.waitForCacheSync(stop) {
@@ -532,8 +539,6 @@ func (s *Server) Start(stop <-chan struct{}) error {
 		}()
 		s.httpsAddr = httpsListener.Addr().String()
 	}
-
-	s.waitForShutdown(stop)
 
 	return nil
 }
@@ -715,6 +720,7 @@ func (s *Server) initDiscoveryService() {
 func (s *Server) waitForShutdown(stop <-chan struct{}) {
 	go func() {
 		<-stop
+		s.stopSecureGrpcServer()
 		close(s.internalStop)
 		_ = s.fileWatcher.Close()
 
@@ -789,6 +795,30 @@ func (s *Server) gracefulStopGRPCServer(srv *grpc.Server) {
 	select {
 	case <-t.C:
 		srv.Stop()
+	case <-stopped:
+		t.Stop()
+	}
+}
+
+// stopSecureGrpcServer stops the secure gRPC server and waits for it to have stopped, so that the xDS
+// streams of the proxies connected to it are closed before components tear down the state they are
+// served from. Stopping it waits for its handshakes in progress, so the wait is limited to
+// shutdownDuration. After that, shutdown continues, and its streams may still be open when components
+// are stopped.
+func (s *Server) stopSecureGrpcServer() {
+	if s.secureGrpcServer == nil {
+		return
+	}
+	stopped := make(chan struct{})
+	go func() {
+		s.secureGrpcServer.Stop()
+		close(stopped)
+	}()
+
+	t := time.NewTimer(s.shutdownDuration)
+	select {
+	case <-t.C:
+		log.Warnf("secure gRPC server did not stop within %v, continuing shutdown", s.shutdownDuration)
 	case <-stopped:
 		t.Stop()
 	}
@@ -873,14 +903,6 @@ func (s *Server) initSecureDiscoveryService(args *PilotArgs, trustDomain string)
 
 	s.secureGrpcAddress = args.ServerOptions.SecureGRPCAddr
 	s.secureGrpcServer = secureGrpcServer
-
-	s.addStartFunc("secure gRPC", func(stop <-chan struct{}) error {
-		go func() {
-			<-stop
-			s.secureGrpcServer.Stop()
-		}()
-		return nil
-	})
 
 	return nil
 }
