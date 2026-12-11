@@ -351,7 +351,13 @@ func (b *EndpointBuilder) Cacheable() bool {
 	// If service is not defined, we cannot do any caching as we will not have a way to
 	// invalidate the results.
 	// Service being nil means the EDS will be empty anyways, so not much lost here.
-	return b.service != nil
+	if b.service == nil {
+		return false
+	}
+	// The cache key includes the port through the cluster name but doesn't reflect the service's
+	// port list after SidecarScope trimming. Skip caching empty results for missing ports so
+	// proxies that see the full service can still get endpoints for those ports.
+	return b.servicePort(b.port) != nil
 }
 
 func (b *EndpointBuilder) DependentConfigs() []model.ConfigHash {

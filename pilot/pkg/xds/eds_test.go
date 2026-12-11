@@ -2595,3 +2595,122 @@ func TestEdsCacheNotPoisonedByMergedPush(t *testing.T) {
 	assertEndpoints("[3] newly connected gateway",
 		gen(gateway("gw-reconnect", "1.1.1.3"), &model.PushRequest{Push: s.PushContext(), Start: time.Now(), Forced: true}, true))
 }
+
+// TestEdsCacheNotPoisonedByTrimmedServicePorts covers EDS cache poisoning by a proxy whose SidecarScope only has a
+// subset of a service's ports.
+//
+// The trimmed proxy can still watch a cluster for a port outside its scope and get an empty EDS response.
+// The cache key includes the port through the cluster name but doesn't reflect the service's port list
+// after SidecarScope trimming.
+// If cached, the empty response would also be served to proxies that see the full service.
+func TestEdsCacheNotPoisonedByTrimmedServicePorts(t *testing.T) {
+	const (
+		hostname = "foo.com"
+		ns       = "default"
+		missing  = "outbound|9090||foo.com"
+	)
+	se := config.Config{
+		Meta: config.Meta{Name: "foo", Namespace: ns, GroupVersionKind: gvk.ServiceEntry},
+		Spec: &networking.ServiceEntry{
+			Hosts: []string{hostname},
+			Ports: []*networking.ServicePort{
+				{Number: 80, Protocol: "HTTP", Name: "http"},
+				{Number: 9090, Protocol: "HTTP", Name: "http-admin"},
+			},
+			Resolution: networking.ServiceEntry_STATIC,
+		},
+	}
+	cases := []struct {
+		name    string
+		configs []config.Config
+	}{
+		{
+			name: "egress listener port",
+			configs: []config.Config{{
+				Meta: config.Meta{Name: "trimmed", Namespace: "trimmed", GroupVersionKind: gvk.Sidecar},
+				Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{
+					Port:  &networking.SidecarPort{Number: 80, Protocol: "HTTP", Name: "http"},
+					Hosts: []string{"*/" + hostname},
+				}}},
+			}},
+		},
+		{
+			name: "virtual service destination ports",
+			configs: []config.Config{
+				{
+					Meta: config.Meta{Name: "trimmed", Namespace: "trimmed", GroupVersionKind: gvk.Sidecar},
+					Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"routes/*"}}}},
+				},
+				{
+					Meta: config.Meta{Name: "bar", Namespace: "routes", GroupVersionKind: gvk.VirtualService},
+					Spec: &networking.VirtualService{
+						Hosts: []string{"bar.com"},
+						Http: []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{
+							Destination: &networking.Destination{Host: hostname, Port: &networking.PortSelector{Number: 80}},
+						}}}},
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{Configs: append([]config.Config{se}, tt.configs...)})
+			shard := model.ShardKey{Cluster: cluster.ID("Kubernetes"), Provider: provider.Kubernetes}
+			s.Discovery.EDSCacheUpdate(shard, hostname, ns, []*model.IstioEndpoint{
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 80, ServicePortName: "http", HealthStatus: model.Healthy, Namespace: ns},
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 9090, ServicePortName: "http-admin", HealthStatus: model.Healthy, Namespace: ns},
+			})
+			eds := s.Discovery.Generators[v3.EndpointType].(*xds.EdsGenerator)
+			w := &model.WatchedResource{TypeUrl: v3.EndpointType, ResourceNames: sets.New(missing)}
+
+			gen := func(p *model.Proxy, wantCached bool) []string {
+				t.Helper()
+				req := &model.PushRequest{Push: s.PushContext(), Start: time.Now(), Forced: true}
+				res, details, err := eds.Generate(p, w, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "cached:0/1"
+				if wantCached {
+					want = "cached:1/1"
+				}
+				if !strings.Contains(details.AdditionalInfo, " "+want+" ") {
+					t.Fatalf("%s: expected %s, got %q", p.ID, want, details.AdditionalInfo)
+				}
+				cla := &endpoint.ClusterLoadAssignment{}
+				if err := res[0].Resource.UnmarshalTo(cla); err != nil {
+					t.Fatal(err)
+				}
+				return xdstest.ExtractEndpoints(cla)
+			}
+
+			trimmed := s.SetupProxy(&model.Proxy{ID: "trimmed.trimmed", ConfigNamespace: "trimmed", IPAddresses: []string{"1.1.1.1"}})
+			svc := trimmed.SidecarScope.GetService(hostname)
+			if svc == nil || len(svc.Ports) != 1 || svc.Ports[0].Port != 80 {
+				t.Fatalf("expected the trimmed proxy to see %s with only port 80, got %v", hostname, svc)
+			}
+			full := func(id, ip string) *model.Proxy {
+				return s.SetupProxy(&model.Proxy{ID: id + "." + ns, ConfigNamespace: ns, IPAddresses: []string{ip}})
+			}
+
+			// Trimmed proxy: empty EDS, not cached.
+			if got := gen(trimmed, false); len(got) != 0 {
+				t.Fatalf("trimmed proxy: expected no endpoints for %s, got %v", missing, got)
+			}
+			// Full proxy: not served the trimmed proxy's result.
+			want := []string{"10.0.0.1:9090"}
+			if got := gen(full("full", "1.1.1.2"), false); !reflect.DeepEqual(got, want) {
+				t.Fatalf("full proxy: expected %v, got %v", want, got)
+			}
+			// Full proxies share the cached result.
+			if got := gen(full("full2", "1.1.1.3"), true); !reflect.DeepEqual(got, want) {
+				t.Fatalf("second full proxy: expected %v, got %v", want, got)
+			}
+			// Trimmed proxy: not served the full proxy's result.
+			if got := gen(trimmed, false); len(got) != 0 {
+				t.Fatalf("trimmed proxy after full proxy: expected no endpoints, got %v", got)
+			}
+		})
+	}
+}
