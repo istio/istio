@@ -509,10 +509,18 @@ func (c *Controller) recomputeServiceForPod(pod *v1.Pod) {
 		c.Lock()
 		conv, f := c.servicesMap[hostname]
 		c.Unlock()
-		if !f {
-			return
-		}
 		shard := model.ShardKeyFromRegistry(c)
+		if !f {
+			// Converting the service later pushes it but does not rebuild its endpoints, so update them now.
+			c.endpoints.updateEndpointCacheForPod(&model.Service{
+				Hostname:   hostname,
+				Attributes: model.ServiceAttributes{Name: svc.Name, Namespace: svc.Namespace},
+			}, pod)
+			if endpoints := c.endpoints.buildIstioEndpointsWithService(svc.Name, svc.Namespace, hostname, false); len(endpoints) > 0 {
+				c.opts.XDSUpdater.EDSCacheUpdate(shard, string(hostname), svc.Namespace, endpoints)
+			}
+			continue
+		}
 		c.endpoints.updateEndpointCacheForPod(conv, pod)
 		endpoints := c.buildEndpointsForService(conv, false)
 		if len(endpoints) > 0 {

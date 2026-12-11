@@ -28,6 +28,7 @@ import (
 
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/serviceregistry/kube"
 	"istio.io/istio/pilot/pkg/serviceregistry/util/xdsfake"
 	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/kube/kclient/clienttest"
@@ -107,45 +108,93 @@ func cleanup(ki kubernetes.Interface) {
 }
 
 func TestPodLabelUpdate(t *testing.T) {
-	c, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{
-		WatchedNamespaces: "nsa,nsb",
-	})
+	cases := []struct {
+		name         string
+		notConverted string
+		pushed       string
+	}{
+		{name: "all services converted", pushed: "ratings.nsa.svc.company.com,reviews.nsa.svc.company.com"},
+		{name: "ratings not converted", notConverted: "ratings", pushed: "reviews.nsa.svc.company.com"},
+		{name: "reviews not converted", notConverted: "reviews", pushed: "ratings.nsa.svc.company.com"},
+	}
+	for _, tc := range cases {
+		for _, workloadEntries := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/workloadEntries=%v", tc.name, workloadEntries), func(t *testing.T) {
+				test.SetForTest(t, &features.EnableK8SServiceSelectWorkloadEntries, workloadEntries)
+				c, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{
+					WatchedNamespaces: "nsa,nsb",
+				})
+				initTestEnv(t, c.client.Kube(), fx)
 
-	initTestEnv(t, c.client.Kube(), fx)
-	// Setup a service with 1 pod and endpointslices
-	createServiceWait(c, "ratings", "nsa", []string{"10.0.0.1"},
-		nil, nil, []int32{8080}, map[string]string{"app": "test"}, t)
-	pod := generatePod([]string{"128.0.0.1"}, "cpod1", "nsa", "", "", map[string]string{"app": "test", "foo": "bar"}, map[string]string{})
-	addPods(t, c, fx, pod)
-	createEndpoints(t, c, "rating", "nsa", []string{"tcp-port"}, []string{"128.0.0.1"}, []*v1.ObjectReference{
-		{
-			Kind:      "Pod",
-			Namespace: "nsa",
-			Name:      "cpod1",
-		},
-	}, nil)
-	fx.WaitOrFail(t, "eds")
-	fx.Clear()
+				// Stands in for the endpoint index: the endpoints last sent for each service.
+				sent := map[string][]*model.IstioEndpoint{}
+				waitFor := func(eventType, id string) {
+					t.Helper()
+					timeout := time.After(5 * time.Second)
+					for {
+						select {
+						case e := <-fx.Events:
+							if e.Type == "eds" || e.Type == "eds cache" {
+								sent[e.ID] = e.Endpoints
+							}
+							if e.Type == eventType && e.ID == id {
+								return
+							}
+						case <-timeout:
+							t.Fatalf("timed out waiting for %s %s", eventType, id)
+						}
+					}
+				}
 
-	// Verify podCache
-	got := c.pods.getPodsByIP("128.0.0.1")
-	assert.Equal(t, got != nil, true)
-	assert.Equal(t, map[string]string{"app": "test", "foo": "bar"}, got[0].Labels)
+				services := []string{"ratings", "reviews"}
+				pod := generatePod([]string{"128.0.0.1"}, "cpod1", "nsa", "", "", map[string]string{"app": "test", "foo": "bar"}, map[string]string{})
+				for i, svc := range services {
+					createServiceWait(c, svc, "nsa", []string{fmt.Sprintf("10.0.0.%d", i+1)},
+						nil, nil, []int32{8080}, map[string]string{"app": "test"}, t)
+				}
+				addPods(t, c, fx, pod)
+				for _, svc := range services {
+					createEndpoints(t, c, svc, "nsa", []string{"tcp-port"}, []string{"128.0.0.1"}, []*v1.ObjectReference{
+						{Kind: "Pod", Namespace: "nsa", Name: "cpod1"},
+					}, nil)
+					waitFor("eds", svc+".nsa.svc.company.com")
+				}
+				fx.Clear()
 
-	pod.Labels["foo"] = "not-bar"
-	clienttest.Wrap(t, c.podsClient).CreateOrUpdate(pod)
-	fx.StrictMatchOrFail(t, xdsfake.Event{
-		Type: "proxy",
-		ID:   "128.0.0.1",
-	},
-		xdsfake.Event{
-			Type: "xds",
-			ID:   "ratings.nsa.svc.company.com",
-		})
+				// Verify podCache
+				got := c.pods.getPodsByIP("128.0.0.1")
+				assert.Equal(t, got != nil, true)
+				assert.Equal(t, map[string]string{"app": "test", "foo": "bar"}, got[0].Labels)
 
-	got = c.pods.getPodsByIP("128.0.0.1")
-	assert.Equal(t, got != nil, true)
-	assert.Equal(t, map[string]string{"app": "test", "foo": "not-bar"}, got[0].Labels)
+				if tc.notConverted != "" {
+					c.Lock()
+					delete(c.servicesMap, kube.ServiceHostname(tc.notConverted, "nsa", c.opts.DomainSuffix))
+					c.Unlock()
+				}
+
+				pod.Labels["foo"] = "not-bar"
+				clienttest.Wrap(t, c.podsClient).CreateOrUpdate(pod)
+				waitFor("xds", tc.pushed)
+
+				got = c.pods.getPodsByIP("128.0.0.1")
+				assert.Equal(t, got != nil, true)
+				assert.Equal(t, map[string]string{"app": "test", "foo": "not-bar"}, got[0].Labels)
+
+				if tc.notConverted != "" {
+					svc := c.services.Get(tc.notConverted, "nsa")
+					assert.NoError(t, c.onServiceEvent(nil, svc, model.EventAdd))
+					waitFor("service", tc.notConverted+".nsa.svc.company.com")
+				}
+				for _, svc := range services {
+					eps := sent[svc+".nsa.svc.company.com"]
+					assert.Equal(t, len(eps) > 0, true)
+					for _, ep := range eps {
+						assert.Equal(t, ep.Labels["foo"], "not-bar")
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestHostNetworkPod(t *testing.T) {
