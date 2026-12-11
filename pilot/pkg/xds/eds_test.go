@@ -358,8 +358,9 @@ func TestSAUpdate(t *testing.T) {
 	}
 	transport := &tls.UpstreamTlsContext{}
 	ads.GetEdsClusters()["outbound|80||test1"].GetTransportSocketMatches()[0].GetTransportSocket().GetTypedConfig().UnmarshalTo(transport)
-	sans := transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() //nolint: staticcheck
-	if len(sans) != 1 {
+	sans := xdstest.ExtractSubjectAltNames(transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext(),
+		"spiffe://td1/ns/def/sa/def")
+	if len(sans) != 1 || sans[0] != "spiffe://td1/ns/def/sa/def" {
 		t.Fatalf("expected 1 san, got %v", sans)
 	}
 }
@@ -400,8 +401,9 @@ func TestSAUpdateWithMulAddrsInstance(t *testing.T) {
 	}
 	transport := &tls.UpstreamTlsContext{}
 	ads.GetEdsClusters()["outbound|80||test1"].GetTransportSocketMatches()[0].GetTransportSocket().GetTypedConfig().UnmarshalTo(transport)
-	sans := transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() //nolint: staticcheck
-	if len(sans) != 1 {
+	sans := xdstest.ExtractSubjectAltNames(transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext(),
+		"spiffe://td1/ns/def/sa/def")
+	if len(sans) != 1 || sans[0] != "spiffe://td1/ns/def/sa/def" {
 		t.Fatalf("expected 1 san, got %v", sans)
 	}
 }

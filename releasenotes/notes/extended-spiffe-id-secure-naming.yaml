@@ -1,0 +1,15 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+issue:
+  - 43105
+releaseNotes:
+  - |
+    **Added** support for SPIFFE IDs with extra key/value pairs, such as
+    `spiffe://cluster.local/tenant/t1/ns/payments/sa/api`, in sidecars, gateways and ztunnel. They are matched on
+    their trust domain, namespace and service account.
+upgradeNotes:
+  - title: Expected SPIFFE IDs are sent to Envoy as regular expressions
+    content: |
+      Envoy now checks expected service identities with regular expressions in `match_typed_subject_alt_names`.
+      Identity checks added with an EnvoyFilter no longer replace them: a certificate that passes either is accepted.

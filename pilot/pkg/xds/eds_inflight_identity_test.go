@@ -25,6 +25,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	xdsfake "istio.io/istio/pilot/test/xds"
+	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/test/util/assert"
@@ -86,7 +87,7 @@ func TestInFlightPushSANEndpointMismatch(t *testing.T) {
 			proxy := s.SetupProxy(nil)
 			req := &model.PushRequest{Push: inFlight, Forced: true, Start: inFlightStart}
 			watched := &model.WatchedResource{ResourceNames: sets.New(clusterNm)}
-			sans, ips := allowedSANs(t, s, proxy, watched, req), endpointIPs(t, s, proxy, watched, req)
+			sans, ips := allowedSANs(t, s, proxy, watched, req, originalIdentity, updatedIdentity), endpointIPs(t, s, proxy, watched, req)
 			t.Logf("in-flight push sends CDS SANs=%v with EDS endpoints=%v", sans, ips)
 			assert.Equal(t, sans, []string{originalIdentity})
 
@@ -103,7 +104,7 @@ func TestInFlightPushSANEndpointMismatch(t *testing.T) {
 			// identity, so CDS and EDS are sent together and consistently.
 			assert.EventuallyEqual(t, func() []string { return s.PushContext().ServiceAccounts(svc.Hostname, ns) }, []string{updatedIdentity})
 			next := &model.PushRequest{Push: s.PushContext(), Forced: true, Start: time.Now()}
-			assert.Equal(t, allowedSANs(t, s, proxy, watched, next), []string{updatedIdentity})
+			assert.Equal(t, allowedSANs(t, s, proxy, watched, next, originalIdentity, updatedIdentity), []string{updatedIdentity})
 			assert.Equal(t, endpointIPs(t, s, proxy, watched, next), []string{"10.0.0.2"})
 			t.Log("next push sends matching SANs and endpoints")
 
@@ -115,7 +116,9 @@ func TestInFlightPushSANEndpointMismatch(t *testing.T) {
 	}
 }
 
-func allowedSANs(t *testing.T, s *xdsfake.FakeDiscoveryServer, p *model.Proxy, w *model.WatchedResource, req *model.PushRequest) []string {
+func allowedSANs(t *testing.T, s *xdsfake.FakeDiscoveryServer, p *model.Proxy, w *model.WatchedResource, req *model.PushRequest,
+	sanCandidates ...string,
+) []string {
 	t.Helper()
 	res, _, err := s.Discovery.Generators[v3.ClusterType].Generate(p, w, req)
 	if err != nil {
@@ -134,11 +137,8 @@ func allowedSANs(t *testing.T, s *xdsfake.FakeDiscoveryServer, p *model.Proxy, w
 			if m.GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx) != nil {
 				continue
 			}
-			var out []string
-			//nolint: staticcheck
-			for _, san := range ctx.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() {
-				out = append(out, san.GetExact())
-			}
+			vc := ctx.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext()
+			out := xdstest.ExtractSubjectAltNames(vc, sanCandidates...)
 			if len(out) > 0 {
 				return out
 			}
