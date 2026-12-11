@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** namespaces listed in `DEBUG_ENDPOINT_AUTH_ALLOWED_NAMESPACES` failing on per-proxy debug endpoints such as `config_dump?proxyID=`,
+    and being denied most `istio.io/debug` xDS requests.

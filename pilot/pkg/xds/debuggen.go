@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 )
@@ -151,7 +152,7 @@ func parseAndValidateDebugRequest(proxy *model.Proxy, w *model.WatchedResource, 
 	}
 	debugType := u.Path
 	identity := proxy.VerifiedIdentity
-	if identity.Namespace != dg.SystemNamespace {
+	if identity.Namespace != dg.SystemNamespace && !features.DebugEndpointAuthAllowedNamespaces.Contains(identity.Namespace) {
 		if _, ok := activeNamespaceDebuggers[debugType]; !ok {
 			return "", status.Errorf(codes.PermissionDenied, "the debug info is not available for current identity: %q", identity)
 		}
