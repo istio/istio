@@ -86,6 +86,7 @@ func (s *Server) initServiceControllers(args *PilotArgs) error {
 			Flags: ambient.FeatureFlags{
 				DefaultAllowFromWaypoint:              features.DefaultAllowFromWaypoint,
 				EnableK8SServiceSelectWorkloadEntries: features.EnableK8SServiceSelectWorkloadEntries,
+				EnableMtlsTransportProtocol:           features.EnableLegacyIstioMtlsTunnel,
 			},
 		})
 		s.environment.AmbientIndexes = s.ambientIndex

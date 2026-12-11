@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+
+issue:
+  - https://github.com/istio/ztunnel/pull/2345
+
+releaseNotes:
+  - |
+    **Added** a feature flag `AMBIENT_ENABLE_LEGACY_ISTIO_MTLS_TUNNEL` (default `false`). When enabled, ambient workloads
+    labeled `security.istio.io/tlsMode=istio` that do not support HBONE are marked as legacy Istio mTLS, and ztunnel
+    refuses direct sends to them instead of silently sending plaintext. Before enabling, make sure every ztunnel in the
+    mesh supports the `LEGACY_ISTIO_MTLS` tunnel protocol; older ztunnels reject such workloads and treat the
+    destination as unknown.
