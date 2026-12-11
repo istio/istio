@@ -1,0 +1,39 @@
+# A gateway pod injected by the old default istiod and not restarted. Its istio.io/rev annotation holds the revision
+# that serves it (default), not a tag, so the tag default -> 1-33 does not make it a 1-33 pod: no warning.
+# Use with wildcard-sni-gateway.yaml.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-old-1
+  namespace: istio-system
+  labels:
+    istio: egw-old
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: egw-old
+  namespace: istio-system
+spec:
+  selector:
+    istio: egw-old
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: pod-old-revision
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [egw-old]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

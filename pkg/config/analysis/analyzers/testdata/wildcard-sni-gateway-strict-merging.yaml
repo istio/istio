@@ -1,0 +1,86 @@
+# A pod of a managed Gateway API Gateway in egress-managed, selected by an Istio Gateway in istio-system. With
+# PILOT_ENABLE_STRICT_GATEWAY_MERGING (default true), istiod drops Istio Gateways from other namespaces on that pod
+# (filterStrictGatewayMerging): no warning. With the flag set to false, istiod merges it: warning.
+# Use with wildcard-sni-gateway.yaml.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-managed-1
+  namespace: egress-managed
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-managed
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+# istiod filters only when the managed Gateway API Gateway of the pod is there (filterStrictGatewayMerging).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: egw-managed, namespace: egress-managed}
+spec:
+  gatewayClassName: istio
+  listeners: [{name: tls, port: 8443, protocol: TLS, tls: {mode: Passthrough}}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: cross-managed
+  namespace: istio-system
+spec:
+  selector:
+    gateway.networking.k8s.io/gateway-name: egw-managed
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: strict-merging
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [cross-managed]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A waypoint pod. istiod never merges Istio Gateways on waypoints (SetGatewaysForProxy): no warning.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: waypoint-1
+  namespace: wp-ns
+  labels:
+    gateway.networking.k8s.io/gateway-name: waypoint
+    gateway.istio.io/managed: istio.io-mesh-controller
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-waypoint
+  namespace: wp-ns
+spec:
+  selector:
+    gateway.networking.k8s.io/gateway-name: waypoint
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-waypoint
+  namespace: wp-ns
+spec:
+  hosts: ["*"]
+  gateways: [on-waypoint]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

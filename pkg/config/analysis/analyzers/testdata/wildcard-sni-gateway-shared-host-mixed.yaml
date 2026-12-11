@@ -1,0 +1,12 @@
+# A second ServiceEntry for *.wikipedia.org, with resolution NONE. istiod picks one of them, and only the
+# DYNAMIC_DNS one gets the wildcard check (gatewayWildcardDestination), so the result is unknown: no warning.
+# Use with wildcard-sni-gateway.yaml.
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: wikipedia
+  namespace: team-b
+spec:
+  hosts: ["*.wikipedia.org"]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: NONE

@@ -1,0 +1,5 @@
+serviceEntryVisibility:
+  applyToSidecars: true
+  policies:
+  - visibility: NAMESPACE
+    matchingRules: [{namespaceSelector: {matchLabels: {vis: ns}}}]

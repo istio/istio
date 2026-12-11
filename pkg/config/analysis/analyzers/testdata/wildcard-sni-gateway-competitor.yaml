@@ -1,0 +1,14 @@
+# A Gateway in another namespace with "*" on 443 on the istio-system egress gateway pod. If istiod scopes Gateways to
+# their namespace, it does not reach the pod; if not, it competes with istio-system/egressgateway for the server.
+# Use with wildcard-sni-gateway.yaml.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: competitor
+  namespace: team-z
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}

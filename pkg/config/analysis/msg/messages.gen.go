@@ -283,6 +283,14 @@ var (
 	// EnvoyFilterMayClearRouteCache defines a diag.MessageType for message "EnvoyFilterMayClearRouteCache".
 	// Description: Using EnvoyFilters with route-dependent filters may cause the routing cache to be cleared after the route-dependent filter has run.
 	EnvoyFilterMayClearRouteCache = diag.NewMessageType(diag.Warning, "IST0178", "Using an EnvoyFilter with route-dependent filters may cause the routing cache to be cleared after the route-dependent filter has run. This can cause a request to be routed differently than it was when the route-dependent filter was evaluated. See https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/http/http_filters.html#security-considerations.")
+
+	// GatewayWildcardSNIHostsNotUnderHost defines a diag.MessageType for message "GatewayWildcardSNIHostsNotUnderHost".
+	// Description: A gateway ignores a TLS match on a PASSTHROUGH server when the match has SNI hosts that are not under the host of the wildcard DYNAMIC_DNS ServiceEntry that the rule sends to.
+	GatewayWildcardSNIHostsNotUnderHost = diag.NewMessageType(diag.Warning, "IST0179", "Gateway %s ignores a match in TLS rule %d: SNI hosts %s must all be under %s. Connections that only this match covers fail.")
+
+	// WaypointWildcardSNIMatchIgnored defines a diag.MessageType for message "WaypointWildcardSNIMatchIgnored".
+	// Description: A waypoint ignores a TLS route for a wildcard DYNAMIC_DNS ServiceEntry unless its SNI hosts are exactly the ServiceEntry host.
+	WaypointWildcardSNIMatchIgnored = diag.NewMessageType(diag.Warning, "IST0180", "The waypoint for ServiceEntry %s ignores TLS rule %d on ports %s. A waypoint uses a TLS match only if its SNI hosts are exactly [%s], and this rule has %s. To route only some hosts, give them their own ServiceEntry.")
 )
 
 // All returns a list of all known message types.
@@ -357,6 +365,8 @@ func All() []*diag.MessageType {
 		GatewayAPICRDVersionBelowMinimum,
 		ConflictingServiceEntryProtocol,
 		EnvoyFilterMayClearRouteCache,
+		GatewayWildcardSNIHostsNotUnderHost,
+		WaypointWildcardSNIMatchIgnored,
 	}
 }
 
@@ -1037,5 +1047,30 @@ func NewEnvoyFilterMayClearRouteCache(r *resource.Instance) diag.Message {
 	return diag.NewMessage(
 		EnvoyFilterMayClearRouteCache,
 		r,
+	)
+}
+
+// NewGatewayWildcardSNIHostsNotUnderHost returns a new diag.Message based on GatewayWildcardSNIHostsNotUnderHost.
+func NewGatewayWildcardSNIHostsNotUnderHost(r *resource.Instance, gateway string, rule int, sniHosts string, host string) diag.Message {
+	return diag.NewMessage(
+		GatewayWildcardSNIHostsNotUnderHost,
+		r,
+		gateway,
+		rule,
+		sniHosts,
+		host,
+	)
+}
+
+// NewWaypointWildcardSNIMatchIgnored returns a new diag.Message based on WaypointWildcardSNIMatchIgnored.
+func NewWaypointWildcardSNIMatchIgnored(r *resource.Instance, serviceEntry string, rule int, ports string, host string, sniHosts string) diag.Message {
+	return diag.NewMessage(
+		WaypointWildcardSNIMatchIgnored,
+		r,
+		serviceEntry,
+		rule,
+		ports,
+		host,
+		sniHosts,
 	)
 }
