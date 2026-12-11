@@ -1,0 +1,77 @@
+# Injected gateway pods carry the istiod revision in the istio.io/rev annotation, not in a label
+# (gateway-injection-template.yaml, kube-gateway.yaml). Use with wildcard-sni-gateway.yaml.
+# Revision canary: another istiod serves the pod, so its flag and version are not known. No warning.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-canary-1
+  namespace: istio-system
+  labels:
+    istio: egw-canary
+  annotations:
+    istio.io/rev: canary
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: egw-canary
+  namespace: istio-system
+spec:
+  selector:
+    istio: egw-canary
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: pod-rev-canary
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [egw-canary]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# Revision default in the annotation: the analyzed istiod serves the pod. Warning.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-default-1
+  namespace: istio-system
+  labels:
+    istio: egw-default
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: egw-default
+  namespace: istio-system
+spec:
+  selector:
+    istio: egw-default
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: pod-rev-default
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [egw-default]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

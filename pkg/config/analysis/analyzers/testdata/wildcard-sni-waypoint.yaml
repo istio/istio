@@ -955,3 +955,35 @@ spec:
   tls:
   - match: [{sniHosts: ["es.wikipedia.org"]}]
     route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# it.wikipedia.org has its own ServiceEntry, in a namespace labeled vis=ns. With a serviceEntryVisibility policy
+# NAMESPACE for that label, ztunnel shows it only to clients in ns-se. Clients of the wildcard ServiceEntry in other
+# namespaces go through it: warning (only with testdata/wildcard-sni-mesh-se-visibility-policy.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ns-se
+  labels:
+    vis: ns
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: wikipedia-it
+  namespace: ns-se
+spec:
+  hosts: ["it.wikipedia.org"]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  location: MESH_EXTERNAL
+  resolution: DNS
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: own-se-namespace
+  namespace: amb
+spec:
+  hosts: ["*.wikipedia.org"]
+  tls:
+  - match: [{sniHosts: ["it.wikipedia.org"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

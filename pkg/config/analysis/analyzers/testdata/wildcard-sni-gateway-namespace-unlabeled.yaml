@@ -1,0 +1,19 @@
+# A Namespace object without labels: istiod resolves the visibility of its ServiceEntries from no labels, so the
+# result is known. A second *.wikipedia.org ServiceEntry in a namespace without a Namespace object is exported only to
+# its own namespace, so it never reaches the gateway pods: its unknown visibility does not matter.
+# Use with wildcard-sni-gateway.yaml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: istio-system
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: wikipedia-private
+  namespace: team-x
+spec:
+  hosts: ["*.wikipedia.org"]
+  exportTo: ["."]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: NONE

@@ -8,6 +8,8 @@ metadata:
   labels:
     istio: egressgateway-canary
     istio.io/rev: canary
+  annotations:
+    istio.io/rev: canary
 spec:
   containers: [{name: istio-proxy, image: proxyv2}]
 ---

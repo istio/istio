@@ -749,7 +749,7 @@ messages:
   - name: "GatewayWildcardSNIHostsNotUnderHost"
     code: IST0179
     level: Warning
-    description: "A gateway TLS route to a wildcard DYNAMIC_DNS ServiceEntry has SNI hosts outside the ServiceEntry host, so the gateway ignores the route."
+    description: "A gateway ignores a TLS match on a PASSTHROUGH server when the match has SNI hosts that are not under the host of the wildcard DYNAMIC_DNS ServiceEntry that the rule sends to."
     template: "Gateway %s ignores a match in TLS rule %d: SNI hosts %s must all be under %s. Connections that only this match covers fail."
     args:
       - name: gateway

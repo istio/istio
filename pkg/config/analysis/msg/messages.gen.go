@@ -285,7 +285,7 @@ var (
 	EnvoyFilterMayClearRouteCache = diag.NewMessageType(diag.Warning, "IST0178", "Using an EnvoyFilter with route-dependent filters may cause the routing cache to be cleared after the route-dependent filter has run. This can cause a request to be routed differently than it was when the route-dependent filter was evaluated. See https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/http/http_filters.html#security-considerations.")
 
 	// GatewayWildcardSNIHostsNotUnderHost defines a diag.MessageType for message "GatewayWildcardSNIHostsNotUnderHost".
-	// Description: A gateway TLS route to a wildcard DYNAMIC_DNS ServiceEntry has SNI hosts outside the ServiceEntry host, so the gateway ignores the route.
+	// Description: A gateway ignores a TLS match on a PASSTHROUGH server when the match has SNI hosts that are not under the host of the wildcard DYNAMIC_DNS ServiceEntry that the rule sends to.
 	GatewayWildcardSNIHostsNotUnderHost = diag.NewMessageType(diag.Warning, "IST0179", "Gateway %s ignores a match in TLS rule %d: SNI hosts %s must all be under %s. Connections that only this match covers fail.")
 
 	// WaypointWildcardSNIMatchIgnored defines a diag.MessageType for message "WaypointWildcardSNIMatchIgnored".

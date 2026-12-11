@@ -1,0 +1,36 @@
+# Two ServiceEntries for *.tiered.example. istiod lists the ServiceEntries exported to the gateway namespace before the
+# public ones (servicesExportedToNamespace) and keeps the first one for a host, so the istio-system gateway pod always
+# uses the local DYNAMIC_DNS one: warning. Use with wildcard-sni-gateway.yaml.
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: tiered-public
+  namespace: team-y
+spec:
+  hosts: ["*.tiered.example"]
+  exportTo: ["*"]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: NONE
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: tiered-local
+  namespace: istio-system
+spec:
+  hosts: ["*.tiered.example"]
+  exportTo: ["."]
+  ports: [{number: 443, name: tls, protocol: TLS}]
+  resolution: DYNAMIC_DNS
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: tiered
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [egressgateway]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.tiered.example", port: {number: 443}}}]

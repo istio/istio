@@ -582,6 +582,262 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		// Gateway pods carry the revision in the istio.io/rev annotation. A canary pod is not served by the analyzed
+		// istiod: no warning. A pod annotated with the default revision is: warning.
+		name: "wildcardSNIGatewayPodRevisionAnnotation",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-pod-revision.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/pod-rev-default"},
+		},
+	},
+	{
+		// PILOT_ENABLE_STRICT_GATEWAY_MERGING is true by default: istiod drops the istio-system Gateway on the pod of the
+		// managed egress-managed Gateway, so strict-merging gets no warning.
+		name: "wildcardSNIGatewayStrictMerging",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-strict-merging.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
+		// PILOT_ENABLE_STRICT_GATEWAY_MERGING=false: istiod merges the istio-system Gateway, so strict-merging warns.
+		name: "wildcardSNIGatewayStrictMergingOff",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-no-strict-merging.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-strict-merging.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/strict-merging"},
+		},
+	},
+	{
+		// Two DYNAMIC_DNS ServiceEntries for *.wikipedia.org: istiod uses one of them, and both get the wildcard check.
+		name: "wildcardSNIGatewaySharedHost",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-shared-host.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
+		// A second *.wikipedia.org ServiceEntry with resolution NONE: istiod may use it, so the result is unknown.
+		name: "wildcardSNIGatewaySharedHostMixed",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-shared-host-mixed.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{},
+	},
+	{
+		// The tag default points to 1-33. Pods annotated with the old revision default are served by the old istiod,
+		// which is not in view: no warning, also for the egressgateway pod.
+		name: "wildcardSNIGatewayPodRevisionTag",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-rev-tag.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-pod-old-revision.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{},
+	},
+	{
+		// PILOT_ENABLE_STRICT_GATEWAY_MERGING is not a bool: istiod uses the default, true, so strict-merging gets no
+		// warning.
+		name: "wildcardSNIGatewayStrictMergingInvalid",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-strict-merging-invalid.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-strict-merging.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
+		// serviceEntryVisibility policies with applyToSidecars, and no Namespace objects: the visibility of each
+		// ServiceEntry is not known, so no warning.
+		name:           "wildcardSNIGatewayServiceEntryVisibilityUnknown",
+		meshConfigFile: "testdata/wildcard-sni-mesh-se-visibility-sidecars-policy.yaml",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{},
+	},
+	{
+		// TLS servers with the same port and a host in common on one gateway pod: istiod keeps only one of them, so no
+		// warning. Without a host in common, both stay: warning.
+		name: "wildcardSNIGatewayDuplicateServers",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-duplicate.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dup-c"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/on-kgw-same"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "TLSRoute kgw-same/on-kgw-same"},
+		},
+	},
+	{
+		// Gateways that select only a sidecar pod or an agentgateway pod: istiod applies them to no router, so no warning.
+		name: "wildcardSNIGatewayNonRouterPods",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-non-router.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
+		// serviceEntryVisibility policies with applyToSidecars. istio-system has a Namespace object without labels, so the
+		// visibility of its ServiceEntries is known. The team-x ServiceEntry has no Namespace object, but it is exported
+		// only to team-x, so it does not change the lookup from istio-system.
+		name:           "wildcardSNIGatewayServiceEntryVisibilityUnlabeledNamespace",
+		meshConfigFile: "testdata/wildcard-sni-mesh-se-visibility-sidecars-policy.yaml",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-namespace-unlabeled.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
+		// A local DYNAMIC_DNS ServiceEntry comes before a public NONE one for the same host, so istiod uses the local one.
+		name: "wildcardSNIGatewayExportTiers",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-export-tiers.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/tiered"},
+		},
+	},
+	{
+		// PILOT_SCOPE_GATEWAY_TO_NAMESPACE from valueFrom is unknown. If it is off, the team-z Gateway competes with
+		// istio-system/egressgateway for "*" on 443, so istiod may drop its server: no warning.
+		name: "wildcardSNIGatewayCompetitorUnknownScope",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-scoped-valuefrom.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-competitor.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{},
+	},
+	{
+		// PILOT_SCOPE_GATEWAY_TO_NAMESPACE=true: the team-z Gateway does not reach the istio-system pod, no competition.
+		name: "wildcardSNIGatewayCompetitorScoped",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-scoped.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+			"testdata/wildcard-sni-gateway-competitor.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+		},
+	},
+	{
+		// The flags of another container in the istiod Deployment do not apply to istiod, and neither does its envFrom.
+		name: "wildcardSNIGatewayIstiodOtherContainer",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-sidecar.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService egress-cfg/scoped-cr"},
+		},
+	},
+	{
 		// PILOT_SCOPE_GATEWAY_TO_NAMESPACE: the egress-cfg Gateway no longer applies to the istio-system pod.
 		name: "wildcardSNIGatewayScopedToNamespace",
 		inputFiles: []string{
@@ -615,6 +871,23 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		// PILOT_SCOPE_GATEWAY_TO_NAMESPACE set to $(SCOPE): Kubernetes expands it, so the value is unknown, and istiod may
+		// scope the gateway. The egress-cfg Gateway gets no warning.
+		name: "wildcardSNIGatewayScopedToNamespaceExpansion",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on-scoped-expansion.yaml",
+			"testdata/wildcard-sni-gateway.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIGatewayAnalyzer{},
+		expected: []message{
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/outside"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/all-sni"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/subset"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/dot-gateway"},
+			{msg.GatewayWildcardSNIHostsNotUnderHost, "VirtualService istio-system/fqdn-gateway"},
+		},
+	},
+	{
 		// The analyzed istiod (no istio.io/rev label, so "default") does not serve the canary gateway pod.
 		name: "wildcardSNIGatewayOtherRevision",
 		inputFiles: []string{
@@ -635,7 +908,7 @@ var testGrid = []testCase{
 		expected: []message{},
 	},
 	{
-		// The istiod image is a vendor build of a release older than 1.33: gateway wildcard TLS support is not known, so no warning.
+		// The istiod image is a vendor build of a release older than 1.33, which has no gateway wildcard TLS support, so no warning.
 		name: "wildcardSNIGatewayImageVendor",
 		inputFiles: []string{
 			"testdata/wildcard-sni-istiod-on-vendor.yaml",
@@ -645,7 +918,7 @@ var testGrid = []testCase{
 		expected: []message{},
 	},
 	{
-		// The istiod image is a pre-release of an Istio version older than 1.33: gateway wildcard TLS support is not known, so no warning.
+		// The istiod image is a pre-release of an Istio version older than 1.33, which has no gateway wildcard TLS support, so no warning.
 		name: "wildcardSNIGatewayImagePrerelease",
 		inputFiles: []string{
 			"testdata/wildcard-sni-istiod-on-prerelease.yaml",
@@ -837,6 +1110,26 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		// A policy NAMESPACE for vis=ns: only ns-t-se clients get it.wikitls.example, so that route warns.
+		// serviceEntryVisibility is set, so only same-namespace waypoints are checked.
+		name:           "wildcardSNITLSRouteWaypointServiceEntryVisibilityPolicy",
+		meshConfigFile: "testdata/wildcard-sni-mesh-se-visibility-policy.yaml",
+		inputFiles: []string{
+			"testdata/wildcard-sni-istiod-on.yaml",
+			"testdata/wildcard-sni-tlsroute-waypoint.yaml",
+		},
+		analyzer: &virtualservice.WildcardSNIWaypointAnalyzer{},
+		expected: []message{
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-narrow"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-wider"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-two"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-none-match"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-no-hostnames-overlap"},
+			{msg.WaypointWildcardSNIMatchIgnored, "TLSRoute amb-t/w-own-se-namespace"},
+		},
+	},
+	{
 		// defaultVirtualServiceExportTo ["."] hides the VirtualService that istiod creates in amb-t2 from the amb-t waypoint.
 		name:           "wildcardSNITLSRouteWaypointVirtualServiceExportTo",
 		meshConfigFile: "testdata/wildcard-sni-mesh-vs-exportto-local.yaml",
@@ -892,7 +1185,9 @@ var testGrid = []testCase{
 		},
 	},
 	{
-		// serviceEntryVisibility may refuse cross-namespace waypoints, so only same-namespace ones are checked.
+		// serviceEntryVisibility may refuse cross-namespace waypoints, so only same-namespace ones are checked. With
+		// NAMESPACE visibility, ztunnel shows de, es and it.wikipedia.org only to clients in their own namespaces, so
+		// those matches warn. fr.wikipedia.org is in amb, as the wildcard ServiceEntry: no warning.
 		name:           "wildcardSNIWaypointServiceEntryVisibility",
 		meshConfigFile: "testdata/wildcard-sni-mesh-se-visibility.yaml",
 		inputFiles: []string{
@@ -909,10 +1204,14 @@ var testGrid = []testCase{
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/exact-source-namespace"},
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/wildcard-and-own"},
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/broader-own"},
+			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/own-se-other-namespace"},
+			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/own-se-none"},
+			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/own-se-namespace"},
 		},
 	},
 	{
-		// A policy NONE for namespaces labeled vis=none: ztunnel does not get es.wikipedia.org, so that match warns.
+		// A policy NONE for namespaces labeled vis=none: ztunnel does not get es.wikipedia.org, so that match warns. A
+		// policy NAMESPACE for vis=ns: only ns-se clients get it.wikipedia.org, so that match warns too.
 		// serviceEntryVisibility is set, so only same-namespace waypoints are checked.
 		name:           "wildcardSNIWaypointServiceEntryVisibilityPolicy",
 		meshConfigFile: "testdata/wildcard-sni-mesh-se-visibility-policy.yaml",
@@ -931,6 +1230,7 @@ var testGrid = []testCase{
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/wildcard-and-own"},
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/broader-own"},
 			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/own-se-none"},
+			{msg.WaypointWildcardSNIMatchIgnored, "VirtualService amb/own-se-namespace"},
 		},
 	},
 	{

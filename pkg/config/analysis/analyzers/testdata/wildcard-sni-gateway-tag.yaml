@@ -16,6 +16,8 @@ metadata:
   labels:
     istio: egressgateway-prod
     istio.io/rev: prod
+  annotations:
+    istio.io/rev: default
 spec:
   containers: [{name: istio-proxy, image: proxyv2}]
 ---

@@ -29,6 +29,8 @@ metadata:
   namespace: istio-system
   labels:
     istio: egressgateway
+  annotations:
+    istio.io/rev: default
 spec:
   containers: [{name: istio-proxy, image: proxyv2}]
 ---

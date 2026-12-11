@@ -17,4 +17,4 @@ spec:
     spec:
       containers:
         - name: discovery
-          image: registry.istio.io/testing/pilot:latest
+          image: registry.istio.io/testing/pilot:1.33.0

@@ -1,0 +1,150 @@
+# Pods that are not router proxies: istiod applies no Istio Gateway to them (SetGatewaysForProxy), so a Gateway that
+# selects only them has no effect: no warning. Use with wildcard-sni-gateway.yaml.
+# An application pod with a sidecar (injection adds security.istio.io/tlsMode).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-1
+  namespace: istio-system
+  labels:
+    app: shared-label
+    security.istio.io/tlsMode: istio
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: app, image: app}, {name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-sidecar
+  namespace: istio-system
+spec:
+  selector: {app: shared-label}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-sidecar
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [on-sidecar]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# An agentgateway pod.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agw-1
+  namespace: agw
+  labels:
+    gateway.networking.k8s.io/gateway-name: agw
+    gateway.istio.io/managed: istio.io-agentgateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: agentgateway, image: agentgateway}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-agentgateway
+  namespace: agw
+spec:
+  selector: {gateway.networking.k8s.io/gateway-name: agw}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-agentgateway
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [agw/on-agentgateway]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# An ambient east-west gateway pod: it runs as a waypoint proxy, not a router.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ew-1
+  namespace: ew
+  labels:
+    gateway.networking.k8s.io/gateway-name: ew
+    gateway.istio.io/managed: istio.io-eastwest-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-eastwest
+  namespace: ew
+spec:
+  selector: {gateway.networking.k8s.io/gateway-name: ew}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-eastwest
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [ew/on-eastwest]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A pod without a proxy: istio.io/rev is set only by the gateway templates and injection, so the pod is no gateway.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: plain-1
+  namespace: istio-system
+  labels:
+    app: plain-label
+spec:
+  containers: [{name: app, image: app}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-plain
+  namespace: istio-system
+spec:
+  selector: {app: plain-label}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-plain
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [on-plain]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

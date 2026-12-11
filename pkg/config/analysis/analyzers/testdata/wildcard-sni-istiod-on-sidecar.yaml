@@ -1,0 +1,33 @@
+# istiod reads its flags only from the discovery container. Another container sets the flags and has envFrom, which
+# does not change istiod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: istiod
+  namespace: istio-system
+  labels:
+    app: istiod
+spec:
+  selector:
+    matchLabels:
+      app: istiod
+  template:
+    metadata:
+      labels:
+        app: istiod
+    spec:
+      containers:
+        - name: helper
+          image: registry.example/helper:1.0.0
+          envFrom:
+            - configMapRef: {name: helper-env}
+          env:
+            - name: ENABLE_WILDCARD_HOST_SERVICE_ENTRIES_FOR_TLS
+              value: "false"
+            - name: PILOT_SCOPE_GATEWAY_TO_NAMESPACE
+              value: "true"
+        - name: discovery
+          image: registry.istio.io/testing/pilot:1.33.0
+          env:
+            - name: ENABLE_WILDCARD_HOST_SERVICE_ENTRIES_FOR_TLS
+              value: "true"

@@ -1,0 +1,262 @@
+# TLS servers on the same gateway pod, port and bind with a host in common: mergeGateways (pilot/pkg/model/gateway.go)
+# keeps the server of the Gateway that comes first and drops the other ("duplicate host names"). Which one istiod keeps
+# depends on creation time, so no warning for either. Use with wildcard-sni-gateway.yaml.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: dup-a
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8446, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: dup-b
+  namespace: egress
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8446, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: dup-b
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [egress/dup-b]
+  tls:
+  - match: [{port: 8446, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# Same port, no host in common ("./*" is "istio-system/*", not "*"): both servers stay, warning.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: dup-c
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8446, name: tls, protocol: TLS}
+    hosts: ["./*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: dup-c
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [dup-c]
+  tls:
+  - match: [{port: 8446, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A managed Gateway API Gateway with a TLS listener on 443 for routes from all namespaces: its server host is "*"
+# (buildHostnameMatch, sanitizeServerHostNamespace). The Istio Gateway in the same namespace on its pod has "*" on 443
+# too, so istiod drops one of them: no warning for the VirtualService or the TLSRoute.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kgw-1
+  namespace: kgw
+  labels:
+    gateway.networking.k8s.io/gateway-name: kgw
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: kgw, namespace: kgw}
+spec:
+  gatewayClassName: istio
+  listeners: [{name: tls, port: 443, protocol: TLS, tls: {mode: Passthrough}, allowedRoutes: {namespaces: {from: All}}}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-kgw
+  namespace: kgw
+spec:
+  selector: {gateway.networking.k8s.io/gateway-name: kgw}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-kgw
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [kgw/on-kgw]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: on-kgw, namespace: kgw}
+spec:
+  hostnames: ["*.org"]
+  parentRefs: [{name: kgw}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.wikipedia.org", port: 443}]
+status:
+  parents:
+  - parentRef: {group: gateway.networking.k8s.io, kind: Gateway, name: kgw}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# The same setup with routes from the same namespace only: the listener host is "kgw-same/*", which does not match "*".
+# Both servers stay: warning for the VirtualService and the TLSRoute.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kgw-same-1
+  namespace: kgw-same
+  labels:
+    gateway.networking.k8s.io/gateway-name: kgw-same
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: kgw-same, namespace: kgw-same}
+spec:
+  gatewayClassName: istio
+  listeners: [{name: tls, port: 443, protocol: TLS, tls: {mode: Passthrough}}]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: on-kgw-same
+  namespace: kgw-same
+spec:
+  selector: {gateway.networking.k8s.io/gateway-name: kgw-same}
+  servers:
+  - port: {number: 443, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: on-kgw-same
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [kgw-same/on-kgw-same]
+  tls:
+  - match: [{port: 443, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: on-kgw-same, namespace: kgw-same}
+spec:
+  hostnames: ["*.org"]
+  parentRefs: [{name: kgw-same}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.wikipedia.org", port: 443}]
+status:
+  parents:
+  - parentRef: {group: gateway.networking.k8s.io, kind: Gateway, name: kgw-same}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# A plain text server on the same port: TLS and plain text do not merge (canMergeProtocols), so istiod drops the
+# server that comes second, whatever the hosts: no warning.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: plain-a
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8447, name: http, protocol: HTTP}
+    hosts: ["a.example.com"]
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: tls-b
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8447, name: tls, protocol: TLS}
+    hosts: ["b.example.com"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: tls-b
+  namespace: istio-system
+spec:
+  hosts: ["b.example.com"]
+  gateways: [tls-b]
+  tls:
+  - match: [{port: 8447, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
+---
+# A Gateway without a selector applies to every gateway pod, so its "*" server on 8448 competes with sel-8448: no
+# warning.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: no-selector
+  namespace: istio-system
+spec:
+  servers:
+  - port: {number: 8448, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: sel-8448
+  namespace: istio-system
+spec:
+  selector: {istio: egressgateway}
+  servers:
+  - port: {number: 8448, name: tls, protocol: TLS}
+    hosts: ["*"]
+    tls: {mode: PASSTHROUGH}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: sel-8448
+  namespace: istio-system
+spec:
+  hosts: ["*"]
+  gateways: [sel-8448]
+  tls:
+  - match: [{port: 8448, sniHosts: ["www.google.com"]}]
+    route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]

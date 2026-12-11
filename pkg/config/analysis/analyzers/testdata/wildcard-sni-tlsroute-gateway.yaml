@@ -1,5 +1,5 @@
-# Gateway API TLSRoute on istio-class Gateways (Passthrough) to a wildcard DYNAMIC_DNS ServiceEntry. Layouts match the
-# kind ground truth (Obsidian note 18, T-*): the analyzer warns exactly where istiod skips the rule.
+# Gateway API TLSRoute on istio-class Gateways (Passthrough) to a wildcard DYNAMIC_DNS ServiceEntry. Each case matches
+# istiod in a kind cluster: the analyzer warns exactly where istiod skips the rule.
 apiVersion: networking.istio.io/v1
 kind: ServiceEntry
 metadata: {name: wikipedia, namespace: egress}
@@ -637,3 +637,212 @@ status:
     conditions:
     - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
     - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# Manual deployment: the Gateway names an existing Service in spec.addresses, so istiod deploys no pods for it
+# (IsManaged). Which proxy gets the route depends on that Service, which the analyzer does not follow: no warning.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: egw-manual, namespace: egress}
+spec:
+  gatewayClassName: istio
+  addresses: [{type: Hostname, value: istio-egressgateway.istio-system.svc.cluster.local}]
+  listeners: [{name: tls, port: 443, protocol: TLS, tls: {mode: Passthrough}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: t-manual, namespace: egress}
+spec:
+  hostnames: ["*.org"]
+  parentRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: egw-manual}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.wikipedia.org", port: 443}]
+status:
+  parents:
+  - parentRef: {group: gateway.networking.k8s.io, kind: Gateway, name: egw-manual}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# A managed Gateway without pods of an analyzed revision (not deployed yet, or its pods still on another revision): no
+# proxy of the analyzed istiod gets the route, no warning.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: egw-nopods, namespace: egress}
+spec:
+  gatewayClassName: istio
+  listeners: [{name: tls, port: 443, protocol: TLS, tls: {mode: Passthrough}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata: {name: t-nopods, namespace: egress}
+spec:
+  hostnames: ["*.org"]
+  parentRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: egw-nopods}]
+  rules:
+  - backendRefs: [{group: networking.istio.io, kind: Hostname, name: "*.wikipedia.org", port: 443}]
+status:
+  parents:
+  - parentRef: {group: gateway.networking.k8s.io, kind: Gateway, name: egw-nopods}
+    controllerName: istio.io/gateway-controller
+    conditions:
+    - {type: Accepted, status: "True", reason: Accepted, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+    - {type: ResolvedRefs, status: "True", reason: ResolvedRefs, message: "", lastTransitionTime: "2026-11-06T00:00:00Z"}
+---
+# Pods of the managed Gateways (kube-gateway.yaml writes the serving revision in the istio.io/rev annotation). egw-manual
+# has no pods of its own.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-wiki-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-wiki
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-org-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-org
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-en-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-en
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-same-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-same
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-two-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-two
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-terminate-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-terminate
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-sel-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-sel
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-auto-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-auto
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-conflict-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-conflict
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: default
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-canary-1
+  namespace: egress
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-canary
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: canary
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egw-ns-rev-1
+  namespace: egress-rev
+  labels:
+    gateway.networking.k8s.io/gateway-name: egw-ns-rev
+    gateway.istio.io/managed: istio.io-gateway-controller
+  annotations:
+    istio.io/rev: canary
+spec:
+  containers: [{name: istio-proxy, image: proxyv2}]

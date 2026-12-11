@@ -7,6 +7,8 @@ metadata:
   namespace: istio-system
   labels:
     istio: egressgateway
+  annotations:
+    istio.io/rev: default
 spec:
   containers: [{name: istio-proxy, image: proxyv2}]
 ---
@@ -215,7 +217,7 @@ metadata:
 spec:
   selector: {istio: egressgateway}
   servers:
-  - port: {number: 443, name: tls-passthrough, protocol: TLS}
+  - port: {number: 8444, name: tls-passthrough, protocol: TLS}
     hosts: ["*"]
     tls: {mode: PASSTHROUGH}
 ---
@@ -228,7 +230,7 @@ spec:
   hosts: ["*"]
   gateways: [egress-cr]
   tls:
-  - match: [{port: 443, sniHosts: ["*"]}]
+  - match: [{port: 8444, sniHosts: ["*"]}]
     route: [{destination: {host: "*.example.org", port: {number: 443}}}]
 ---
 # VirtualService exported only to its own namespace: the gateway pod does not see it, no warning.
@@ -313,7 +315,7 @@ metadata:
 spec:
   selector: {istio: egressgateway}
   servers:
-  - port: {number: 443, name: tls-passthrough, protocol: TLS}
+  - port: {number: 8445, name: tls-passthrough, protocol: TLS}
     hosts: ["*"]
     tls: {mode: PASSTHROUGH}
 ---
@@ -326,7 +328,7 @@ spec:
   hosts: ["*"]
   gateways: [scoped-cr]
   tls:
-  - match: [{port: 443, sniHosts: ["*"]}]
+  - match: [{port: 8445, sniHosts: ["*"]}]
     route: [{destination: {host: "*.wikipedia.org", port: {number: 443}}}]
 ---
 # An HTTP server with httpsRedirect has TLS settings (mode PASSTHROUGH is the default), but istiod builds an HTTP

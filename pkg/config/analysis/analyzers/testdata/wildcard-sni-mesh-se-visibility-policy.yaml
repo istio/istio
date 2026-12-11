@@ -2,3 +2,5 @@ serviceEntryVisibility:
   policies:
   - visibility: NONE
     matchingRules: [{namespaceSelector: {matchLabels: {vis: none}}}]
+  - visibility: NAMESPACE
+    matchingRules: [{namespaceSelector: {matchLabels: {vis: ns}}}]
