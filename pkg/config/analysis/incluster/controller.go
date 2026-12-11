@@ -102,6 +102,10 @@ func (c *Controller) Run(stop <-chan struct{}) {
 		// reorganize messages to map
 		index := map[status.Resource]diag.Messages{}
 		for _, m := range res.Messages {
+			// A message about no resource in particular has no status to write.
+			if m.Resource == nil {
+				continue
+			}
 			key := status.ResourceFromMetadata(m.Resource.Metadata)
 			index[key] = append(index[key], m)
 		}
@@ -111,6 +115,9 @@ func (c *Controller) Run(stop <-chan struct{}) {
 		// other than write every object's status every loop.
 		for _, a := range res.ExecutedAnalyzers {
 			for _, m := range oldmsgs[a] {
+				if m.Resource == nil {
+					continue
+				}
 				key := status.ResourceFromMetadata(m.Resource.Metadata)
 				if _, ok := index[key]; !ok {
 					index[key] = diag.Messages{}
