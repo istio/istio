@@ -149,6 +149,8 @@ spec:
               divisor: "1"
         - name: CRL_PATH
           value: "/var/run/secrets/istio/crl/ca-crl.pem"
+        - name: TRUST_DOMAINS_PATH
+          value: "/var/run/secrets/istio/trust-domains/trust-domains"
         volumeMounts:
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert
@@ -160,6 +162,9 @@ spec:
           name: tmp
         - mountPath: /var/run/secrets/istio/crl
           name: crl-volume
+          readOnly: true
+        - mountPath: /var/run/secrets/istio/trust-domains
+          name: trust-domains
           readOnly: true
       priorityClassName: system-node-critical
       terminationGracePeriodSeconds: 30
@@ -185,4 +190,10 @@ spec:
       - name: crl-volume
         configMap:
           name: istio-ca-crl
+          optional: true
+      # Trust domains peers are accepted from, written by istiod from the mesh config. Optional so ztunnel
+      # starts before it exists; ztunnel picks up the file and any later change without a restart.
+      - name: trust-domains
+        configMap:
+          name: istio-trust-domains
           optional: true
