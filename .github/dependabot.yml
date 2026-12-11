@@ -43,6 +43,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.32"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.32] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
@@ -76,6 +79,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.31"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.31] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
@@ -109,6 +115,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.30"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.30] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
