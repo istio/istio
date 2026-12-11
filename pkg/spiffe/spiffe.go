@@ -143,7 +143,8 @@ func ExpandWithTrustDomains(spiffeIdentities sets.String, trustDomainAliases []s
 		// Expand with aliases set.
 		m, err := ParseIdentity(id)
 		if err != nil {
-			spiffeLog.Errorf("Failed to extract SPIFFE trust domain from %v: %v", id, err)
+			// Custom formats (e.g. spiffe://td/app) are valid SANs; they are kept, just not alias-expanded.
+			spiffeLog.Debugf("Not expanding trust domain aliases for %v: %v", id, err)
 			continue
 		}
 		for _, td := range trustDomainAliases {
