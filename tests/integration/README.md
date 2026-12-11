@@ -628,6 +628,7 @@ The following environment variables can be used to configure the KinD cluster se
 | `ISTIO_BASE_REGISTRY` | Registry containing the base images used by `dockerx.pushx`. Defaults to `docker.io/istio`. |
 | `ISTIO_BUILDKIT_IMAGE` | BuildKit image used by the Docker builder. Defaults to `registry.istio.io/testing/buildkit:v0.11.0`. |
 | `WASM_REGISTRY` | Registry containing the Wasm test artifacts copied to the KinD registry. Defaults to `registry.istio.io/testing`. |
+| `DYNAMIC_MODULE_REGISTRY` | Registry containing the dynamic module test artifacts copied to the KinD registry. Defaults to the value of `WASM_REGISTRY`. |
 | `METALLB_REGISTRY` | Registry containing the MetalLB images deployed to KinD. Defaults to `registry.istio.io/testing`. |
 | `ECR_REGISTRY` | ECR registry host. Configures an ECR image-pull secret for MetalLB when set. |
 | `PROMETHEUS_REGISTRY` | Repository prefix for the Prometheus image. Defaults to `quay.io/prometheus`; may include a pull-through cache path. |

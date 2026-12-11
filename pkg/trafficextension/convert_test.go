@@ -24,9 +24,13 @@ import (
 	udpa "github.com/cncf/xds/go/udpa/type/v1"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
+	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	rbac "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	wasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/wasm/v3"
+	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
+	networkwasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/wasm/v3"
 	v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
+	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/proto"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -36,6 +40,7 @@ import (
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/xds"
 	pm "istio.io/istio/pkg/model"
+	"istio.io/istio/pkg/monitoring/monitortest"
 	"istio.io/istio/pkg/util/protomarshal"
 )
 
@@ -506,4 +511,122 @@ var extensionConfigMap = map[string]*core.TypedExtensionConfig{
 			},
 		},
 	}),
+}
+
+// Exercise dispatch across different filter types in the same ECDS response.
+func TestMixedExtensionConversion(t *testing.T) {
+	metrics := monitortest.New(t)
+	durationSamples := conversionDurationSamples(t)
+	httpWasm := &wasm.Wasm{}
+	if err := extensionConfigMap["remote-load-success-without-typed-struct"].TypedConfig.UnmarshalTo(httpWasm); err != nil {
+		t.Fatal(err)
+	}
+	networkWasm := protoconv.MessageToAny(&core.TypedExtensionConfig{
+		Name: "network-wasm", TypedConfig: protoconv.MessageToAny(&networkwasm.Wasm{Config: httpWasm.Config}),
+	})
+	pluginConfig := protoconv.MessageToAny(newStruct(t, map[string]any{"key": "value"}))
+	envelope, err := (&pm.DynamicModuleConfigEnvelope{FilterConfig: pluginConfig}).ToAny()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &core.AsyncDataSource{Specifier: &core.AsyncDataSource_Remote{Remote: &core.RemoteDataSource{
+		HttpUri: &core.HttpUri{Uri: "http://test?module=dynamic.so"},
+	}}}
+	localWasm := protoconv.MessageToAny(extensionConfigMap["remote-load-success-local-file"])
+	unrelated, err := createHTTPDefaultFilter("other", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources := []*anypb.Any{
+		protoconv.MessageToAny(extensionConfigMap["remote-load-success"]),
+		protoconv.MessageToAny(extensionConfigMap["remote-load-success-without-typed-struct"]),
+		networkWasm,
+		dynamicModuleResource(t, false, source, envelope),
+		dynamicModuleResource(t, true, source, envelope),
+		localWasm,
+		unrelated,
+	}
+	if err := MaybeConvertExtensionConfig(resources, &mockCache{}); err != nil {
+		t.Fatal(err)
+	}
+	metrics.Assert(trafficExtensionConfigConversionCount.Name(),
+		map[string]string{"extension_type": wasmExtensionType, "result": conversionSuccess}, monitortest.Exactly(3))
+	metrics.Assert(trafficExtensionConfigConversionCount.Name(),
+		map[string]string{"extension_type": dynamicModuleExtensionType, "result": conversionSuccess}, monitortest.Exactly(2))
+	metrics.Assert(trafficExtensionConfigConversionCount.Name(),
+		map[string]string{"extension_type": wasmExtensionType, "result": noRemoteLoad}, monitortest.Exactly(1))
+	// The duration covers the whole response, so it is recorded once and without an extension type.
+	for _, name := range []string{trafficExtensionConfigConversionDuration.Name(), wasmConfigConversionDuration.Name()} {
+		metrics.Assert(name, map[string]string{}, func(value any) error {
+			histogram := value.(*dto.Histogram)
+			if got := histogram.GetSampleCount() - durationSamples[name]; got != 1 {
+				return fmt.Errorf("got %d %s samples, want 1", got, name)
+			}
+			return nil
+		})
+	}
+
+	for _, resource := range resources[:2] {
+		expected := protoconv.MessageToAny(extensionConfigMap["remote-load-success-local-file"])
+		if !proto.Equal(resource, expected) {
+			t.Fatal("HTTP Wasm conversion changed")
+		}
+	}
+	ec := &core.TypedExtensionConfig{}
+	if err := resources[2].UnmarshalTo(ec); err != nil {
+		t.Fatal(err)
+	}
+	network := &networkwasm.Wasm{}
+	if err := ec.TypedConfig.UnmarshalTo(network); err != nil {
+		t.Fatal(err)
+	}
+	if network.GetConfig().GetVmConfig().GetCode().GetLocal().GetFilename() != "test.wasm" {
+		t.Fatal("network Wasm not converted")
+	}
+	if err := resources[3].UnmarshalTo(ec); err != nil {
+		t.Fatal(err)
+	}
+	httpModule := &httpdynamic.DynamicModuleFilter{}
+	if err := ec.TypedConfig.UnmarshalTo(httpModule); err != nil {
+		t.Fatal(err)
+	}
+	if httpModule.GetDynamicModuleConfig().GetModule().GetLocal().GetFilename() != "dynamic.so" || !proto.Equal(httpModule.FilterConfig, pluginConfig) {
+		t.Fatal("HTTP module not converted")
+	}
+	if err := resources[4].UnmarshalTo(ec); err != nil {
+		t.Fatal(err)
+	}
+	networkModule := &networkdynamic.DynamicModuleNetworkFilter{}
+	if err := ec.TypedConfig.UnmarshalTo(networkModule); err != nil {
+		t.Fatal(err)
+	}
+	if networkModule.GetDynamicModuleConfig().GetModule().GetLocal().GetFilename() != "dynamic.so" || !proto.Equal(networkModule.FilterConfig, pluginConfig) {
+		t.Fatal("network module not converted")
+	}
+	if !proto.Equal(resources[5], localWasm) || !proto.Equal(resources[6], unrelated) {
+		t.Fatal("unrelated or local filter was modified")
+	}
+}
+
+// conversionDurationSamples returns the sample count of each conversion duration metric, keyed by metric name.
+func conversionDurationSamples(t *testing.T) map[string]uint64 {
+	t.Helper()
+	families, err := monitortest.TestRegistry(t).Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := map[string]uint64{}
+	for _, family := range families {
+		name := family.GetName()
+		if name != trafficExtensionConfigConversionDuration.Name() && name != wasmConfigConversionDuration.Name() {
+			continue
+		}
+		for _, metric := range family.Metric {
+			if len(metric.Label) != 0 {
+				t.Fatalf("%s has unexpected labels %v", name, metric.Label)
+			}
+			result[name] = metric.GetHistogram().GetSampleCount()
+		}
+	}
+	return result
 }
