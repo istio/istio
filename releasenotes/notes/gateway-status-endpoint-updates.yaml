@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63041
+releaseNotes:
+  - |
+    **Fixed** stale Programmed status for managed Kubernetes Gateways when their Service endpoints change.
