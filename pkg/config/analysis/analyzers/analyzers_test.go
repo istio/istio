@@ -827,7 +827,7 @@ var testGrid = []testCase{
 		},
 		analyzer: &webhook.Analyzer{CheckDefaultRevision: true},
 		expected: []message{
-			{msg.NoDefaultRevision, "MutatingWebhookConfiguration istio-revision-tag-canary"},
+			{msg.NoDefaultRevision, ""},
 		},
 	},
 	{

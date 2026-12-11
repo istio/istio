@@ -28,7 +28,6 @@ import (
 	"istio.io/istio/pkg/config/analysis/msg"
 	"istio.io/istio/pkg/config/resource"
 	"istio.io/istio/pkg/config/schema/gvk"
-	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -94,7 +93,8 @@ func (a *Analyzer) Analyze(context analysis.Context) {
 	})
 
 	if a.CheckDefaultRevision && len(resources) > 0 && !hasDefaultInjector(webhooks) {
-		context.Report(gvk.MutatingWebhookConfiguration, msg.NewNoDefaultRevision(resources[sets.SortedList(sets.New(maps.Keys(resources)...))[0]]))
+		// No resource is at fault for a missing default injector, so the message names none.
+		context.Report(gvk.MutatingWebhookConfiguration, msg.NewNoDefaultRevision(nil))
 	}
 
 	// Set up all relevant namespace and object selector permutations
