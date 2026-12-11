@@ -25,6 +25,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"istio.io/istio/cni/pkg/pluginlistener"
+	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/zdsapi"
 )
 
@@ -240,6 +241,7 @@ func newZtunnelServer(addr string, pods PodNetnsCache, keepaliveInterval time.Du
 		conns: &connMgr{
 			connectionSet: []ZtunnelConnection{},
 			canDrain:      map[ZtunnelConnection]bool{},
+			draining:      sets.New[string](),
 		},
 		pods:              pods,
 		keepaliveInterval: keepaliveInterval,

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io/fs"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -28,6 +29,7 @@ import (
 
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/iptables"
+	"istio.io/istio/pkg/slices"
 )
 
 //go:embed testdata/cgroupns
@@ -38,6 +40,8 @@ type fakeZtunnel struct {
 	addedPods   atomic.Int32
 	addError    error
 	delError    error
+	drainedMu   sync.Mutex
+	drainedPods []string
 }
 
 func (f *fakeZtunnel) Run(ctx context.Context) {
@@ -49,7 +53,16 @@ func (f *fakeZtunnel) PodDeleted(ctx context.Context, uid string) error {
 }
 
 func (f *fakeZtunnel) PodDraining(ctx context.Context, uid string) error {
+	f.drainedMu.Lock()
+	defer f.drainedMu.Unlock()
+	f.drainedPods = append(f.drainedPods, uid)
 	return nil
+}
+
+func (f *fakeZtunnel) drained() []string {
+	f.drainedMu.Lock()
+	defer f.drainedMu.Unlock()
+	return slices.Clone(f.drainedPods)
 }
 
 func (f *fakeZtunnel) PodAdded(ctx context.Context, pod *corev1.Pod, netns Netns) error {

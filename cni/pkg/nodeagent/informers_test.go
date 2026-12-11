@@ -33,7 +33,6 @@ import (
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/monitoring/monitortest"
-	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 )
@@ -1331,7 +1330,7 @@ func TestInformerStillHandlesDeleteEventIfPodNotActuallyPresentAnymore(t *testin
 	fs.AssertExpectations(t)
 }
 
-func TestInformerDrainsPodOnceWhenItStartsTerminating(t *testing.T) {
+func TestInformerDrainsTerminatingPods(t *testing.T) {
 	setupLogging()
 	NodeName = "testnode"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1367,29 +1366,24 @@ func TestInformerDrainsPodOnceWhenItStartsTerminating(t *testing.T) {
 	fs := &fakeServer{}
 	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
 
-	// A ztunnel that never acks does not hold up the queue, and the error is not retried.
-	test.SetForTest(t, &drainTimeout, 50*time.Millisecond)
-	fs.On("DrainPodInMesh", mock.Anything, mock.Anything).Once().Return(context.DeadlineExceeded).Run(func(args mock.Arguments) {
-		<-args.Get(0).(context.Context).Done()
-	})
-	start := time.Now()
+	// The drain is called inline, so it is recorded in queue order ahead of any later delete.
+	fs.On("DrainPodInMesh", mock.Anything, mock.Anything).Return(nil)
 	assert.NoError(t, handlers.reconcilePod(controllers.Event{
 		Event: controllers.EventUpdate,
 		Old:   running,
 		New:   terminating,
 	}))
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("drain held up reconcile for %v", elapsed)
-	}
-	fs.AssertExpectations(t)
+	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 1)
 
-	// No second drain.
+	// The drain follows the pod's state, not the update that set its deletion timestamp: an update
+	// whose old pod was already terminating (as after an agent restart) drains too. The ztunnel
+	// server dedupes the repeat.
 	assert.NoError(t, handlers.reconcilePod(controllers.Event{
 		Event: controllers.EventUpdate,
 		Old:   terminating,
 		New:   terminating,
 	}))
-	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 1)
+	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 2)
 }
 
 // setupHandlersWithFakeDataplane wires the informer handlers to talk directly to the

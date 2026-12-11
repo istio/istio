@@ -41,9 +41,6 @@ var (
 		"nodeagent_reconcile_events_total",
 		"The total number of node agent reconcile events.",
 	)
-
-	// drainTimeout bounds how long a drain can hold up the informer queue.
-	drainTimeout = time.Second
 )
 
 type K8sHandlers interface {
@@ -370,13 +367,14 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 			return nil
 		}
 
-		// Drain once, when the pod starts terminating. Best effort: RemovePodFromMesh still follows.
-		if isEnrolled && oldPod.DeletionTimestamp == nil && currentPod.DeletionTimestamp != nil {
-			log.Info("pod is terminating, draining its inbound connections")
-			ctx, cancel := context.WithTimeout(s.ctx, drainTimeout)
-			err := s.dataplane.DrainPodInMesh(ctx, currentPod)
-			cancel()
-			if err != nil {
+		// Drain any enrolled pod that is terminating, judged on its current state alone. The ztunnel
+		// server sends each pod's drain once, so repeat updates while terminating are no-ops.
+		// This records the drain in queue order, so a later delete for the pod always clears it,
+		// and sends it in the background so a slow ztunnel never holds up the queue.
+		// Best effort: RemovePodFromMesh still follows.
+		if isEnrolled && currentPod.DeletionTimestamp != nil {
+			log.Debug("pod is terminating, draining its inbound connections")
+			if err := s.dataplane.DrainPodInMesh(s.ctx, currentPod); err != nil {
 				log.Warnf("DrainPodInMesh for terminating pod returned error: %v", err)
 			}
 		}

@@ -60,6 +60,17 @@ func (s *NetServer) ConstructInitialSnapshot(existingAmbientPods []*corev1.Pod) 
 		consErr = append(consErr, err)
 	}
 
+	// Pods that were already terminating when this agent started never see an update that sets
+	// their deletion timestamp, so record them as draining here. No ztunnel is connected yet, so
+	// nothing is sent; each one gets them right after its snapshot.
+	for _, pod := range existingAmbientPods {
+		if pod.DeletionTimestamp != nil {
+			if err := s.DrainPodInMesh(context.Background(), pod); err != nil {
+				log.WithLabels("ns", pod.Namespace, "name", pod.Name).Warnf("failed to record terminating pod as draining: %v", err)
+			}
+		}
+	}
+
 	if s.trafficManager.ReconcileModeEnabled() {
 		log.Info("inpod reconcile mode enabled")
 		for _, pod := range existingAmbientPods {

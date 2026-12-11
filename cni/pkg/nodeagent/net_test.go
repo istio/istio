@@ -419,6 +419,32 @@ func TestConstructInitialSnap(t *testing.T) {
 	}
 }
 
+func TestConstructInitialSnapDrainsTerminatingPods(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+
+	running := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "running",
+			Namespace: "bar",
+			UID:       types.UID("863b91d4-4b68-4efa-917f-4b560e3e86aa"),
+		},
+		Status: corev1.PodStatus{
+			PodIP:  "99.9.9.9",
+			PodIPs: []corev1.PodIP{{IP: "99.9.9.9"}},
+		},
+	}
+	terminating := running.DeepCopy()
+	terminating.Name = "terminating"
+	terminating.UID = types.UID("12345")
+	terminating.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+
+	assert.NoError(t, fixture.netServer.ConstructInitialSnapshot([]*corev1.Pod{running, terminating}))
+	assert.Equal(t, fixture.ztunnelServer.drained(), []string{"12345"})
+}
+
 func TestConstructInitialSnapReconcilesPodsIfIptConfiguratorSupportsReconciliation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
