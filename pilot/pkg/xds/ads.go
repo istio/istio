@@ -482,6 +482,9 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 	if shouldResetSidecarScope {
 		proxy.SetSidecarScope(push)
 	}
+	if proxy.LastPushContext != push {
+		proxy.PrevPushContext = proxy.LastPushContext
+	}
 	proxy.LastPushContext = push
 	if request != nil {
 		proxy.LastPushTime = request.Start
