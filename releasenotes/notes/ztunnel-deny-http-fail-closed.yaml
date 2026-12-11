@@ -1,0 +1,29 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue:
+  - 61126
+
+releaseNotes:
+  - |
+    **Fixed** ztunnel enforcement of `DENY` `AuthorizationPolicies` that include HTTP attributes. ztunnel cannot
+    evaluate HTTP attributes, so it now enforces these rules on their L4 attributes alone, which is more restrictive
+    than requested. Previously, some of these rules were not applied. The policy status message has been updated to
+    describe this behavior.
+
+upgradeNotes:
+  - title: 'ztunnel now enforces `DENY` AuthorizationPolicies that include HTTP attributes'
+    content: |
+      ztunnel now correctly enforces `DENY` `AuthorizationPolicies` that include HTTP attributes (such as `methods`,
+      `paths`, `requestPrincipals`, or `request.*` conditions). Because ztunnel cannot evaluate HTTP attributes, it
+      treats them as matching, and the rest of the rule determines what is denied:
+
+      - A rule with both L4 and HTTP attributes denies traffic that matches its L4 attributes. For example, a rule with
+        `from.source.namespaces: [foo]` and `to.operation.methods: [POST]` denies all traffic from `foo`.
+      - A rule with only HTTP attributes denies all traffic in the scope of the policy.
+
+      Previously, ztunnel did not apply some of these rules, so traffic that was allowed before the upgrade may be
+      denied after it. To enforce HTTP attributes as written, bind the policy to a waypoint proxy with `targetRefs`.
+      Policies affected by this change report that ztunnel does not support HTTP attributes in their status.
+
+      ztunnel instances that have not been upgraded keep the previous behavior.
