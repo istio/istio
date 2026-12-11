@@ -26,7 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	extensions "istio.io/api/extensions/v1alpha1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	pilotxds "istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pkg/config"
@@ -34,6 +36,8 @@ import (
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -423,6 +427,53 @@ func TestECDSGenerate(t *testing.T) {
 			if !reflect.DeepEqual(gotExtensions, tt.wantExtensions) {
 				t.Errorf("got extensions %v, want extensions %v", gotExtensions, tt.wantExtensions)
 			}
+		})
+	}
+}
+
+func TestECDSPullSecretNeedsPush(t *testing.T) {
+	test.SetForTest(t, &features.ScopedCredentialPushes, true)
+	const (
+		withSec    = "extensions.istio.io/trafficextension/default.default-extension-with-sec"
+		withoutSec = "extensions.istio.io/trafficextension/default.default-extension"
+		rootSec    = "extensions.istio.io/trafficextension/istio-system.root-extension"
+	)
+	cases := []struct {
+		name    string
+		watched []string
+		secret  model.ConfigKey
+		want    bool
+	}{
+		{"referenced pull secret", []string{withSec}, model.ConfigKey{Kind: kind.Secret, Name: "default-pull-secret", Namespace: "default"}, true},
+		{"root namespace pull secret", []string{rootSec}, model.ConfigKey{Kind: kind.Secret, Name: "root-pull-secret", Namespace: "istio-system"}, true},
+		{"unrelated secret", []string{withSec}, model.ConfigKey{Kind: kind.Secret, Name: "other", Namespace: "default"}, false},
+		{"same name, other namespace", []string{withSec}, model.ConfigKey{Kind: kind.Secret, Name: "default-pull-secret", Namespace: "other"}, false},
+		{"extension without pull secret", []string{withoutSec}, model.ConfigKey{Kind: kind.Secret, Name: "default-pull-secret", Namespace: "default"}, false},
+		{"pull secret of unwatched extension", []string{withoutSec}, model.ConfigKey{Kind: kind.Secret, Name: "root-pull-secret", Namespace: "istio-system"}, false},
+	}
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		KubernetesObjects: []runtime.Object{defaultPullSecret, rootPullSecret},
+		Configs:           []config.Config{trafficExtension, trafficExtensionWithSec, rootTrafficExtensionWithSec},
+	})
+	gen := s.Discovery.Generators[v3.ExtensionConfigurationType]
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := s.SetupProxy(&model.Proxy{
+				VerifiedIdentity: &spiffe.Identity{Namespace: "default"},
+				Type:             model.Router,
+				ConfigNamespace:  "default",
+				Metadata:         &model.NodeMetadata{ClusterID: constants.DefaultClusterName, Namespace: "default"},
+				WatchedResources: map[string]*model.WatchedResource{},
+			})
+			proxy.NewWatchedResource(v3.ExtensionConfigurationType, tt.watched)
+			req := &model.PushRequest{ConfigsUpdated: sets.New(tt.secret), Push: s.PushContext(), Start: time.Now()}
+
+			_, needsPush := pilotxds.DefaultProxyNeedsPush(proxy, req)
+			assert.Equal(t, needsPush, tt.want)
+
+			res, _, err := gen.Generate(proxy, proxy.GetWatchedResource(v3.ExtensionConfigurationType), req)
+			assert.NoError(t, err)
+			assert.Equal(t, len(res) > 0, tt.want)
 		})
 	}
 }

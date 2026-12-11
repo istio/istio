@@ -1031,6 +1031,18 @@ func (node *Proxy) GetWatchedResource(typeURL string) *WatchedResource {
 	return node.WatchedResources[typeURL]
 }
 
+// WatchedResourceNames is safe to call outside the proxy's connection goroutine. The returned set must not be modified.
+func (node *Proxy) WatchedResourceNames(typeURL string) (sets.String, bool) {
+	node.RLock()
+	defer node.RUnlock()
+
+	wr := node.WatchedResources[typeURL]
+	if wr == nil {
+		return nil, false
+	}
+	return wr.ResourceNames, true
+}
+
 func (node *Proxy) NonceSent(typeURL string) string {
 	node.RLock()
 	defer node.RUnlock()
