@@ -1,0 +1,15 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - 62726
+releaseNotes:
+  - |
+    **Fixed** Istio CNI renaming the primary network to `k8s-pod-network` when chaining
+    onto a single-plugin CNI config. The primary network name is now kept, so IPAM plugins
+    such as host-local do not end up with leases under two network names.
+upgradeNotes:
+  - title: Istio CNI keeps the existing network name on upgrade
+    content: |
+      Nodes that already have a chained config written by an older Istio CNI keep their current
+      network name (usually `k8s-pod-network`). Only new nodes use the primary network name.

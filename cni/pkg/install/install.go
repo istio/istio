@@ -622,7 +622,7 @@ func validateIstioOwnedContents(cfg *config.InstallConfig, cniConfigFilepath str
 	}
 
 	// The istio-owned config must match what we would write from the current primary.
-	expectedMap, err := insertCNIConfigMap(istioPluginBytes, primaryCNIConfig)
+	expectedMap, err := chainedCNIConfigMap(cfg, istioPluginBytes, primaryCNIConfigFilepath, primaryCNIConfig)
 	if err != nil {
 		return err
 	}

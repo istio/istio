@@ -24,6 +24,7 @@ import (
 
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/constants"
+	"istio.io/istio/cni/pkg/util"
 	testutils "istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/file"
 	"istio.io/istio/pkg/slices"
@@ -854,4 +855,48 @@ func TestBinDirMissingChainPlugins(t *testing.T) {
 			assert.Equal(t, binDirMissingChainPlugins(cfg, cfgPath), c.want)
 		})
 	}
+}
+
+func TestInstallAllKeepsIstioOwnedNetworkName(t *testing.T) {
+	dir := t.TempDir()
+	saDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(saDir, "token"), []byte("token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.InstallConfig{
+		MountedCNINetDir:            dir,
+		CNIConfName:                 "bridge.conf",
+		ChainedCNIPlugin:            true,
+		AmbientEnabled:              true,
+		IstioOwnedCNIConfig:         true,
+		IstioOwnedCNIConfigFilename: "02-istio-conf.conflist",
+		CNIBinSourceDir:             t.TempDir(),
+		CNIAgentRunDir:              t.TempDir(),
+		K8sServiceHost:              "10.0.0.1",
+		K8sServicePort:              "443",
+		K8sServiceAccountPath:       saDir,
+		SkipTLSVerify:               true,
+		KubeconfigMode:              0o600,
+		PluginLogLevel:              "debug",
+	}
+	if err := file.AtomicCopy(filepath.Join("testdata", "bridge.conf"), dir, "bridge.conf"); err != nil {
+		t.Fatal(err)
+	}
+	// Owned config written by an older release, which named the list k8s-pod-network.
+	ownedPath := filepath.Join(dir, cfg.IstioOwnedCNIConfigFilename)
+	owned := `{"cniVersion":"0.3.1","name":"k8s-pod-network","plugins":[{"type":"bridge"},{"type":"istio-cni"}]}`
+	if err := os.WriteFile(ownedPath, []byte(owned), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	in := NewInstaller(cfg, &atomic.Value{})
+	in.cniConfigFilepath = ownedPath
+	if _, err := in.installAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	written, err := util.ReadCNIConfigMap(ownedPath)
+	assert.NoError(t, err)
+	assert.Equal(t, written["name"], any("k8s-pod-network"))
+	// Otherwise sleepWatchInstall would keep rewriting the config.
+	assert.NoError(t, checkValidCNIConfig(cfg, ownedPath))
 }

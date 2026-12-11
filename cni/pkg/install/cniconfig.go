@@ -123,7 +123,7 @@ func writeCNIConfig(ctx context.Context, istioPlugin []byte, cfg *config.Install
 			}
 		}
 
-		mergedMap, err := insertCNIConfigMap(istioPlugin, existingMap)
+		mergedMap, err := chainedCNIConfigMap(cfg, istioPlugin, cniConfigFilepath, existingMap)
 		if err != nil {
 			return "", err
 		}
@@ -370,6 +370,72 @@ func removeIstioCNIFromPrimary(cniConfigFilepath string, fileMode os.FileMode) e
 	return nil
 }
 
+// chainedCNIConfigMap returns the config istio-cni writes for the primary config at
+// primaryPath. Both writing and validation use it so they agree on the network name.
+func chainedCNIConfigMap(cfg *config.InstallConfig, istioPlugin []byte, primaryPath string, primary map[string]any) (map[string]any, error) {
+	merged, err := insertCNIConfigMap(istioPlugin, primary)
+	if err != nil {
+		return nil, err
+	}
+	primaryType, ok := primary["type"]
+	if !ok {
+		return merged, nil
+	}
+	// Keep the name we wrote before (k8s-pod-network on older releases), since
+	// host-local stores leases per network name. Check both the in-place and
+	// istio-owned outputs so switching between modes doesn't rename it either.
+	for _, p := range previousChainedConfigPaths(cfg, primaryPath) {
+		if name := previousChainedNetworkName(p, primaryType); name != "" {
+			merged["name"] = name
+			break
+		}
+	}
+	return merged, nil
+}
+
+// previousChainedConfigPaths lists the files istio-cni may have written for the primary
+// config at primaryPath, starting with the one for the current mode.
+func previousChainedConfigPaths(cfg *config.InstallConfig, primaryPath string) []string {
+	inPlace := primaryPath + "list"
+	stale, current := staleIstioOwnedNames(cfg)
+	var owned []string
+	if current != "" {
+		owned = append(owned, filepath.Join(cfg.MountedCNINetDir, current))
+	}
+	for _, name := range sets.SortedList(stale) {
+		owned = append(owned, filepath.Join(cfg.MountedCNINetDir, name))
+	}
+	if useIstioOwnedCNIConfig(cfg) {
+		return append(owned, inPlace)
+	}
+	return append([]string{inPlace}, owned...)
+}
+
+// previousChainedNetworkName returns the name of the plugin list at path if it chains
+// istio-cni onto a plugin of primaryType, or "" otherwise.
+func previousChainedNetworkName(path string, primaryType any) string {
+	previous, err := util.ReadCNIConfigMap(path)
+	if err != nil {
+		return ""
+	}
+	name, ok := previous["name"].(string)
+	if !ok || name == "" {
+		return ""
+	}
+	plugins, err := util.GetPlugins(previous)
+	if err != nil {
+		return ""
+	}
+	if idx, _, err := findIstioCNIPlugin(plugins); err != nil || idx == -1 {
+		return ""
+	}
+	first, err := util.GetPlugin(plugins[0])
+	if err != nil || first["type"] != primaryType {
+		return ""
+	}
+	return name
+}
+
 // insertCNIConfigMap chains the istio-cni plugin (istioMap) onto the existing CNI
 // config (existingMap), returning the combined config map. A standalone .conf is
 // wrapped into a plugin list; any pre-existing istio-cni plugin in a list is replaced.
@@ -392,8 +458,13 @@ func insertCNIConfigMap(istioPlugin []byte, existingMap map[string]any) (map[str
 		plugins[0] = existingMap
 		plugins[1] = istioMap
 
+		networkName, ok := existingMap["name"].(string)
+		if !ok || networkName == "" {
+			networkName = "k8s-pod-network"
+		}
+
 		return map[string]any{
-			"name":       "k8s-pod-network",
+			"name":       networkName,
 			"cniVersion": "0.3.1",
 			"plugins":    plugins,
 		}, nil
