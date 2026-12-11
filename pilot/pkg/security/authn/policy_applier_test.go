@@ -15,6 +15,7 @@
 package authn
 
 import (
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -44,6 +45,13 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/protomarshal"
 )
+
+func TestMain(m *testing.M) {
+	// The tests fetch JWKS from mock servers listening on loopback, which the loopback block
+	// would reject.
+	features.BlockLoopbackInJWKSURIs = false
+	os.Exit(m.Run())
+}
 
 func TestJwtFilter(t *testing.T) {
 	ms, err := test.StartNewServer()
