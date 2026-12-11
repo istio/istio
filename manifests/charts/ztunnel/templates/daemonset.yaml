@@ -65,7 +65,7 @@ spec:
 {{- if contains "/" .Values.image }}
         image: "{{ .Values.image }}"
 {{- else }}
-        image: "{{ .Values.hub }}/{{ .Values.image | default "ztunnel" }}:{{ .Values.tag }}{{with (.Values.variant )}}-{{.}}{{end}}"
+        image: "{{ .Values.hub }}/{{ .Values.image | default "ztunnel" }}:{{ $imageTag := .Values.tag }}{{ $imageVariant := .Values.variant }}{{ $imageTag }}{{ if and $imageVariant (not (contains "@" (toString $imageTag))) }}-{{ $imageVariant }}{{ end }}"
 {{- end }}
         ports:
         - containerPort: 15020

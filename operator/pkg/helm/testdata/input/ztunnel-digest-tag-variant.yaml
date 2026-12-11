@@ -1,0 +1,4 @@
+spec:
+  values:
+    tag: 1.32.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    variant: distroless
