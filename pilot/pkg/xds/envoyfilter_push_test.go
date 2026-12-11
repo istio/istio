@@ -1,0 +1,240 @@
+// Copyright Istio Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package xds
+
+import (
+	"testing"
+
+	"google.golang.org/protobuf/types/known/structpb"
+
+	networking "istio.io/api/networking/v1alpha3"
+	"istio.io/istio/pilot/pkg/features"
+	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/networking/core"
+	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/config/schema/kind"
+	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
+	"istio.io/istio/pkg/util/sets"
+)
+
+func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
+	test.SetForTest(t, &features.EnableDeltaRDS, true)
+
+	makeEF := func(name, ns string, selector map[string]string, applyTo networking.EnvoyFilter_ApplyTo, ctx networking.EnvoyFilter_PatchContext) config.Config {
+		spec := &networking.EnvoyFilter{
+			ConfigPatches: []*networking.EnvoyFilter_EnvoyConfigObjectPatch{
+				{
+					ApplyTo: applyTo,
+					Match:   &networking.EnvoyFilter_EnvoyConfigObjectMatch{Context: ctx},
+					Patch: &networking.EnvoyFilter_Patch{
+						Operation: networking.EnvoyFilter_Patch_MERGE,
+						Value:     &structpb.Struct{},
+					},
+				},
+			},
+		}
+		if selector != nil {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: selector}
+		}
+		return config.Config{
+			Meta: config.Meta{
+				GroupVersionKind: gvk.EnvoyFilter,
+				Name:             name,
+				Namespace:        ns,
+			},
+			Spec: spec,
+		}
+	}
+
+	buildPush := func(configs ...config.Config) *model.PushContext {
+		cg := core.NewConfigGenTest(t, core.TestOptions{Configs: configs})
+		return cg.PushContext()
+	}
+
+	newGateway := func(push *model.PushContext) *model.Proxy {
+		p := &model.Proxy{
+			Type:            model.Router,
+			ConfigNamespace: "istio-system",
+			Labels:          map[string]string{"app": "ingressgateway"},
+			Metadata:        &model.NodeMetadata{Namespace: "istio-system"},
+		}
+		p.SetSidecarScope(push)
+		return p
+	}
+
+	newSidecar := func(push *model.PushContext) *model.Proxy {
+		p := &model.Proxy{
+			Type:            model.SidecarProxy,
+			ConfigNamespace: "app",
+			Labels:          map[string]string{"app": "backend"},
+			Metadata:        &model.NodeMetadata{Namespace: "app"},
+		}
+		p.SetSidecarScope(push)
+		return p
+	}
+
+	checkGenerators := func(t *testing.T, proxy *model.Proxy, req *model.PushRequest, wantProxy, wantCDS, wantLDS, wantRDS, wantEDS, wantECDS bool) {
+		t.Helper()
+		filtered, gotProxy := DefaultProxyNeedsPush(proxy, req)
+		assert.Equal(t, gotProxy, wantProxy)
+		if !wantProxy {
+			return
+		}
+		_, gotCDS := cdsNeedsPush(filtered, proxy)
+		gotLDS := ldsNeedsPush(proxy, filtered)
+		_, gotRDS := rdsNeedsPush(filtered, proxy)
+		gotEDS := edsNeedsPush(filtered, proxy)
+		gotECDS := ecdsNeedsPush(filtered, proxy)
+		assert.Equal(t, gotCDS, wantCDS)
+		assert.Equal(t, gotLDS, wantLDS)
+		assert.Equal(t, gotRDS, wantRDS)
+		assert.Equal(t, gotEDS, wantEDS)
+		assert.Equal(t, gotECDS, wantECDS)
+	}
+
+	t.Run("unrelated namespace skips all xDS", func(t *testing.T) {
+		ef := makeEF("other-ef", "unrelated", nil, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "other-ef", Namespace: "unrelated"}),
+		}
+		checkGenerators(t, gw, req, false, false, false, false, false, false)
+	})
+
+	t.Run("HTTP_FILTER EF pushes LDS only", func(t *testing.T) {
+		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "lds-ef", Namespace: "istio-system"}),
+		}
+		checkGenerators(t, gw, req, true, false, true, false, false, false)
+	})
+
+	t.Run("CLUSTER EF pushes CDS only", func(t *testing.T) {
+		ef := makeEF("cds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "cds-ef", Namespace: "istio-system"}),
+		}
+		checkGenerators(t, gw, req, true, true, false, false, false, false)
+	})
+
+	t.Run("HTTP_ROUTE EF pushes RDS only on gateway", func(t *testing.T) {
+		ef := makeEF("rds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "rds-ef", Namespace: "istio-system"}),
+		}
+		checkGenerators(t, gw, req, true, false, false, true, false, false)
+	})
+
+	t.Run("EXTENSION_CONFIG EF pushes ECDS only", func(t *testing.T) {
+		ef := makeEF("ecds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_EXTENSION_CONFIG, networking.EnvoyFilter_ANY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ecds-ef", Namespace: "istio-system"}),
+		}
+		checkGenerators(t, gw, req, true, false, false, false, false, true)
+	})
+
+	t.Run("SIDECAR_INBOUND EF in root namespace pushes nothing on gateway, LDS only on sidecar", func(t *testing.T) {
+		ef := makeEF("sidecar-ef", "istio-system", nil, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_SIDECAR_INBOUND)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		sc := newSidecar(push)
+		req := &model.PushRequest{
+			Push:           push,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "sidecar-ef", Namespace: "istio-system"}),
+		}
+		checkGenerators(t, gw, req, true, false, false, false, false, false)
+		checkGenerators(t, sc, req, true, false, true, false, false, false)
+	})
+
+	t.Run("editing applyTo, deletion, and CopyMerge honor previous impact", func(t *testing.T) {
+		key := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "evolve-ef", Namespace: "istio-system"}
+		dnsKey := model.ConfigKey{Kind: kind.DNSName, Name: "foo.example.com", Namespace: "istio-system"}
+
+		cg := core.NewConfigGenTest(t, core.TestOptions{
+			Configs: []config.Config{
+				makeEF("evolve-ef", "istio-system", nil, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY),
+			},
+		})
+		push1 := cg.PushContext()
+		gw := newGateway(push1)
+		checkGenerators(t, gw, &model.PushRequest{Push: push1, ConfigsUpdated: sets.New(key)}, true, false, true, false, false, false)
+
+		// Change applyTo from HTTP_FILTER to CLUSTER -> pushes both LDS (remove) and CDS (add).
+		_, err := cg.Env().Update(makeEF("evolve-ef", "istio-system", nil, networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_GATEWAY))
+		assert.NoError(t, err)
+		push2 := model.NewPushContext()
+		req2 := &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(key)}
+		push2.InitContext(cg.Env(), push1, req2)
+		checkGenerators(t, gw, req2, true, true, true, false, false, false)
+
+		// Delete EF -> pushes CDS (remove) only.
+		assert.NoError(t, cg.Env().Delete(gvk.EnvoyFilter, "evolve-ef", "istio-system", nil))
+		push3 := model.NewPushContext()
+		req3 := &model.PushRequest{Push: push3, ConfigsUpdated: sets.New(key)}
+		push3.InitContext(cg.Env(), push2, req3)
+		checkGenerators(t, gw, req3, true, true, false, false, false, false)
+
+		// Coalescing req3 (EF delete) with a subsequent non-EF push preserves the deleted EF's CDS impact.
+		push4 := model.NewPushContext()
+		req4 := &model.PushRequest{Push: push4, ConfigsUpdated: sets.New(dnsKey)}
+		push4.InitContext(cg.Env(), push3, req4)
+		merged := req3.CopyMerge(req4)
+		checkGenerators(t, gw, merged, true, true, false, false, false, false)
+	})
+
+	t.Run("coalesced HTTP_FILTER EF is stripped from CDS and RDS updates to preserve delta", func(t *testing.T) {
+		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+
+		efKey := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "lds-ef", Namespace: "istio-system"}
+		seKey := model.ConfigKey{Kind: kind.ServiceEntry, Name: "foo.example.com", Namespace: "default"}
+		vsKey := model.ConfigKey{Kind: kind.VirtualService, Name: "foo", Namespace: "default"}
+
+		cdsReq, needsCDS := cdsNeedsPush(&model.PushRequest{Push: push, ConfigsUpdated: sets.New(efKey, seKey)}, gw)
+		assert.Equal(t, needsCDS, true)
+		assert.Equal(t, cdsReq.ConfigsUpdated, sets.New(seKey))
+
+		rdsReq, needsRDS := rdsNeedsPush(&model.PushRequest{Push: push, ConfigsUpdated: sets.New(efKey, vsKey)}, gw)
+		assert.Equal(t, needsRDS, true)
+		assert.Equal(t, rdsReq.ConfigsUpdated, sets.New(vsKey))
+	})
+
+	t.Run("non-ECDS EF coalesced with unrelated Secret does not force ECDS push", func(t *testing.T) {
+		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
+		push := buildPush(ef)
+		gw := newGateway(push)
+		efKey := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "lds-ef", Namespace: "istio-system"}
+		secretKey := model.ConfigKey{Kind: kind.Secret, Name: "unrelated", Namespace: "istio-system"}
+		req := &model.PushRequest{Push: push, ConfigsUpdated: sets.New(efKey, secretKey)}
+		assert.Equal(t, onlyReferencedConfigsUpdated(req, gw), true)
+	})
+}
