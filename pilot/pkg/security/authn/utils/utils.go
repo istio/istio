@@ -83,6 +83,8 @@ func BuildInboundTLS(mTLSMode model.MutualTLSMode, node *model.Proxy,
 		"", /*crl*/
 		trustDomainAliases, ctx.RequireClientCertificate.Value, nil, false)
 
+	authn_model.ApplyMeshSignatureAlgorithms(ctx.CommonTlsContext)
+
 	// Compliance for downstream mesh mTLS.
 	authn_model.EnforceCompliance(ctx.CommonTlsContext)
 	return ctx

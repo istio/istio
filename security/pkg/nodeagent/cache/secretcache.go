@@ -793,11 +793,12 @@ func (sc *SecretManagerClient) generateNewSecret(resourceName string) (*security
 
 	cacheLog.Debugf("%s constructed host name for CSR: %s", logPrefix, csrHostName.String())
 	options := pkiutil.CertOptions{
-		Host:       csrHostName.String(),
-		RSAKeySize: sc.configOptions.WorkloadRSAKeySize,
-		PKCS8Key:   sc.configOptions.Pkcs8Keys,
-		ECSigAlg:   pkiutil.SupportedECSignatureAlgorithms(sc.configOptions.ECCSigAlg),
-		ECCCurve:   pkiutil.SupportedEllipticCurves(sc.configOptions.ECCCurve),
+		Host:         csrHostName.String(),
+		RSAKeySize:   sc.configOptions.WorkloadRSAKeySize,
+		PKCS8Key:     sc.configOptions.Pkcs8Keys,
+		ECSigAlg:     pkiutil.SupportedECSignatureAlgorithms(sc.configOptions.ECCSigAlg),
+		ECCCurve:     pkiutil.SupportedEllipticCurves(sc.configOptions.ECCCurve),
+		KeyAlgorithm: pkiutil.KeyAlgorithm(sc.configOptions.WorkloadKeyAlgorithm),
 	}
 
 	// Generate the cert/key, send CSR to CA.

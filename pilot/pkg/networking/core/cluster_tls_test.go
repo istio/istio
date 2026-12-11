@@ -38,6 +38,7 @@ import (
 	authn_model "istio.io/istio/pilot/pkg/security/model"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/test/xdstest"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -501,6 +502,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 				tlsContext: &tls.UpstreamTlsContext{
 					CommonTlsContext: &tls.CommonTlsContext{
 						TlsParams: &tls.TlsParameters{
+							SignatureAlgorithms: pm.MeshSignatureAlgorithms,
 							// if not specified, envoy use TLSv1_2 as default for client.
 							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
 							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
@@ -576,6 +578,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 				tlsContext: &tls.UpstreamTlsContext{
 					CommonTlsContext: &tls.CommonTlsContext{
 						TlsParams: &tls.TlsParameters{
+							SignatureAlgorithms: pm.MeshSignatureAlgorithms,
 							// if not specified, envoy use TLSv1_2 as default for client.
 							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
 							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
@@ -1806,6 +1809,7 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 				tlsContext: &tls.UpstreamTlsContext{
 					CommonTlsContext: &tls.CommonTlsContext{
 						TlsParams: &tls.TlsParameters{
+							SignatureAlgorithms: pm.MeshSignatureAlgorithms,
 							// if not specified, envoy use TLSv1_2 as default for client.
 							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
 							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,

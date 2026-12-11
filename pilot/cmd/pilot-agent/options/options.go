@@ -91,11 +91,17 @@ var (
 		"Randomize the grace period ratio up or down by this amount to stagger cert renewals, by default .01 (~15 minutes over 24 hours).").Get()
 
 	workloadRSAKeySizeEnv = env.Register("WORKLOAD_RSA_KEY_SIZE", 2048,
-		"Specify the RSA key size to use for workload certificates.").Get()
+		"Deprecated: Use WORKLOAD_KEY_ALGORITHM instead. Specify the RSA key size to use for workload certificates.").Get()
+	workloadKeyAlgorithmEnv = env.Register("WORKLOAD_KEY_ALGORITHM", "",
+		"The algorithm of the workload private key. One of RSA_2048, RSA_3072, RSA_4096, ECDSA_P256, ECDSA_P384, "+
+			"ML_DSA_44, ML_DSA_65, ML_DSA_87. When empty, the key comes from the deprecated ECC_SIGNATURE_ALGORITHM, "+
+			"ECC_CURVE and WORKLOAD_RSA_KEY_SIZE (an RSA 2048 key by default).").Get()
 	pkcs8KeysEnv = env.Register("PKCS8_KEY", false,
 		"Whether to generate PKCS#8 private keys").Get()
-	eccSigAlgEnv        = env.Register("ECC_SIGNATURE_ALGORITHM", "", "The type of ECC signature algorithm to use when generating private keys").Get()
-	eccCurvEnv          = env.Register("ECC_CURVE", "P256", "The elliptic curve to use when ECC_SIGNATURE_ALGORITHM is set to ECDSA").Get()
+	eccSigAlgEnv = env.Register("ECC_SIGNATURE_ALGORITHM", "",
+		"Deprecated: Use WORKLOAD_KEY_ALGORITHM instead. The type of ECC signature algorithm to use when generating private keys").Get()
+	eccCurvEnv = env.Register("ECC_CURVE", "P256",
+		"Deprecated: Use WORKLOAD_KEY_ALGORITHM instead. The elliptic curve to use when ECC_SIGNATURE_ALGORITHM is set to ECDSA").Get()
 	fileMountedCertsEnv = env.Register("FILE_MOUNTED_CERTS", false, "").Get()
 	credFetcherTypeEnv  = env.Register("CREDENTIAL_FETCHER_TYPE", security.JWT,
 		"The type of the credential fetcher. Currently supported types include GoogleComputeEngine").Get()

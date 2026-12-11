@@ -394,6 +394,10 @@ func EnforceGoCompliance(ctx *gotls.Config) {
 	pm.EnforceGoCompliance(ctx)
 }
 
+func ApplyMeshSignatureAlgorithms(ctx *tls.CommonTlsContext) {
+	pm.ApplyMeshSignatureAlgorithms(ctx)
+}
+
 func EnforceCompliance(ctx *tls.CommonTlsContext) {
 	pm.EnforceCompliance(ctx)
 }

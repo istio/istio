@@ -30,6 +30,9 @@ import (
 
 	cert "k8s.io/api/certificates/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pkg/kube"
@@ -80,6 +83,59 @@ var (
 type basicConstraints struct {
 	IsCA       bool `asn1:"optional"`
 	MaxPathLen int  `asn1:"optional,default:-1"`
+}
+
+// TestK8sSignKeyUsages verifies that the requested key usages follow the CSR key type: ML-DSA keys cannot encipher keys.
+func TestK8sSignKeyUsages(t *testing.T) {
+	cases := map[string]struct {
+		algorithm    pkiutil.KeyAlgorithm
+		wantEncipher bool
+	}{
+		"ECDSA":  {algorithm: pkiutil.KeyAlgorithmECDSAP256, wantEncipher: true},
+		"RSA":    {algorithm: pkiutil.KeyAlgorithmRSA2048, wantEncipher: true},
+		"ML-DSA": {algorithm: pkiutil.KeyAlgorithmMLDSA65, wantEncipher: false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			csrPEM, _, err := pkiutil.GenCSR(pkiutil.CertOptions{Host: testCsrHostName, KeyAlgorithm: tc.algorithm})
+			if err != nil {
+				t.Fatalf("GenCSR: %v", err)
+			}
+
+			client := initFakeKubeClient(t, []byte(TestCertificatePEM))
+			var created []cert.KeyUsage
+			client.Kube().(*fake.Clientset).PrependReactor("create", "certificatesigningrequests",
+				func(action k8stesting.Action) (bool, runtime.Object, error) {
+					created = action.(k8stesting.CreateAction).GetObject().(*cert.CertificateSigningRequest).Spec.Usages
+					return false, nil, nil
+				})
+
+			r, err := createFakeK8sRA(client, TestCACertFile)
+			if err != nil {
+				t.Fatalf("createFakeK8sRA: %v", err)
+			}
+
+			subjectID := spiffe.Identity{TrustDomain: "cluster.local", Namespace: "default", ServiceAccount: "bookinfo-productpage"}.String()
+			if _, err := r.Sign(csrPEM, ca.CertOpts{SubjectIDs: []string{subjectID}, TTL: 60 * time.Second}); err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+
+			var hasEncipher, hasSignature bool
+			for _, u := range created {
+				hasEncipher = hasEncipher || u == cert.UsageKeyEncipherment
+				hasSignature = hasSignature || u == cert.UsageDigitalSignature
+			}
+
+			if !hasSignature {
+				t.Errorf("usages %v missing digital signature", created)
+			}
+
+			if hasEncipher != tc.wantEncipher {
+				t.Errorf("key encipherment requested = %v, want %v (usages %v)", hasEncipher, tc.wantEncipher, created)
+			}
+		})
+	}
 }
 
 func TestK8sSignWithMeshConfig(t *testing.T) {
