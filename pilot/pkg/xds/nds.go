@@ -20,8 +20,12 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/core"
+	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/util/protoconv"
+	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/schema/kind"
+	dnsServer "istio.io/istio/pkg/dns/server"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -120,6 +124,52 @@ func supportsDeltaNDS(proxy *model.Proxy) bool {
 // ServiceEntry when one changes, so only full tables are consistent.
 func usesLegacyAutoAllocation(proxy *model.Proxy) bool {
 	return !features.EnableIPAutoallocate && bool(proxy.Metadata.DNSAutoAllocate)
+}
+
+// Configs whose hostname can gain or lose out-of-scope pod IPs.
+var podIPConfigs = sets.New(kind.ServiceEntry, kind.DNSName, kind.Endpoints)
+
+// addOutOfScopePodIPUpdates requeues as DNSName the updates of hostnames outside the sidecar scope, which can change
+// their pod IPs in Delta NDS in ALLOW_ANY_DYNAMIC_DNS mode. It only runs on Delta streams, after shared filtering.
+func addOutOfScopePodIPUpdates(proxy *model.Proxy, original, filtered *model.PushRequest) (*model.PushRequest, bool) {
+	if original.Forced || !util.IsAllowAnyDynamicDNSOutbound(proxy) || !supportsDeltaNDS(proxy) ||
+		proxy.GetWatchedResource(v3.NameTableType) == nil {
+		return filtered, false
+	}
+	var podIPUpdates sets.Set[model.ConfigKey]
+	for config := range original.ConfigsUpdated {
+		if !podIPConfigs.Contains(config.Kind) {
+			continue
+		}
+		// ServiceEntry and DNSName keys that passed filtering already rebuild the hostname, but NDS ignores Endpoints.
+		if config.Kind != kind.Endpoints && filtered.ConfigsUpdated.Contains(config) {
+			continue
+		}
+		key := model.ConfigKey{Kind: kind.DNSName, Name: config.Name, Namespace: config.Namespace}
+		if filtered.ConfigsUpdated.Contains(key) {
+			continue
+		}
+		hostname := host.Name(config.Name)
+		// Match the name table builder's scope. A VirtualService can reference a destination the egress listeners did not import.
+		if len(proxy.SidecarScope.ServicesForEgressHostname(hostname)) != 0 {
+			continue
+		}
+		// A deleted or excluded service only needs a push to remove a previously sent entry.
+		svc := original.Push.ServiceIndex.HostnameAndNamespace[hostname][config.Namespace]
+		if !dnsServer.IncludesOutOfScopePodIPs(original.Push, svc, proxy.ConfigNamespace) && !proxyNameTableHasHostname(proxy, config.Name) {
+			continue
+		}
+		if podIPUpdates == nil {
+			podIPUpdates = sets.New[model.ConfigKey]()
+		}
+		podIPUpdates.Insert(key)
+	}
+	if len(podIPUpdates) == 0 {
+		return filtered, false
+	}
+	updated := *filtered
+	updated.ConfigsUpdated = podIPUpdates.Merge(filtered.ConfigsUpdated)
+	return &updated, true
 }
 
 // filterNdsPush retains the exact update keys needed to calculate additions and removals.
