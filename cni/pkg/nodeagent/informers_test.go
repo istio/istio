@@ -1435,6 +1435,103 @@ func TestInformerEnrolledPodEnrollmentReconciledWhenIPChanges(t *testing.T) {
 	fs.AssertExpectations(t)
 }
 
+// A replaced sandbox does not always come with a new pod IP: OVN-Kubernetes (OpenShift)
+// hands the recreated sandbox the same address, and a kubelet that keeps running never
+// clears status.podIPs. The recreated containers are the observable: their IDs change.
+// The informer must still ask the dataplane to re-check the pod's namespace; the ipset
+// entry is untouched since the IPs did not change.
+func TestInformerEnrolledPodEnrollmentReconciledWhenSandboxReplacedSameIP(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test",
+			Namespace:   "test",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Spec: corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", ContainerID: "cri-o://replacement"},
+			},
+		},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, pod)
+	fs := &fakeServer{}
+	fs.On("ReconcileEnrollment", mock.Anything, mock.IsType([]*corev1.Pod{})).Once().Return(nil)
+
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	// Same UID, same annotation, same IP: only the container ID differs.
+	rebuiltOldPod := pod.DeepCopy()
+	rebuiltOldPod.Status.ContainerStatuses[0].ContainerID = "cri-o://original"
+
+	assert.NoError(t, handlers.reconcile(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   rebuiltOldPod,
+		New:   pod,
+	}))
+
+	fs.AssertExpectations(t)
+}
+
+// A status update that changes neither the pod IPs nor any container ID (pod conditions,
+// readiness flips, etc.) must not trigger dataplane work for an enrolled pod.
+func TestInformerEnrolledPodUnrelatedStatusUpdateNoDataplaneCalls(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test",
+			Namespace:   "test",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Spec: corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", ContainerID: "cri-o://unchanged"},
+			},
+		},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, pod)
+	fs := &fakeServer{}
+
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	conditionOldPod := pod.DeepCopy()
+	conditionOldPod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+
+	assert.NoError(t, handlers.reconcile(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   conditionOldPod,
+		New:   pod,
+	}))
+
+	fs.AssertExpectations(t)
+}
+
 // The periodic enrollment check covers every enrolled pod on the node that should stay enrolled:
 // a pod opted out of the mesh may still carry the annotation right after its removal. A failed
 // check is left to the next one rather than retried by the queue.

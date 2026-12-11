@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 61183
+releaseNotes:
+  - |
+    **Fixed** an issue where an ambient pod whose sandbox was recreated with the same IP
+    (e.g. on OVN-Kubernetes) was left out of the mesh until the pod was deleted.

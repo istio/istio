@@ -374,14 +374,20 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		// syscall. Re-asserting only when the IPs change, still self-heals it.
 		if isEnrolled && shouldBeEnabled && !isTerminated {
 			podIPs := util.GetPodIPsIfPresent(currentPod)
-			if len(podIPs) > 0 && !slices.EqualUnordered(podIPs, util.GetPodIPsIfPresent(oldPod)) {
+			ipsChanged := len(podIPs) > 0 && !slices.EqualUnordered(podIPs, util.GetPodIPsIfPresent(oldPod))
+			if ipsChanged {
 				if err := s.dataplane.SyncHostProbeIPSet(currentPod, podIPs); err != nil {
 					log.Warnf("failed to sync host probe ipset for enrolled pod, will retry: %v", err)
 					return err
 				}
-				// A new pod IP is the observable side of a replaced sandbox: the pod keeps its UID,
-				// so nothing else reports that the network namespace this pod was enrolled in - and
-				// with it its redirection rules and its ztunnel proxy - is gone.
+			}
+			// A replaced sandbox keeps the pod UID, and with some IPAMs (e.g. OVN-Kubernetes)
+			// the pod also keeps its IP, so a new IP cannot be the only trigger. The containers
+			// are always recreated into the new sandbox, so a changed container ID is the
+			// reliable observable that the network namespace this pod was enrolled in - and
+			// with it its redirection rules and its ztunnel proxy - may be gone.
+			// ReconcileEnrollment is a no-op when the pod is still in its enrolled namespace.
+			if ipsChanged || !slices.EqualUnordered(podContainerIDs(currentPod), podContainerIDs(oldPod)) {
 				if err := s.dataplane.ReconcileEnrollment(s.ctx, []*corev1.Pod{currentPod}); err != nil {
 					log.Warnf("failed to reconcile enrollment for pod, will retry: %v", err)
 					return err
@@ -460,4 +466,23 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		}
 	}
 	return nil
+}
+
+// podContainerIDs returns the container IDs recorded in the pod's status, across init,
+// regular and ephemeral containers. A sandbox recreate changes every one of them.
+func podContainerIDs(pod *corev1.Pod) []string {
+	statuses := [][]corev1.ContainerStatus{
+		pod.Status.InitContainerStatuses,
+		pod.Status.ContainerStatuses,
+		pod.Status.EphemeralContainerStatuses,
+	}
+	var out []string
+	for _, ss := range statuses {
+		for _, cs := range ss {
+			if cs.ContainerID != "" {
+				out = append(out, cs.ContainerID)
+			}
+		}
+	}
+	return out
 }
