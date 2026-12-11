@@ -3616,10 +3616,10 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 
 		wasm := spec.GetWasm()
 		lua := spec.GetLua()
+		dynamicModule := spec.GetDynamicModule()
 
-		// Validate exactly one of wasm or lua is set
-		if (wasm != nil && lua != nil) || (wasm == nil && lua == nil) {
-			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm or lua must be set"))
+		if spec.GetFilterConfig() == nil {
+			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm, lua or dynamicModule must be set"))
 		}
 
 		// Validate selector type
@@ -3642,6 +3642,15 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 				validateWasmConfigImagePullSecret(wasm),
 				validateWasmConfigName(wasm),
 				validateWasmPluginVMConfig(wasm.VmConfig),
+			)
+		}
+
+		if dynamicModule != nil {
+			errs = AppendValidation(errs,
+				validateWasmPluginURL(dynamicModule.Url),
+				validateWasmConfigSHA(&extensions.WasmConfig{Sha256: dynamicModule.Sha256}),
+				validateWasmConfigImagePullSecret(&extensions.WasmConfig{ImagePullSecret: dynamicModule.ImagePullSecret}),
+				validateWasmConfigName(&extensions.WasmConfig{PluginName: dynamicModule.PluginName}),
 			)
 		}
 
