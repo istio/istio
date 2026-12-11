@@ -272,10 +272,15 @@ func testDNS(t *testing.T, d *LocalDNSServer) {
 			expected: a("a.b.wildcard.", []netip.Addr{netip.MustParseAddr("11.11.11.11")}),
 		},
 		{
-			name: "success: wild card with with search namespace chained pointer correctly",
-			host: "foo.wildcard.ns1.svc.cluster.local.",
-			expected: append(cname("foo.wildcard.ns1.svc.cluster.local.", "*.wildcard."),
-				a("*.wildcard.", []netip.Addr{netip.MustParseAddr("10.10.10.10")})...),
+			name:     "success: wildcard with search namespace returns A record for the queried name",
+			host:     "foo.wildcard.ns1.svc.cluster.local.",
+			expected: a("foo.wildcard.ns1.svc.cluster.local.", []netip.Addr{netip.MustParseAddr("10.10.10.10")}),
+		},
+		{
+			name:      "success: wildcard with search namespace returns AAAA record for the queried name",
+			host:      "foo.wildcard.ns1.svc.cluster.local.",
+			queryAAAA: true,
+			expected:  aaaa("foo.wildcard.ns1.svc.cluster.local.", []netip.Addr{netip.MustParseAddr("2001:db8::1")}),
 		},
 		{
 			name:     "success: wild card with domain returns A record correctly",
@@ -288,10 +293,9 @@ func testDNS(t *testing.T, d *LocalDNSServer) {
 			expected: a("foo.foons.svc.mesh.company.net.", []netip.Addr{netip.MustParseAddr("10.1.2.3")}),
 		},
 		{
-			name: "success: wild card with search domain returns A record correctly",
-			host: "foo.svc.mesh.company.net.ns1.svc.cluster.local.",
-			expected: append(cname("foo.svc.mesh.company.net.ns1.svc.cluster.local.", "*.svc.mesh.company.net."),
-				a("*.svc.mesh.company.net.", []netip.Addr{netip.MustParseAddr("10.1.2.3")})...),
+			name:     "success: wild card with search domain returns A record correctly",
+			host:     "foo.svc.mesh.company.net.ns1.svc.cluster.local.",
+			expected: a("foo.svc.mesh.company.net.ns1.svc.cluster.local.", []netip.Addr{netip.MustParseAddr("10.1.2.3")}),
 		},
 		{
 			name:      "success: TypeAAAA query returns AAAA records only",
@@ -656,7 +660,7 @@ func fillTable(server *LocalDNSServer) {
 				Registry: "External",
 			},
 			"*.wildcard": {
-				Ips:      []string{"10.10.10.10"},
+				Ips:      []string{"10.10.10.10", "2001:db8::1"},
 				Registry: "External",
 			},
 			"*.svc.mesh.company.net": {
