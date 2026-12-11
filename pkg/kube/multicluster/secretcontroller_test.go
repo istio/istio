@@ -104,7 +104,8 @@ func TestRemoteClusterCRDWatcher(t *testing.T) {
 			assert.Equal(t, client.CrdWatcher() != nil, tt.wantWatcher, "remote CRD watcher enabled")
 
 			opts := krt.NewOptionsBuilder(test.NewStop(t), "remote", nil)
-			collections := buildClusterCollections(client, clusterID, false, nil, opts)
+			cc := ClusterCollections{cluster: &Cluster{ID: clusterID}}
+			collections := buildClusterCollections(client, cc, false, nil, opts)
 			assert.Equal(t, collections.gateways.HasSynced(), !tt.ambientMultiNetwork, "initial Gateway collection sync")
 			assert.Equal(t, len(collections.gateways.List()), 0)
 		})

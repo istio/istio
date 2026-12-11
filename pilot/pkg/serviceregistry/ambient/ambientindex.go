@@ -253,7 +253,7 @@ func New(options Options) Index {
 		Networks:     Networks,
 	}
 	// N.B Waypoints depends on networks
-	Waypoints := builder.WaypointsCollection(options.ClusterID, Gateways, GatewayClasses, Pods, opts)
+	Waypoints := builder.WaypointsCollection(Gateways, GatewayClasses, Pods, opts)
 
 	AuthorizationPolicies, AllPolicies := a.buildAndRegisterPolicyCollections(
 		AuthzPolicies,
@@ -265,7 +265,7 @@ func New(options Options) Index {
 	serviceEntryVisibility := model.ServiceEntryVisibilityCollection(a.meshConfig.AsCollection(), opts)
 
 	// these are workloadapi-style services combined from kube services and service entries
-	WorkloadServices := builder.ServicesCollection(options.ClusterID, Services, ServiceEntries, Waypoints,
+	WorkloadServices := builder.ServicesCollection(Services, ServiceEntries, Waypoints,
 		Namespaces, a.meshConfig, serviceEntryVisibility, opts, true)
 
 	if features.EnableAmbientStatus {
