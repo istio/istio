@@ -1004,7 +1004,20 @@ func supportTunnel(b *EndpointBuilder, e *model.IstioEndpoint) bool {
 		return true
 	}
 
-	return e.CapturedByZtunnel
+	if e.CapturedByZtunnel {
+		return true
+	}
+
+	// The endpoint has no workload of its own to describe it (for example an EndpointSlice
+	// endpoint without a Pod), so ask the ambient index about the workload at its address.
+	if e.CaptureUnknown {
+		for _, addr := range e.Addresses {
+			if b.push.SupportsTunnel(e.Network, addr) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func getOutlierDetectionAndLoadBalancerSettings(
