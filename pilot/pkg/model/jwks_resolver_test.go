@@ -15,9 +15,11 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -642,6 +644,77 @@ func TestJwtRefreshIntervalRecoverFromInitialFailOnFirstHit(t *testing.T) {
 	}
 }
 
+func TestJwtPubKeyRecoversWithoutDiscoveryRequests(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		discovery     bool
+		failDiscovery bool
+		timeout       bool
+	}{
+		{name: "jwks unavailable"},
+		{name: "jwks timeout", timeout: true},
+		{name: "discovery unavailable", discovery: true, failDiscovery: true},
+		{name: "discovered jwks unavailable", discovery: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var recovered atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				discovery := req.URL.Path == openIDDiscoveryCfgURLSuffix
+				if discovery && !tt.failDiscovery {
+					_, _ = fmt.Fprintf(w, `{"jwks_uri":%q}`, "http://"+req.Host+"/keys")
+					return
+				}
+				if !recovered.Load() {
+					if tt.timeout {
+						<-req.Context().Done()
+						return
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if discovery {
+					_, _ = fmt.Fprintf(w, `{"jwks_uri":%q}`, "http://"+req.Host+"/keys")
+					return
+				}
+				_, _ = w.Write([]byte(test.JwtPubKey1))
+			}))
+			defer server.Close()
+
+			issuer, jwksURI := server.URL, server.URL+"/keys"
+			if tt.discovery {
+				jwksURI = ""
+			}
+			r := NewJwksResolver(time.Hour, time.Hour, 10*time.Millisecond, time.Millisecond)
+			defer r.Close()
+			updates := make(chan string, 1)
+			r.PushFunc = func() {
+				updates <- r.BuildLocalJwks(jwksURI, issuer, "", time.Second).LocalJwks.GetInlineString()
+			}
+
+			initial := r.BuildLocalJwks(jwksURI, issuer, "", 100*time.Millisecond)
+			if got := initial.LocalJwks.GetInlineString(); got != PublicOnlyJwks {
+				t.Fatal("expected fail-closed keys while the endpoint is unavailable")
+			}
+			retry.UntilOrFail(t, func() bool {
+				return atomic.LoadUint64(&r.refreshJobFetchFailedCount) > 0
+			}, retry.Timeout(time.Second))
+
+			recovered.Store(true)
+			select {
+			case got := <-updates:
+				if got != test.JwtPubKey1 {
+					t.Fatal("recovery push did not contain the current signing key")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("endpoint recovered, but the existing gateway received no recovery push")
+			}
+			if _, found := r.keyEntries.Load(jwtKey{issuer: issuer, jwksURI: jwksURI}); !found {
+				t.Fatal("recovery changed the cache key used by discovery requests")
+			}
+		})
+	}
+}
+
 func TestJwtRefreshIntervalRecoverFromFail(t *testing.T) {
 	defaultRefreshInterval := 50 * time.Millisecond
 	refreshIntervalOnFail := 2 * time.Millisecond
@@ -717,10 +790,11 @@ func TestJwtPubKeyMetric(t *testing.T) {
 
 func TestJwtPubKeyRefreshedWhenErrorsGettingOtherURLs(t *testing.T) {
 	refreshInterval := 50 * time.Millisecond
+	refreshIntervalOnFailure := 10 * time.Millisecond
 	r := NewJwksResolver(
 		JwtPubKeyEvictionDuration,
 		refreshInterval,
-		JwtPubKeyRefreshIntervalOnFailure,
+		refreshIntervalOnFailure,
 		time.Millisecond, /*RetryInterval*/
 	)
 	defer r.Close()
@@ -742,12 +816,14 @@ func TestJwtPubKeyRefreshedWhenErrorsGettingOtherURLs(t *testing.T) {
 	}
 
 	// Start a goroutine that requests an invalid URL repeatedly
-	goroutineCtx := t.Context()
+	goroutineCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
 	go func() {
-		for {
+		defer close(done)
+		for i := 0; ; i++ {
 			select {
-			case <-time.After(refreshInterval / 2):
-				invalidKey, err := r.GetPublicKey("", mockInvalidCertURL, testRequestTimeout)
+			case <-time.After(refreshIntervalOnFailure / 2):
+				invalidKey, err := r.GetPublicKey("", fmt.Sprintf("%s?request=%d", mockInvalidCertURL, i), testRequestTimeout)
 				if err == nil {
 					t.Logf("expected error for %q, but got key %q", mockInvalidCertURL, invalidKey)
 				}
@@ -755,6 +831,10 @@ func TestJwtPubKeyRefreshedWhenErrorsGettingOtherURLs(t *testing.T) {
 				return
 			}
 		}
+	}()
+	defer func() {
+		cancel()
+		<-done
 	}()
 
 	// Ensure that the good URL is still refreshed, and updated to JwtPubKey2.
