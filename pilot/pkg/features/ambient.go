@@ -108,6 +108,12 @@ var (
 			"Ensure ztunnel is 1.29 or above before enabling this feature. "+
 			"Older ztunnel will accept dry-run policies, but enforce them instead of only logging.")
 
+	EnableLegacyIstioMtlsTunnel = registerAmbient("AMBIENT_ENABLE_LEGACY_ISTIO_MTLS_TUNNEL", false, false,
+		"If enabled, workloads labeled with security.istio.io/tlsMode=istio that do not support HBONE are marked as "+
+			"legacy Istio mTLS in WDS, and ztunnel refuses direct sends to them instead of silently sending plaintext. "+
+			"Ensure all ztunnels support the LEGACY_ISTIO_MTLS tunnel protocol before enabling; "+
+			"older ztunnels reject such workloads and treat the destination as unknown (passthrough).")
+
 	HBONEInitialStreamWindowSize = func() *wrappers.UInt32Value {
 		v := registerAmbient(
 			"PILOT_HBONE_INITIAL_STREAM_WINDOW_SIZE",
