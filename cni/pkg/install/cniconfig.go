@@ -122,20 +122,9 @@ func writeCNIConfig(ctx context.Context, istioPlugin []byte, cfg *config.Install
 			}
 		}
 
-		mergedMap, err := insertCNIConfigMap(istioPlugin, existingMap)
+		mergedMap, err := chainedCNIConfigMap(cfg, istioPlugin, cniConfigFilepath, existingMap)
 		if err != nil {
 			return "", err
-		}
-		if primaryType, ok := existingMap["type"]; ok {
-			// Keep the name we wrote before (k8s-pod-network on older releases), since
-			// host-local stores leases per network name. Check both the in-place and
-			// istio-owned outputs so switching between modes doesn't rename it either.
-			for _, p := range previousChainedConfigPaths(cfg, cniConfigFilepath) {
-				if name := previousChainedNetworkName(p, primaryType); name != "" {
-					mergedMap["name"] = name
-					break
-				}
-			}
 		}
 		if istioPlugin, err = util.MarshalCNIConfig(mergedMap); err != nil {
 			return "", err
@@ -348,6 +337,29 @@ func removeIstioCNIFromPrimary(cniConfigFilepath string, fileMode os.FileMode) e
 	}
 	installLog.Infof("removed istio-cni plugin from primary CNI config %s", cniConfigFilepath)
 	return nil
+}
+
+// chainedCNIConfigMap returns the config istio-cni writes for the primary config at
+// primaryPath. Both writing and validation use it so they agree on the network name.
+func chainedCNIConfigMap(cfg *config.InstallConfig, istioPlugin []byte, primaryPath string, primary map[string]any) (map[string]any, error) {
+	merged, err := insertCNIConfigMap(istioPlugin, primary)
+	if err != nil {
+		return nil, err
+	}
+	primaryType, ok := primary["type"]
+	if !ok {
+		return merged, nil
+	}
+	// Keep the name we wrote before (k8s-pod-network on older releases), since
+	// host-local stores leases per network name. Check both the in-place and
+	// istio-owned outputs so switching between modes doesn't rename it either.
+	for _, p := range previousChainedConfigPaths(cfg, primaryPath) {
+		if name := previousChainedNetworkName(p, primaryType); name != "" {
+			merged["name"] = name
+			break
+		}
+	}
+	return merged, nil
 }
 
 // previousChainedConfigPaths lists the files istio-cni may have written for the primary
