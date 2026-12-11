@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+  - |
+    **Added** Istiod environment variables `PILOT_HBONE_INBOUND_INITIAL_STREAM_WINDOW_SIZE` and
+    `PILOT_HBONE_INBOUND_INITIAL_CONNECTION_WINDOW_SIZE` to configure the initial HTTP/2 windows
+    on incoming HBONE listeners for waypoints and ambient east-west gateways. The settings use
+    bytes and default to Envoy's built-in values when unset or set to zero.
