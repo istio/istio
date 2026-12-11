@@ -32,6 +32,7 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/tests/util/leak"
 )
 
 func createProxies(n int) []*Connection {
@@ -360,6 +361,283 @@ func TestDebounce(t *testing.T) {
 			wg.Wait()
 		})
 	}
+}
+
+// fastPushHarness drives debounce() with un-debounced EDS/WDS pushes and a fake pushFn that blocks until released,
+// so the coalescing behavior can be tested without relying on timing.
+type fastPushHarness struct {
+	t          *testing.T
+	updateCh   chan *model.PushRequest
+	stopCh     chan struct{}
+	updateSent *uatomic.Int64
+	done       chan struct{}
+
+	// started receives every request passed to pushFn, per lane.
+	started map[string]chan *model.PushRequest
+	// release unblocks one in-flight push, per lane.
+	release map[string]chan struct{}
+	// inFlight counts concurrent pushes, per lane.
+	inFlight map[string]*atomic.Int32
+}
+
+func laneOf(req *model.PushRequest) string {
+	if model.HasConfigsOfKind(req.ConfigsUpdated, kind.Address) {
+		return "wds"
+	}
+	return "eds"
+}
+
+func newFastPushHarness(t *testing.T) *fastPushHarness {
+	h := &fastPushHarness{
+		t:          t,
+		updateCh:   make(chan *model.PushRequest),
+		stopCh:     make(chan struct{}),
+		updateSent: uatomic.NewInt64(0),
+		done:       make(chan struct{}),
+		started:    map[string]chan *model.PushRequest{},
+		release:    map[string]chan struct{}{},
+		inFlight:   map[string]*atomic.Int32{},
+	}
+	for _, lane := range []string{"eds", "wds"} {
+		h.started[lane] = make(chan *model.PushRequest, 100)
+		h.release[lane] = make(chan struct{})
+		h.inFlight[lane] = &atomic.Int32{}
+	}
+	opts := DebounceOptions{
+		DebounceAfter:     time.Hour,
+		debounceMax:       time.Hour,
+		enableEDSDebounce: false,
+		enableWDSDebounce: false,
+	}
+	fakePush := func(req *model.PushRequest, initializePushContext bool) {
+		if initializePushContext {
+			t.Errorf("unexpected full push: %v", req.ConfigsUpdated)
+			return
+		}
+		lane := laneOf(req)
+		if lane == "eds" && !model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.Endpoints) {
+			t.Errorf("eds push contains non-endpoint configs: %v", req.ConfigsUpdated)
+		}
+		if n := h.inFlight[lane].Add(1); n > 1 {
+			t.Errorf("%d concurrent pushes on lane %s", n, lane)
+		}
+		h.started[lane] <- req
+		<-h.release[lane]
+		h.inFlight[lane].Add(-1)
+	}
+	go func() {
+		debounce(h.updateCh, h.stopCh, opts, fakePush, h.updateSent)
+		close(h.done)
+	}()
+	t.Cleanup(h.stop)
+	return h
+}
+
+func (h *fastPushHarness) send(k kind.Kind, names ...string) {
+	cfgs := sets.New[model.ConfigKey]()
+	for _, n := range names {
+		cfgs.Insert(model.ConfigKey{Kind: k, Name: n})
+	}
+	h.sendConfigs(cfgs)
+}
+
+func (h *fastPushHarness) sendConfigs(cfgs sets.Set[model.ConfigKey]) {
+	h.updateCh <- &model.PushRequest{
+		ConfigsUpdated: cfgs,
+		Reason:         model.NewReasonStats(model.EndpointUpdate),
+	}
+}
+
+// expectPush waits for the next push on lane to start and returns its request.
+func (h *fastPushHarness) expectPush(lane string) *model.PushRequest {
+	h.t.Helper()
+	select {
+	case req := <-h.started[lane]:
+		return req
+	case <-time.After(10 * time.Second):
+		h.t.Fatalf("timed out waiting for %s push", lane)
+		return nil
+	}
+}
+
+// expectNoPush asserts that no push starts on lane within a short wait. Only negative checks use a wait;
+// positive checks never rely on timing.
+func (h *fastPushHarness) expectNoPush(lane string) {
+	h.t.Helper()
+	select {
+	case req := <-h.started[lane]:
+		h.t.Fatalf("unexpected %s push: %v", lane, req.ConfigsUpdated)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func (h *fastPushHarness) releasePush(lane string) {
+	h.t.Helper()
+	select {
+	case h.release[lane] <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		h.t.Fatalf("timed out releasing %s push", lane)
+	}
+}
+
+func (h *fastPushHarness) expectUpdateSent(n int64) {
+	h.t.Helper()
+	retry.UntilSuccessOrFail(h.t, func() error {
+		if got := h.updateSent.Load(); got != n {
+			return fmt.Errorf("updateSent = %d, want %d", got, n)
+		}
+		return nil
+	}, retry.Timeout(10*time.Second), retry.Delay(time.Millisecond))
+}
+
+func (h *fastPushHarness) stop() {
+	select {
+	case <-h.stopCh:
+		return
+	default:
+	}
+	close(h.stopCh)
+	<-h.done
+	// Unblock any in-flight pushes so they can exit.
+	for _, lane := range []string{"eds", "wds"} {
+		close(h.release[lane])
+	}
+}
+
+func configNames(req *model.PushRequest) sets.String {
+	names := sets.New[string]()
+	for c := range req.ConfigsUpdated {
+		names.Insert(c.Name)
+	}
+	return names
+}
+
+func TestDebounceFastLane(t *testing.T) {
+	t.Run("first event pushes immediately", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "a")
+		req := h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("a"))
+		h.releasePush("eds")
+		h.expectUpdateSent(1)
+
+		// Once free, the next event also pushes immediately.
+		h.send(kind.Endpoints, "b")
+		req = h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("b"))
+		h.releasePush("eds")
+		h.expectUpdateSent(2)
+	})
+
+	t.Run("events during push are merged into one push", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "first")
+		h.expectPush("eds")
+
+		const n = 10
+		want := sets.New[string]()
+		for i := 0; i < n; i++ {
+			name := fmt.Sprintf("ep-%d", i)
+			want.Insert(name)
+			h.send(kind.Endpoints, name)
+		}
+		h.expectNoPush("eds")
+		h.expectUpdateSent(0)
+
+		h.releasePush("eds")
+		req := h.expectPush("eds")
+		assert.Equal(t, configNames(req), want)
+		assert.Equal(t, req.Reason[model.EndpointUpdate], n)
+		h.expectUpdateSent(1)
+
+		h.releasePush("eds")
+		h.expectUpdateSent(n + 1)
+		h.expectNoPush("eds")
+	})
+
+	t.Run("lanes are independent", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "ep-1")
+		h.expectPush("eds")
+
+		// A blocked EDS push does not hold back WDS.
+		h.send(kind.Address, "addr-1")
+		req := h.expectPush("wds")
+		assert.Equal(t, configNames(req), sets.New("addr-1"))
+
+		// Pending requests on each lane are not merged with each other.
+		h.send(kind.Endpoints, "ep-2")
+		h.send(kind.Address, "addr-2")
+		// Mixed requests contain an Address, so they go to the WDS lane.
+		h.sendConfigs(sets.New(
+			model.ConfigKey{Kind: kind.Endpoints, Name: "ep-mixed"},
+			model.ConfigKey{Kind: kind.Address, Name: "addr-mixed"},
+		))
+		h.expectNoPush("eds")
+		h.expectNoPush("wds")
+
+		h.releasePush("wds")
+		req = h.expectPush("wds")
+		assert.Equal(t, configNames(req), sets.New("addr-2", "ep-mixed", "addr-mixed"))
+		h.expectNoPush("eds")
+
+		h.releasePush("eds")
+		req = h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("ep-2"))
+		assert.Equal(t, model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.Endpoints), true)
+
+		h.releasePush("eds")
+		h.releasePush("wds")
+		h.expectUpdateSent(5)
+	})
+
+	t.Run("no concurrent pushes within a lane under churn", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		// Release pushes as fast as they start, while events keep arriving. The fake pushFn fails the test if
+		// two pushes on one lane overlap.
+		const n = 200
+		var pushes atomic.Int32
+		quit := make(chan struct{})
+		releaserDone := make(chan struct{})
+		go func() {
+			defer close(releaserDone)
+			for {
+				select {
+				case <-h.started["eds"]:
+					pushes.Add(1)
+					h.release["eds"] <- struct{}{}
+				case <-quit:
+					return
+				}
+			}
+		}()
+		for i := 0; i < n; i++ {
+			h.send(kind.Endpoints, fmt.Sprintf("ep-%d", i))
+		}
+		h.expectUpdateSent(n)
+		if p := pushes.Load(); p < 1 || p > n {
+			t.Fatalf("unexpected push count %d", p)
+		}
+		t.Logf("%d events coalesced into %d pushes", n, pushes.Load())
+		close(quit)
+		<-releaserDone
+	})
+
+	t.Run("shutdown with push in flight", func(t *testing.T) {
+		leak.Check(t)
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "a")
+		h.expectPush("eds")
+		h.send(kind.Address, "b")
+		h.expectPush("wds")
+		// Pending requests are dropped on shutdown.
+		h.send(kind.Endpoints, "c")
+		h.send(kind.Address, "d")
+		// stop closes stopCh, waits for debounce to return, then releases the in-flight pushes. They must be able
+		// to signal completion and exit even though nothing is reading freeCh anymore; leak.Check verifies it.
+		h.stop()
+		h.expectUpdateSent(2)
+	})
 }
 
 func TestShouldDebounce(t *testing.T) {
