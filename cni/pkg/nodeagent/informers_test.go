@@ -1330,6 +1330,62 @@ func TestInformerStillHandlesDeleteEventIfPodNotActuallyPresentAnymore(t *testin
 	fs.AssertExpectations(t)
 }
 
+func TestInformerDrainsTerminatingPods(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	terminating := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "test",
+			Namespace:         "test",
+			UID:               "12345",
+			Annotations:       map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+			DeletionTimestamp: &metav1.Time{Time: time.Now()},
+			Finalizers:        []string{"test"},
+		},
+		Spec: corev1.PodSpec{
+			NodeName: NodeName,
+		},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			Phase: corev1.PodRunning,
+		},
+	}
+	running := terminating.DeepCopy()
+	running.DeletionTimestamp = nil
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, terminating)
+	fs := &fakeServer{}
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	// The drain is called inline, so it is recorded in queue order ahead of any later delete.
+	fs.On("DrainPodInMesh", mock.Anything, mock.Anything).Return(nil)
+	assert.NoError(t, handlers.reconcilePod(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   running,
+		New:   terminating,
+	}))
+	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 1)
+
+	// The drain follows the pod's state, not the update that set its deletion timestamp: an update
+	// whose old pod was already terminating (as after an agent restart) drains too. The ztunnel
+	// server dedupes the repeat.
+	assert.NoError(t, handlers.reconcilePod(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   terminating,
+		New:   terminating,
+	}))
+	fs.AssertNumberOfCalls(t, "DrainPodInMesh", 2)
+}
+
 // setupHandlersWithFakeDataplane wires the informer handlers to talk directly to the
 // fakeServer mock instead of the real meshDataplane, so tests can assert on
 // SyncHostProbeIPSet. The queue is intentionally not started tests drive

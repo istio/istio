@@ -30,10 +30,15 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"istio.io/istio/pkg/monitoring"
+	"istio.io/istio/pkg/slices"
+	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/zdsapi"
 )
 
 var readWriteDeadline = 5 * time.Second
+
+// drainTimeout bounds how long a background drain waits for ztunnel to ack.
+var drainTimeout = 10 * time.Second
 
 var ztunnelConnected = monitoring.NewGauge("ztunnel_connected",
 	"number of connections to ztunnel")
@@ -41,6 +46,7 @@ var ztunnelConnected = monitoring.NewGauge("ztunnel_connected",
 type ZtunnelServer interface {
 	Run(ctx context.Context)
 	PodDeleted(ctx context.Context, uid string) error
+	PodDraining(ctx context.Context, uid string) error
 	PodAdded(ctx context.Context, pod *v1.Pod, netns Netns) error
 	Close() error
 }
@@ -59,7 +65,46 @@ To clean up stale ztunnels
 
 type connMgr struct {
 	connectionSet []ZtunnelConnection
-	mu            sync.Mutex
+	canDrain      map[ZtunnelConnection]bool
+	// draining holds the UIDs of pods told to drain, so a ztunnel that connects later is told too.
+	draining sets.String
+	mu       sync.Mutex
+}
+
+// markDraining records uid as draining and returns the connections to send the drain to now.
+// Connections that finish their hello later get it from drainingUIDs instead. A uid that is
+// already draining returns nothing: the connected ztunnels were told when it was first marked.
+func (c *connMgr) markDraining(uid string) []ZtunnelConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.draining.InsertContains(uid) {
+		return nil
+	}
+	return slices.Filter(c.connectionSet, func(conn ZtunnelConnection) bool {
+		return c.canDrain[conn]
+	})
+}
+
+func (c *connMgr) clearDraining(uid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.draining.Delete(uid)
+}
+
+// drainingUIDs returns the draining pods to replay to conn, or nil if conn cannot drain.
+func (c *connMgr) drainingUIDs(conn ZtunnelConnection) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.canDrain[conn] {
+		return nil
+	}
+	return sets.SortedList(c.draining)
+}
+
+func (c *connMgr) setCapabilities(conn ZtunnelConnection, capabilities []zdsapi.Capability) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.canDrain[conn] = slices.Contains(capabilities, zdsapi.Capability_DRAIN_WORKLOAD)
 }
 
 func (c *connMgr) addConn(conn ZtunnelConnection) {
@@ -99,7 +144,8 @@ func (c *connMgr) deleteConn(conn ZtunnelConnection) {
 		}
 	}
 	c.connectionSet = retainedConns
-	log.Infof("ztunnel disconnected, total connected %s", len(c.connectionSet))
+	delete(c.canDrain, conn)
+	log.Infof("ztunnel disconnected, total connected %d", len(c.connectionSet))
 	ztunnelConnected.RecordInt(int64(len(c.connectionSet)))
 }
 
@@ -181,9 +227,13 @@ func (z *ztunnelServer) handleConn(ctx context.Context, conn ZtunnelConnection) 
 		return err
 	}
 
-	log.WithLabels("version", m.Version).Infof("received hello from ztunnel")
+	log.WithLabels("version", m.Version, "capabilities", m.Capabilities).Infof("received hello from ztunnel")
+	z.conns.setCapabilities(conn, m.Capabilities)
 	log.Debug("sending snapshot to ztunnel")
 	if err := z.sendSnapshot(ctx, conn); err != nil {
+		return err
+	}
+	if err := z.sendDrains(conn); err != nil {
 		return err
 	}
 	for {
@@ -318,6 +368,29 @@ func (z *ztunnelServer) sendSnapshot(_ context.Context, conn ZtunnelConnection) 
 	return nil
 }
 
+// sendDrains replays drains for pods that started terminating before conn was ready.
+// A pod drained live in the meantime is sent twice; ztunnel treats a repeat drain as a no-op.
+func (z *ztunnelServer) sendDrains(conn ZtunnelConnection) error {
+	for _, uid := range z.conns.drainingUIDs(conn) {
+		log := log.WithLabels("uid", uid)
+		log.Debug("replaying drain to ztunnel")
+		resp, err := conn.SendMsgAndWaitForAck(&zdsapi.WorkloadRequest{
+			Payload: &zdsapi.WorkloadRequest_Drain{
+				Drain: &zdsapi.DrainWorkload{
+					Uid: uid,
+				},
+			},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if ackErr := resp.GetAck().GetError(); ackErr != "" {
+			log.Errorf("drain-workload: got ack error: %s", ackErr)
+		}
+	}
+	return nil
+}
+
 type updateResponse struct {
 	err  error
 	resp *zdsapi.WorkloadResponse
@@ -357,6 +430,7 @@ func (c *connMgr) snapshotConns() []ZtunnelConnection {
 // This is intentional, and critical to handle proper shutdown/reconnect
 // cycles.
 func (z *ztunnelServer) PodDeleted(ctx context.Context, uid string) error {
+	z.conns.clearDraining(uid)
 	r := &zdsapi.WorkloadRequest{
 		Payload: &zdsapi.WorkloadRequest_Del{
 			Del: &zdsapi.DelWorkload{
@@ -366,16 +440,56 @@ func (z *ztunnelServer) PodDeleted(ctx context.Context, uid string) error {
 	}
 
 	log.Debugf("sending delete pod to all ztunnels: %s %v", uid, r)
+	return broadcast(ctx, z.conns.snapshotConns(), r)
+}
 
-	var delErr []error
+// PodDraining is broadcast to all ztunnels, like PodDeleted, skipping those without DRAIN_WORKLOAD.
+// It is remembered until PodDeleted, and replayed to ztunnels that connect in the meantime.
+// Calling it again for a pod that is already draining sends nothing, so callers may call it
+// whenever they see a terminating pod.
+//
+// The pod is recorded as draining before this returns, so a PodDeleted that follows always
+// clears it. The send itself runs in the background, bounded by drainTimeout and ctx, and its
+// errors are only logged: a ztunnel that misses it gets it again when it reconnects.
+func (z *ztunnelServer) PodDraining(ctx context.Context, uid string) error {
+	conns := z.conns.markDraining(uid)
+	if len(conns) == 0 {
+		return nil
+	}
+	r := &zdsapi.WorkloadRequest{
+		Payload: &zdsapi.WorkloadRequest_Drain{
+			Drain: &zdsapi.DrainWorkload{
+				Uid: uid,
+			},
+		},
+	}
 
-	for _, conn := range z.conns.snapshotConns() {
+	log.Debugf("sending drain pod to all ztunnels: %s %v", uid, r)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, drainTimeout)
+		defer cancel()
+		if err := broadcast(ctx, conns, r); err != nil {
+			log.WithLabels("uid", uid).Warnf("failed to send drain to ztunnel: %v", err)
+		}
+	}()
+	return nil
+}
+
+func broadcast(ctx context.Context, conns []ZtunnelConnection, r *zdsapi.WorkloadRequest) error {
+	var errs []error
+	for _, conn := range conns {
 		log := log.WithLabels("conn_uuid", conn.UUID())
 		log.Debug("sending msg to connected ztunnel")
-		_, err := conn.Send(ctx, r, nil)
+		resp, err := conn.Send(ctx, r, nil)
 		if err != nil {
-			delErr = append(delErr, err)
+			errs = append(errs, err)
+		} else if ackErr := resp.GetAck().GetError(); ackErr != "" {
+			// Currently, ztunnel only responds with an ack error on unparsable messages
+			// It immediately disconnects afterwards, meaning we can't retry the error.
+			// If that behavior ever changes, this should be updated to actually propegate
+			// the error back to the caller.
+			log.Errorf("ztunnel responded with an ack error: %s", ackErr)
 		}
 	}
-	return errors.Join(delErr...)
+	return errors.Join(errs...)
 }
