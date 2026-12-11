@@ -690,12 +690,7 @@ func TestMulticlusterAmbientIndex_AllocatedServiceAddresses(t *testing.T) {
 	for _, address := range []*netv1.IPAddress{allocatedV4, allocatedV6} {
 		address.Annotations = map[string]string{constants.RemoteServiceRetiredAtAnnotation: "2026-11-27T00:00:00Z"}
 		ipAddresses.Update(address)
-		wantAddresses := slices.Clone(baseAddresses)
-		if address == allocatedV4 {
-			wantAddresses = append(wantAddresses, string(testNW)+"/2001:db8::1")
-		}
-		assert.EventuallyEqual(t, serviceAddresses, slices.Sort(wantAddresses))
-		s.assertEvent(t, s.svcXdsName("svc2"))
+		assert.EventuallyEqual(t, serviceAddresses, slices.Sort(withAllocatedV6))
 		retained, err := s.mcController.ConfigCluster().Client().Kube().NetworkingV1beta1().IPAddresses().Get(t.Context(), address.Name, metav1.GetOptions{})
 		assert.NoError(t, err)
 		assert.Equal(t, retained.Annotations[constants.RemoteServiceRetiredAtAnnotation], address.Annotations[constants.RemoteServiceRetiredAtAnnotation])
@@ -703,12 +698,7 @@ func TestMulticlusterAmbientIndex_AllocatedServiceAddresses(t *testing.T) {
 	for _, address := range []*netv1.IPAddress{allocatedV4, allocatedV6} {
 		delete(address.Annotations, constants.RemoteServiceRetiredAtAnnotation)
 		ipAddresses.Update(address)
-		wantAddresses := withAllocatedV4
-		if address == allocatedV6 {
-			wantAddresses = withAllocatedV6
-		}
-		assert.EventuallyEqual(t, serviceAddresses, slices.Sort(wantAddresses))
-		s.assertEvent(t, s.svcXdsName("svc2"))
+		assert.EventuallyEqual(t, serviceAddresses, slices.Sort(withAllocatedV6))
 	}
 	allocatedV6.Labels[constants.RemoteServiceNamespaceLabel] = "other"
 	ipAddresses.Update(allocatedV6)

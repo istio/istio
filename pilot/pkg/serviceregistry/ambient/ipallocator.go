@@ -33,7 +33,6 @@ import (
 	typednetworking "k8s.io/client-go/kubernetes/typed/networking/v1beta1"
 
 	"istio.io/api/label"
-	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/constants"
@@ -124,7 +123,14 @@ func (g GlobalService) String() string {
 	return fmt.Sprintf("%s/%s/%s", g.network, g.service.Namespace, g.service.Name)
 }
 
-func clusterGlobalServices(ctx krt.HandlerContext, cluster cluster.ID, clusterNetworkIndex krt.Index[cluster.ID, clusterNetwork], meshConfig krt.Singleton[MeshConfig], namespaces krt.Collection[*corev1.Namespace], svc *corev1.Service) *GlobalService {
+func clusterGlobalServices(
+	ctx krt.HandlerContext,
+	cluster cluster.ID,
+	clusterNetworkIndex krt.Index[cluster.ID, clusterNetwork],
+	meshConfig krt.Singleton[MeshConfig],
+	namespaces krt.Collection[*corev1.Namespace],
+	svc *corev1.Service,
+) *GlobalService {
 	serviceScope := model.Local
 	meshCfg := krt.FetchOne(ctx, meshConfig.AsCollection())
 	if meshCfg != nil {
@@ -142,7 +148,12 @@ func clusterGlobalServices(ctx krt.HandlerContext, cluster cluster.ID, clusterNe
 	}
 }
 
-func GlobalServicesCollection(mc *multicluster.Controller, meshConfig krt.Singleton[MeshConfig], clusterNetworks krt.Collection[clusterNetwork], opts krt.OptionsBuilder) krt.Collection[GlobalService] {
+func GlobalServicesCollection(
+	mc *multicluster.Controller,
+	meshConfig krt.Singleton[MeshConfig],
+	clusterNetworks krt.Collection[clusterNetwork],
+	opts krt.OptionsBuilder,
+) krt.Collection[GlobalService] {
 	clusterNetworkIndex := krt.NewIndex(clusterNetworks, "clusterNetworkIndex", func(o clusterNetwork) []cluster.ID {
 		return []cluster.ID{o.cluster}
 	})
@@ -303,8 +314,6 @@ type IPAllocator struct {
 	serviceAddressIndex   krt.Index[GlobalService, *networking.IPAddress]
 }
 
-type retiredIPAddressCleanup struct{}
-
 type serviceAllocation struct {
 	service types.NamespacedName
 	network network.ID
@@ -411,22 +420,8 @@ func (a *IPAllocator) Run(stop <-chan struct{}) {
 		}
 		a.usedAddresses[addr] = true
 	}
-	if features.AmbientRemoteServiceIPRetirementTimeout > 0 {
-		a.queue.Add(retiredIPAddressCleanup{})
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		go func() {
-			for {
-				select {
-				case <-ticker.C:
-					a.queue.Add(retiredIPAddressCleanup{})
-				case <-stop:
-					return
-				}
-			}
-		}()
-	}
-	ipalog.WithLabels("ipv4CIDRs", len(a.v4Allocator.cidrs), "ipv6CIDRs", len(a.v6Allocator.cidrs), "usedAddresses", len(a.usedAddresses)).Debug("starting IP allocator queue with warmed state")
+	ipalog.WithLabels("ipv4CIDRs", len(a.v4Allocator.cidrs), "ipv6CIDRs", len(a.v6Allocator.cidrs), "usedAddresses", len(a.usedAddresses)).
+		Debug("starting IP allocator queue with warmed state")
 	a.queue.Run(stop)
 	_ = a.queue.WaitForClose(0)
 }
@@ -462,8 +457,6 @@ func (a *IPAllocator) reconcile(item any) error {
 			}
 		}
 		return a.removeGlobalService(&service)
-	case retiredIPAddressCleanup:
-		a.cleanupRetiredIPAddresses()
 	case *[]krt.Event[GlobalService]:
 		a.handleGlobalServiceEvents(*events)
 	case *[]krt.Event[*networking.ServiceCIDR]:
@@ -487,67 +480,6 @@ func (a *IPAllocator) enqueueServices() {
 	// are still pending allocation.
 	for _, service := range a.globalServices.List() {
 		a.queue.Add(serviceAllocation{service: service.service, network: service.network})
-	}
-}
-
-func (a *IPAllocator) cleanupRetiredIPAddresses() {
-	timeout := features.AmbientRemoteServiceIPRetirementTimeout
-	if timeout <= 0 {
-		return
-	}
-	cutoff := time.Now().UTC().Add(-timeout)
-	for _, cached := range a.ipAddressCollection.List() {
-		if cached.Labels[networking.LabelManagedBy] != "remote-service-controller.istio.io" {
-			continue
-		}
-		timestamp := cached.Annotations[constants.RemoteServiceRetiredAtAnnotation]
-		if timestamp == "" {
-			continue
-		}
-		retiredAt, err := time.Parse(time.RFC3339, timestamp)
-		if err != nil {
-			ipalog.Warnf("cannot expire IPAddress %s: invalid retirement timestamp %q: %v", cached.Name, timestamp, err)
-			continue
-		}
-		if retiredAt.After(cutoff) {
-			continue
-		}
-		address, err := a.ipAddressClient.Get(context.Background(), cached.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			ipalog.Warnf("failed to check retired IPAddress %s before deletion: %v", cached.Name, err)
-			continue
-		}
-		if address.UID != cached.UID || address.Labels[networking.LabelManagedBy] != "remote-service-controller.istio.io" ||
-			address.Annotations[constants.RemoteServiceRetiredAtAnnotation] != timestamp {
-			continue
-		}
-		needed := false
-		for _, service := range a.globalServices.List() {
-			if service.serviceScope == model.Global &&
-				service.service.Namespace == address.Labels[constants.RemoteServiceNamespaceLabel] &&
-				service.service.Name == address.Labels[constants.RemoteServiceNameLabel] &&
-				string(service.network) == address.Labels[constants.RemoteServiceNetworkLabel] {
-				needed = true
-				break
-			}
-		}
-		if needed {
-			continue
-		}
-		err = a.ipAddressClient.Delete(context.Background(), address.Name, metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{
-				UID:             ptr.Of(address.UID),
-				ResourceVersion: ptr.Of(address.ResourceVersion),
-			},
-		})
-		if err != nil && !apierrors.IsNotFound(err) {
-			ipalog.Warnf("failed to delete expired retired IPAddress %s: %v", address.Name, err)
-			continue
-		}
-		ipalog.WithLabels("address", address.Name, "retiredAt", timestamp).Debug("deleted expired retired IPAddress")
 	}
 }
 
@@ -790,21 +722,4 @@ func (a *IPAllocator) allocate(g *GlobalService, currentIPs []networking.IPAddre
 		}
 	}
 	return result
-}
-
-func (a *IPAllocator) release(g *GlobalService) {
-	ipaddrs := a.serviceAddressIndex.Lookup(*g)
-	if len(ipaddrs) == 0 {
-		return
-	}
-	for _, ipaddr := range ipaddrs {
-		addr, e := netip.ParseAddr(ipaddr.Name)
-		if e != nil || !addr.IsValid() {
-			continue
-		}
-		if err := a.ipAddressWriter.Delete(ipaddr.Name, ""); err != nil && !apierrors.IsNotFound(err) {
-			ipalog.Warnf("failed to delete IPAddress %s: %v", ipaddr.Name, err)
-			continue
-		}
-	}
 }

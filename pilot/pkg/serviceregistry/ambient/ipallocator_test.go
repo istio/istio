@@ -16,7 +16,6 @@ package ambient
 
 import (
 	"context"
-	"fmt"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,6 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	meshapi "istio.io/api/mesh/v1alpha1"
-	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/constants"
@@ -341,85 +339,6 @@ func TestIPAllocatorRetryCurrentState(t *testing.T) {
 				}
 				assert.Equal(t, len(addresses.Items), 1)
 				assert.Equal(t, addresses.Items[0].Annotations[constants.RemoteServiceRetiredAtAnnotation] != "", tt.wantRetired)
-			}
-		})
-	}
-}
-
-func TestIPAllocatorCleanupRetired(t *testing.T) {
-	expired := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
-	recent := time.Now().UTC().Format(time.RFC3339)
-	service := GlobalService{
-		service: types.NamespacedName{Namespace: "default", Name: "httpbin"},
-		cluster: "remote-cluster", network: "remote-network", serviceScope: model.Global,
-	}
-	for _, tt := range []struct {
-		name        string
-		timeout     time.Duration
-		timestamp   string
-		unmanaged   bool
-		reactivated bool
-		remaining   []GlobalService
-		deleteError error
-		wantDeleted bool
-	}{
-		{name: "expired", timeout: time.Hour, timestamp: expired, wantDeleted: true},
-		{name: "still quarantined", timeout: time.Hour, timestamp: recent},
-		{name: "disabled", timestamp: expired},
-		{name: "negative timeout disables cleanup", timeout: -time.Hour, timestamp: expired},
-		{name: "active", timeout: time.Hour},
-		{name: "invalid timestamp", timeout: time.Hour, timestamp: "invalid"},
-		{name: "unmanaged", timeout: time.Hour, timestamp: expired, unmanaged: true},
-		{name: "reactivated since cache update", timeout: time.Hour, timestamp: expired, reactivated: true},
-		{name: "still needed by a global definition", timeout: time.Hour, timestamp: expired, remaining: []GlobalService{service}},
-		{
-			name: "delete conflict", timeout: time.Hour, timestamp: expired,
-			deleteError: apierrors.NewConflict(networking.Resource("ipaddresses"), "10.0.0.42", fmt.Errorf("resource version changed")),
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			test.SetForTest(t, &features.AmbientRemoteServiceIPRetirementTimeout, tt.timeout)
-			stop := test.NewStop(t)
-			address := &networking.IPAddress{ObjectMeta: metav1.ObjectMeta{
-				Name: "10.0.0.42", UID: "allocation", ResourceVersion: "1",
-				Labels: map[string]string{
-					networking.LabelManagedBy:             "remote-service-controller.istio.io",
-					constants.RemoteServiceNamespaceLabel: service.service.Namespace,
-					constants.RemoteServiceNameLabel:      service.service.Name,
-					constants.RemoteServiceNetworkLabel:   string(service.network),
-				},
-				Annotations: map[string]string{constants.RemoteServiceRetiredAtAnnotation: tt.timestamp},
-			}}
-			if tt.unmanaged {
-				address.Labels[networking.LabelManagedBy] = "another-controller"
-			}
-			current := address.DeepCopy()
-			if tt.reactivated {
-				delete(current.Annotations, constants.RemoteServiceRetiredAtAnnotation)
-				current.ResourceVersion = "2"
-			}
-			client := kube.NewFakeClient(current)
-			t.Cleanup(client.Shutdown)
-			fake := client.Kube().(*clientfake.Clientset)
-			if tt.deleteError != nil {
-				fake.PrependReactor("delete", "ipaddresses", func(clienttesting.Action) (bool, runtime.Object, error) {
-					return true, nil, tt.deleteError
-				})
-			}
-			ipallocator := &IPAllocator{
-				ipAddressCollection: krt.NewStaticCollection(nil, []*networking.IPAddress{address}, krt.WithStop(stop)),
-				ipAddressClient:     client.Kube().NetworkingV1beta1().IPAddresses(),
-				globalServices:      krt.NewStaticCollection(nil, tt.remaining, krt.WithStop(stop)),
-			}
-			assert.NoError(t, ipallocator.reconcile(retiredIPAddressCleanup{}))
-			_, err := ipallocator.ipAddressClient.Get(context.Background(), address.Name, metav1.GetOptions{})
-			assert.Equal(t, apierrors.IsNotFound(err), tt.wantDeleted)
-			for _, action := range fake.Actions() {
-				if action.GetVerb() == "delete" {
-					preconditions := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
-					assert.Equal(t, preconditions.UID, &current.UID)
-					assert.Equal(t, preconditions.ResourceVersion, &current.ResourceVersion)
-				}
 			}
 		})
 	}
