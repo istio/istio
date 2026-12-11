@@ -326,3 +326,59 @@ spec:
 		},
 	})
 }
+
+func TestGatewayCDSPushOnGatewayUpdate(t *testing.T) {
+	gw1 := config.Config{
+		Meta: config.Meta{
+			GroupVersionKind: gvk.Gateway,
+			Name:             "gw1",
+			Namespace:        "default",
+		},
+		Spec: &networking.Gateway{
+			Selector: map[string]string{"app": "ingressgateway"},
+			Servers: []*networking.Server{{
+				Port:  &networking.Port{Number: 80, Name: "http", Protocol: "HTTP"},
+				Hosts: []string{"a.example.com"},
+			}},
+		},
+	}
+
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		Configs: []config.Config{gw1},
+	})
+	ads := s.ConnectADS().
+		WithType(v3.ClusterType).
+		WithID("router~1.1.1.1~ingressgateway.default~default.svc.cluster.local").
+		WithMetadata(model.NodeMetadata{
+			Labels: map[string]string{"app": "ingressgateway"},
+		})
+	ads.RequestResponseAck(t, nil)
+
+	// Editing only the existing Gateway's hosts does not affect clusters, so CDS is skipped.
+	gw1Updated := gw1.DeepCopy()
+	gw1Updated.Spec.(*networking.Gateway).Servers[0].Hosts = []string{"a.example.com", "b.example.com"}
+	if _, err := s.Store().Update(gw1Updated); err != nil {
+		t.Fatal(err)
+	}
+	ads.ExpectNoResponse(t)
+
+	// Adding a second Gateway selecting the same proxy changes GatewayNames and triggers CDS.
+	gw2 := config.Config{
+		Meta: config.Meta{
+			GroupVersionKind: gvk.Gateway,
+			Name:             "gw2",
+			Namespace:        "default",
+		},
+		Spec: &networking.Gateway{
+			Selector: map[string]string{"app": "ingressgateway"},
+			Servers: []*networking.Server{{
+				Port:  &networking.Port{Number: 8080, Name: "http-2", Protocol: "HTTP"},
+				Hosts: []string{"c.example.com"},
+			}},
+		},
+	}
+	if _, err := s.Store().Create(gw2); err != nil {
+		t.Fatal(err)
+	}
+	ads.ExpectResponse(t)
+}

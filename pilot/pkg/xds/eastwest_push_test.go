@@ -24,9 +24,9 @@ import (
 	"istio.io/istio/pkg/util/sets"
 )
 
-// TestAmbientEastWestGatewayPushOnGatewayChange verifies that Gateway changes, which routers never skip,
-// are also not skipped for ambient east-west gateways: their passthrough listeners and SNI-DNAT clusters
-// are built from the merged Gateway resources.
+// TestAmbientEastWestGatewayPushOnGatewayChange verifies that Gateway changes for ambient east-west
+// gateways follow router semantics: LDS is always pushed, while CDS is pushed only when gateway state
+// relevant to clusters (such as AUTO_PASSTHROUGH or gateway names) changed relative to PrevMergedGateway.
 func TestAmbientEastWestGatewayPushOnGatewayChange(t *testing.T) {
 	req := &model.PushRequest{
 		ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.Gateway, Name: "eastwestgateway", Namespace: "istio-system"}),
@@ -34,19 +34,39 @@ func TestAmbientEastWestGatewayPushOnGatewayChange(t *testing.T) {
 		Push:           &model.PushContext{},
 	}
 	cases := []struct {
-		name   string
-		labels map[string]string
-		want   bool
+		name    string
+		labels  map[string]string
+		merged  *model.MergedGateway
+		prev    *model.PrevMergedGateway
+		wantLDS bool
+		wantCDS bool
 	}{
 		{
-			name:   "ambient east-west gateway",
-			labels: map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel},
-			want:   true,
+			name:    "ambient east-west gateway",
+			labels:  map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel},
+			merged:  &model.MergedGateway{},
+			prev:    &model.PrevMergedGateway{},
+			wantLDS: true,
+			wantCDS: false,
 		},
 		{
-			name:   "regular waypoint",
-			labels: map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayMeshControllerLabel},
-			want:   false,
+			name:   "ambient east-west gateway changed",
+			labels: map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel},
+			merged: &model.MergedGateway{
+				ContainsAutoPassthroughGateways: true,
+				GatewayNames:                    []string{"istio-system/eastwestgateway"},
+			},
+			prev:    &model.PrevMergedGateway{},
+			wantLDS: true,
+			wantCDS: true,
+		},
+		{
+			name:    "regular waypoint",
+			labels:  map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayMeshControllerLabel},
+			merged:  &model.MergedGateway{},
+			prev:    &model.PrevMergedGateway{},
+			wantLDS: false,
+			wantCDS: false,
 		},
 	}
 	for _, tt := range cases {
@@ -57,14 +77,14 @@ func TestAmbientEastWestGatewayPushOnGatewayChange(t *testing.T) {
 				ID:                "eastwestgateway.istio-system",
 				Labels:            tt.labels,
 				Metadata:          &model.NodeMetadata{},
-				MergedGateway:     &model.MergedGateway{},
-				PrevMergedGateway: &model.PrevMergedGateway{},
+				MergedGateway:     tt.merged,
+				PrevMergedGateway: tt.prev,
 			}
-			if got := ldsNeedsPush(proxy, req); got != tt.want {
-				t.Errorf("ldsNeedsPush() = %v, want %v", got, tt.want)
+			if got := ldsNeedsPush(proxy, req); got != tt.wantLDS {
+				t.Errorf("ldsNeedsPush() = %v, want %v", got, tt.wantLDS)
 			}
-			if _, got := cdsNeedsPush(req, proxy); got != tt.want {
-				t.Errorf("cdsNeedsPush() = %v, want %v", got, tt.want)
+			if _, got := cdsNeedsPush(req, proxy); got != tt.wantCDS {
+				t.Errorf("cdsNeedsPush() = %v, want %v", got, tt.wantCDS)
 			}
 		})
 	}

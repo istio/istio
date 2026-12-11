@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** redundant full CDS pushes to gateways on `Gateway` updates that do not change cluster-relevant gateway state, preserving Delta CDS for coalesced updates.

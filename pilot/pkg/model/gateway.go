@@ -123,6 +123,13 @@ func (g *MergedGateway) HasAutoPassthroughGateways() bool {
 	return false
 }
 
+func (g *MergedGateway) HasIstioMutualTLSGatewayServer() bool {
+	if g != nil {
+		return g.ContainsIstioMutualTLSGatewayServer
+	}
+	return false
+}
+
 // GetGatewayNames returns the sorted, deduplicated namespace/name gateway names, or nil without a merged gateway.
 func (g *MergedGateway) GetGatewayNames() []string {
 	if g != nil {
@@ -148,15 +155,23 @@ func NewGatewayScopeKey(proxyType NodeType, namespace string, gateways []string)
 
 // PrevMergedGateway describes previous state of the gateway relevant to CDS and EDS.
 type PrevMergedGateway struct {
-	ContainsAutoPassthroughGateways bool
-	AutoPassthroughSNIHosts         sets.Set[string]
-	GatewayNames                    []string
-	BackendClientCredential         string
+	ContainsAutoPassthroughGateways     bool
+	ContainsIstioMutualTLSGatewayServer bool
+	AutoPassthroughSNIHosts             sets.Set[string]
+	GatewayNames                        []string
+	BackendClientCredential             string
 }
 
 func (g *PrevMergedGateway) HasAutoPassthroughGateway() bool {
 	if g != nil {
 		return g.ContainsAutoPassthroughGateways
+	}
+	return false
+}
+
+func (g *PrevMergedGateway) HasIstioMutualTLSGatewayServer() bool {
+	if g != nil {
+		return g.ContainsIstioMutualTLSGatewayServer
 	}
 	return false
 }

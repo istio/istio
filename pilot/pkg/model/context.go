@@ -601,10 +601,11 @@ func (node *Proxy) SetGatewaysForProxy(ps *PushContext) {
 	}
 	node.MergedGateway = ps.mergeGateways(node)
 	node.PrevMergedGateway = &PrevMergedGateway{
-		ContainsAutoPassthroughGateways: prevMergedGateway.ContainsAutoPassthroughGateways,
-		AutoPassthroughSNIHosts:         prevMergedGateway.GetAutoPassthroughGatewaySNIHosts(),
-		GatewayNames:                    prevMergedGateway.GatewayNames,
-		BackendClientCredential:         prevMergedGateway.BackendClientCredential,
+		ContainsAutoPassthroughGateways:     prevMergedGateway.ContainsAutoPassthroughGateways,
+		ContainsIstioMutualTLSGatewayServer: prevMergedGateway.ContainsIstioMutualTLSGatewayServer,
+		AutoPassthroughSNIHosts:             prevMergedGateway.GetAutoPassthroughGatewaySNIHosts(),
+		GatewayNames:                        prevMergedGateway.GatewayNames,
+		BackendClientCredential:             prevMergedGateway.BackendClientCredential,
 	}
 }
 
