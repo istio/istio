@@ -207,6 +207,28 @@ var (
 		"The CIDR range/prefix to use for auto-allocated IPv6 addresses. "+
 			"This should be a private range, and not conflict with any other IPs in the cluster.").Get()
 
+	EnableCrossFamilyServiceAddress = env.Register(
+		"PILOT_ENABLE_CROSS_FAMILY_SERVICE_ADDRESS",
+		false,
+		"If enabled, a single-stack proxy can reach a Kubernetes Service whose ClusterIPs are all in the other IP family, "+
+			"as happens when it only exists in clusters of that family. The proxy is given a ClusterIP in its own family "+
+			"from another cluster if there is one, and otherwise a stand-in address that only proxies with DNS capture "+
+			"and address auto-allocation enabled can use.").Get()
+
+	CrossFamilyServiceAddressIPv4Prefix = env.Register(
+		"PILOT_CROSS_FAMILY_SERVICE_ADDRESS_IPV4_PREFIX",
+		"244.0.0.0/6",
+		"The CIDR range/prefix that IPv4 stand-in addresses are taken from when PILOT_ENABLE_CROSS_FAMILY_SERVICE_ADDRESS is enabled. "+
+			"It must not overlap any other address in use, including PILOT_IP_AUTOALLOCATE_IPV4_PREFIX. "+
+			"An empty value disables IPv4 stand-in addresses.").Get()
+
+	CrossFamilyServiceAddressIPv6Prefix = env.Register(
+		"PILOT_CROSS_FAMILY_SERVICE_ADDRESS_IPV6_PREFIX",
+		"2001:2:0:f0f1::/64",
+		"The CIDR range/prefix that IPv6 stand-in addresses are taken from when PILOT_ENABLE_CROSS_FAMILY_SERVICE_ADDRESS is enabled. "+
+			"It must not overlap any other address in use. The default lies far inside PILOT_IP_AUTOALLOCATE_IPV6_PREFIX, "+
+			"which is allocated from its start. An empty value disables IPv6 stand-in addresses.").Get()
+
 	// EnableUnsafeAssertions enables runtime checks to test assertions in our code. This should never be enabled in
 	// production; when assertions fail Istio will panic.
 	EnableUnsafeAssertions = env.Register(

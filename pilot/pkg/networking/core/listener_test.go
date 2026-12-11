@@ -17,6 +17,7 @@ package core
 import (
 	"fmt"
 	"log"
+	"net/netip"
 	"reflect"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pilot/test/xdstest"
+	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
@@ -3934,6 +3936,123 @@ func TestOutboundListenerConfig_WithAutoAllocatedAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOutboundListenerConfig_WithCrossFamilyAddress verifies that a single-stack proxy can resolve and reach a
+// Kubernetes Service that only exists in a cluster of the other IP family. The proxy's DNS and its TCP
+// listener must agree on the stand-in address: an address that resolves but has no listener, or the other
+// way round, is of no use.
+func TestOutboundListenerConfig_WithCrossFamilyAddress(t *testing.T) {
+	const (
+		tcpPort     = 9000
+		v4ClusterIP = "10.96.0.50"
+		v6ClusterIP = "fd00:10:96::50"
+		v4Proxy     = "10.1.0.9"
+		v6Proxy     = "fd00:10:1::9"
+	)
+	remoteService := func(name, clusterIP string) *model.Service {
+		return &model.Service{
+			Hostname:       host.Name(name + ".ns.svc.cluster.local"),
+			DefaultAddress: clusterIP,
+			ClusterVIPs:    model.AddressMap{Addresses: map[cluster.ID][]string{"remote": {clusterIP}}},
+			Ports:          model.PortList{&model.Port{Name: "tcp", Port: tcpPort, Protocol: protocol.TCP}},
+			Resolution:     model.ClientSideLB,
+			Attributes:     model.ServiceAttributes{Name: name, Namespace: "ns", ServiceRegistry: provider.Kubernetes},
+		}
+	}
+	v4Only := remoteService("v4-only", v4ClusterIP)
+	v6Only := remoteService("v6-only", v6ClusterIP)
+
+	newProxy := func(cg *ConfigGenTest, ip string, dnsCapture bool) *model.Proxy {
+		return cg.SetupProxy(&model.Proxy{
+			IPAddresses:     []string{ip},
+			ConfigNamespace: "ns",
+			Metadata:        &model.NodeMetadata{ClusterID: "local", DNSCapture: model.StringBool(dnsCapture)},
+		})
+	}
+	// dnsAddresses returns what the proxy's DNS answers for the Service.
+	dnsAddresses := func(cg *ConfigGenTest, proxy *model.Proxy, svc *model.Service) []string {
+		return cg.ConfigGen.BuildNameTable(proxy, cg.PushContext()).GetTable()[string(svc.Hostname)].GetIps()
+	}
+	// listenerAddresses returns the addresses of the proxy's outbound listeners on the Service port.
+	listenerAddresses := func(cg *ConfigGenTest, proxy *model.Proxy) []string {
+		var out []string
+		for _, l := range cg.Listeners(proxy) {
+			if l.GetTrafficDirection().String() != "OUTBOUND" {
+				continue
+			}
+			for _, a := range append([]*listener.AdditionalAddress{{Address: l.GetAddress()}}, l.GetAdditionalAddresses()...) {
+				if sa := a.GetAddress().GetSocketAddress(); sa.GetPortValue() == tcpPort {
+					out = append(out, sa.GetAddress())
+				}
+			}
+		}
+		return slices.Sort(out)
+	}
+
+	t.Run("enabled", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableCrossFamilyServiceAddress, true)
+		cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{v4Only, v6Only}})
+
+		cases := []struct {
+			name    string
+			proxyIP string
+			// standIn is the Service the proxy needs a stand-in for, real the one it can use as it is.
+			standIn      *model.Service
+			standInRange string
+			real         *model.Service
+			realAddress  string
+		}{
+			{
+				name:         "IPv4 proxy",
+				proxyIP:      v4Proxy,
+				standIn:      v6Only,
+				standInRange: features.CrossFamilyServiceAddressIPv4Prefix,
+				real:         v4Only,
+				realAddress:  v4ClusterIP,
+			},
+			{
+				name:         "IPv6 proxy",
+				proxyIP:      v6Proxy,
+				standIn:      v4Only,
+				standInRange: features.CrossFamilyServiceAddressIPv6Prefix,
+				real:         v6Only,
+				realAddress:  v6ClusterIP,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				proxy := newProxy(cg, tc.proxyIP, true)
+
+				ips := dnsAddresses(cg, proxy, tc.standIn)
+				if len(ips) != 1 {
+					t.Fatalf("expected one DNS address for %s, got %v", tc.standIn.Hostname, ips)
+				}
+				addr, err := netip.ParseAddr(ips[0])
+				if err != nil || !netip.MustParsePrefix(tc.standInRange).Contains(addr) {
+					t.Fatalf("expected a stand-in address in %s, got %v", tc.standInRange, ips)
+				}
+				assert.Equal(t, dnsAddresses(cg, proxy, tc.real), []string{tc.realAddress})
+
+				// One listener per Service, on the addresses DNS hands out.
+				assert.Equal(t, listenerAddresses(cg, proxy), slices.Sort([]string{ips[0], tc.realAddress}))
+			})
+		}
+
+		t.Run("without DNS capture", func(t *testing.T) {
+			// The application cannot learn a stand-in, so none is used. The listener stays on the
+			// address it has without the feature.
+			proxy := newProxy(cg, v4Proxy, false)
+			assert.Equal(t, listenerAddresses(cg, proxy), slices.Sort([]string{v4ClusterIP, v6ClusterIP}))
+		})
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{v4Only, v6Only}})
+		proxy := newProxy(cg, v4Proxy, true)
+		assert.Equal(t, dnsAddresses(cg, proxy, v6Only), nil)
+		assert.Equal(t, listenerAddresses(cg, proxy), slices.Sort([]string{v4ClusterIP, v6ClusterIP}))
+	})
 }
 
 func TestListenerTransportSocketConnectTimeoutForSidecar(t *testing.T) {
