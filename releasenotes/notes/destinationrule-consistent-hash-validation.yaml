@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** `DestinationRule` `consistentHash` hash keys that Envoy rejects being accepted by istiod and then
+    breaking the route configuration of every proxy that received the route. An empty `httpHeaderName` or
+    `httpQueryParameterName`, an `httpHeaderName` containing NUL, CR or LF, and cookie attribute names and values
+    that contain those characters or exceed 16384 bytes are now rejected at admission.
