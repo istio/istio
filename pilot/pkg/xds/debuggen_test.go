@@ -56,6 +56,7 @@ func TestDebugGenRejectsMalformedResourceName(t *testing.T) {
 }
 
 func TestDebugGenAllowlistedNamespace(t *testing.T) {
+	test.SetForTest(t, &features.EnableDebugEndpointAuth, true)
 	test.SetForTest(t, &features.DebugEndpointAuthAllowedNamespaces, sets.New("allowed-ns"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/", func(w http.ResponseWriter, r *http.Request) {
@@ -72,4 +73,23 @@ func TestDebugGenAllowlistedNamespace(t *testing.T) {
 			t.Errorf("namespace %s: err=%v, wantErr=%v", ns, err, wantErr)
 		}
 	}
+}
+
+func TestDebugGenAuthDisabled(t *testing.T) {
+	test.SetForTest(t, &features.EnableDebugEndpointAuth, false)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{})
+	gen := xds.NewDebugGen(s.Discovery, "istio-system", mux)
+
+	proxy := &model.Proxy{ID: "p.denied-ns", VerifiedIdentity: &spiffe.Identity{Namespace: "denied-ns"}}
+	w := &model.WatchedResource{TypeUrl: v3.DebugType, ResourceNames: sets.New("syncz")}
+	_, _, err := gen.Generate(proxy, w, nil)
+	assert.NoError(t, err)
+}
+
+func TestDebugEndpointAuthAllowedNamespacesSkipsEmpty(t *testing.T) {
+	assert.Equal(t, features.DebugEndpointAuthAllowedNamespaces.Contains(""), false)
 }
