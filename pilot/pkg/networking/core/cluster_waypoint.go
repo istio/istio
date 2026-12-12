@@ -207,7 +207,7 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 		// or h2 upgrade
 		connectionPool.Http = nil
 		cb.applyConnectionPool(mesh, localCluster, connectionPool, retryBudget)
-		applyOutlierDetection(nil, localCluster.cluster, outlierDetection)
+		applyOutlierDetection(svc, localCluster.cluster, outlierDetection)
 		applyLoadBalancer(svc, localCluster.cluster, loadBalancer, &port, cb.locality, cb.proxyLabels, mesh, nil, cb.proxyType, cb.proxyID, false)
 
 		// TODO: Decide if we want to support this
@@ -225,7 +225,7 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 	// For these policies, we have the standard logic apply
 	cb.applyConnectionPool(mesh, localCluster, connectionPool, retryBudget)
 	cb.applyH2Upgrade(localCluster, &port, mesh, connectionPool)
-	applyOutlierDetection(nil, localCluster.cluster, outlierDetection)
+	applyOutlierDetection(svc, localCluster.cluster, outlierDetection)
 
 	// Unless the svc resolution type is DynamicDNS, we apply the LB settings
 	if svc.Resolution != model.DynamicDNS {
