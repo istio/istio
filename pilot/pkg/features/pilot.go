@@ -112,9 +112,15 @@ var (
 		v := env.Register(
 			"DEBUG_ENDPOINT_AUTH_ALLOWED_NAMESPACES",
 			"",
-			"Comma separated list of namespaces to allow access to debug endpoints. Only used if ENABLE_DEBUG_ENDPOINT_AUTH is enabled. The system namespace"+
+			"Comma separated list of namespaces to allow access to debug endpoints. Only used if ENABLE_DEBUG_ENDPOINT_AUTH is enabled. The system namespace "+
 				"is always authorized.").Get()
-		return sets.New(strings.Split(v, ",")...)
+		allowed := sets.New[string]()
+		for _, ns := range strings.Split(v, ",") {
+			if ns = strings.TrimSpace(ns); ns != "" {
+				allowed.Insert(ns)
+			}
+		}
+		return allowed
 	}()
 
 	EnableServiceEntrySelectPods = env.Register("PILOT_ENABLE_SERVICEENTRY_SELECT_PODS", true,
