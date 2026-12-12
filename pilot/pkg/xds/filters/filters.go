@@ -420,6 +420,21 @@ var (
 		},
 	}
 
+	// HeadlessHBONEOriginalDstFilter records the address that the application dialed, so that the connect_originate
+	// internal listener can tunnel to it. Sidecars add it to the outbound TCP filter chains of headless Kubernetes
+	// services when PILOT_ENABLE_HEADLESS_HBONE_SEND is enabled. ONCE is enough: connect_originate is the next hop,
+	// as for ConnectAuthorityNetworkFilter on waypoints. See https://github.com/istio/istio/issues/54921.
+	HeadlessHBONEOriginalDstFilter = &listener.Filter{
+		Name: "headless_hbone_original_dst",
+		ConfigType: &listener.Filter_TypedConfig{
+			TypedConfig: protoconv.MessageToAny(&sfsnetwork.Config{
+				OnNewConnection: []*sfsvalue.FilterStateValue{
+					sharedFilterStateValue(OriginalDstFilterStateKey, "", "%DOWNSTREAM_LOCAL_ADDRESS%"),
+				},
+			}),
+		},
+	}
+
 	// WaypointXFCCClientIdentityFilter synthesizes an x-forwarded-client-cert header
 	// on the waypoint main_internal HCM, populated from the ztunnel-provided source
 	// workload identity kept in filter state. mTLS is terminated on the outer

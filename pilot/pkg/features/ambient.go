@@ -53,6 +53,14 @@ var (
 		false, false,
 		"If enabled, HBONE will be preferred when sending to destinations. ")
 
+	// See https://github.com/istio/istio/issues/54921.
+	EnableHeadlessHBONESend = registerAmbient(
+		"PILOT_ENABLE_HEADLESS_HBONE_SEND",
+		false, false,
+		"If enabled, sidecars send HBONE to the pods of a headless Kubernetes Service on TCP ports when the Service "+
+			"has the annotation networking.istio.io/headless-transport: hbone. Every pod must accept HBONE. "+
+			"This is for a sidecar to ambient migration of a StatefulSet.")
+
 	DefaultAllowFromWaypoint = registerAmbient(
 		"PILOT_AUTO_ALLOW_WAYPOINT_POLICY",
 		false, false,

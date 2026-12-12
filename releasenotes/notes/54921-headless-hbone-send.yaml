@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+
+issue:
+  - https://github.com/istio/istio/issues/54921
+
+releaseNotes:
+  - |
+    **Added** `PILOT_ENABLE_HEADLESS_HBONE_SEND` (off by default) and the Service annotation
+    `networking.istio.io/headless-transport: hbone`. With both, sidecars send HBONE to the pods of a headless
+    Kubernetes Service on TCP ports, so a StatefulSet can move from sidecar to ambient. Every pod of the Service must
+    accept HBONE before the annotation is set. Sidecars connect directly to each pod, so a workload waypoint on
+    those pods is not used for traffic from sidecars.
