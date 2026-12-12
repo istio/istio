@@ -28,15 +28,17 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/xds/endpoints"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
 )
 
 var (
-	proxy = &model.Proxy{Metadata: &model.NodeMetadata{}, SidecarScope: &model.SidecarScope{AuthnPolicies: &model.AuthenticationPolicies{}}}
-	any1  = &discovery.Resource{Resource: &anypb.Any{TypeUrl: "foo"}}
-	any2  = &discovery.Resource{Resource: &anypb.Any{TypeUrl: "bar"}}
+	proxy    = &model.Proxy{Metadata: &model.NodeMetadata{}, SidecarScope: &model.SidecarScope{AuthnPolicies: &model.AuthenticationPolicies{}}}
+	any1     = &discovery.Resource{Resource: &anypb.Any{TypeUrl: "foo"}}
+	any2     = &discovery.Resource{Resource: &anypb.Any{TypeUrl: "bar"}}
+	fooPorts = model.PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}}
 )
 
 // TestXdsCacheToken is a regression test to ensure that we do not write
@@ -52,7 +54,7 @@ func TestXdsCacheToken(t *testing.T) {
 		proxy, nil,
 		"outbound||foo.com",
 		model.TrafficDirectionOutbound, "", "foo.com", 80,
-		&model.Service{Hostname: "foo.com"}, nil)
+		&model.Service{Hostname: "foo.com", Ports: fooPorts}, nil)
 	work := func(start time.Time, n int32) {
 		v := mkv(n)
 		time.Sleep(time.Millisecond * time.Duration(rand.Intn(100)))
@@ -86,7 +88,7 @@ func TestXdsCacheToken(t *testing.T) {
 
 func TestXdsCache(t *testing.T) {
 	makeEp := func(subset string, dr *model.ConsolidatedDestRule) *endpoints.EndpointBuilder {
-		svc := &model.Service{Hostname: "foo.com"}
+		svc := &model.Service{Hostname: "foo.com", Ports: fooPorts}
 		b := endpoints.NewCDSEndpointBuilder(
 			proxy, nil,
 			fmt.Sprintf("outbound|%s|foo.com", subset),
