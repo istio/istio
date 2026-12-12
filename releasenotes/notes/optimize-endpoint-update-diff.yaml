@@ -4,5 +4,5 @@ area: traffic-management
 
 releaseNotes:
 - |
-  **Optimized** endpoint comparison in istiod to reduce CPU time and memory
-  allocations for Services with many endpoints.
+  **Optimized** how istiod compares endpoint lists during EDS updates to reduce
+  memory allocations for Services with many endpoints.
