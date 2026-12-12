@@ -22,11 +22,13 @@ import (
 
 	udpa "github.com/cncf/xds/go/udpa/type/v1"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	rbactcp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/rbac/v3"
 	upstream "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -363,6 +365,73 @@ func TestHBONEConnectWaitWaypointEndpoints(t *testing.T) {
 							}
 						}
 					}
+				})
+			}
+		})
+	}
+}
+
+func TestWaypointSubsetEndpointHealth(t *testing.T) {
+	test.SetAtomicBoolForTest(t, features.GlobalSendUnhealthyEndpoints, false)
+	test.SetAtomicBoolForTest(t, features.DefaultSendUnhealthyEndpoints, true)
+
+	const service = `apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: default
+  labels:
+    istio.io/use-waypoint: waypoint
+spec:
+  clusterIP: 1.2.3.4
+  ports:
+  - name: auto
+    port: 80
+    protocol: TCP`
+	const dr = `apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: app
+  namespace: default
+spec:
+  host: app.default.svc.cluster.local
+  subsets:
+  - name: v1
+    labels:
+      version: v1
+    trafficPolicy:
+      outlierDetection:
+        minHealthPercent: 50`
+
+	for _, tc := range []struct {
+		name          string
+		service       string
+		wantThreshold float64
+		wantUnhealthy int
+	}{
+		{name: "subset policy", service: service, wantThreshold: 50},
+		// Locality failover needs unhealthy endpoints, so Envoy must not enter panic mode.
+		{name: "PreferClose", service: service + "\n  trafficDistribution: PreferClose", wantUnhealthy: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, proxy := setupWaypointTest(t, waypointGateway, waypointSvc, waypointInstance, tc.service, dr)
+			const host = "app.default.svc.cluster.local"
+			labels := map[string]string{"version": "v1"}
+			d.Discovery.EDSCacheUpdate(model.ShardKey{Cluster: "c1"}, host, "default", []*model.IstioEndpoint{
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 8080, ServicePortName: "auto", Labels: labels, HealthStatus: model.Healthy},
+				{Addresses: []string{"10.0.0.2"}, EndpointPort: 8080, ServicePortName: "auto", Labels: labels, HealthStatus: model.UnHealthy},
+			})
+
+			clusters := xdstest.ExtractClusters(d.Clusters(proxy))
+			assignments := slices.GroupUnique(d.Endpoints(proxy), (*endpoint.ClusterLoadAssignment).GetClusterName)
+			for _, subset := range []string{"http/v1", "tcp/v1"} {
+				t.Run(subset, func(t *testing.T) {
+					name := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, subset, host, 80)
+					threshold := clusters[name].GetCommonLbConfig().GetHealthyPanicThreshold()
+					assert.Equal(t, threshold, &xdstype.Percent{Value: tc.wantThreshold})
+					healthy, unhealthy := xdstest.ExtractHealthEndpoints(assignments[name])
+					assert.Equal(t, healthy, []string{"10.0.0.1:8080"})
+					assert.Equal(t, len(unhealthy), tc.wantUnhealthy)
 				})
 			}
 		})
