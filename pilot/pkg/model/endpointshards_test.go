@@ -222,6 +222,41 @@ func TestUpdateServiceEndpointsNewShardPushType(t *testing.T) {
 	})
 }
 
+func TestUpdateServiceEndpointsUnhealthyAddition(t *testing.T) {
+	shard := ShardKey{Cluster: "c1"}
+	ready := &IstioEndpoint{Addresses: []string{"10.0.0.1"}, HealthStatus: Healthy, ServiceAccount: "sa"}
+	relabeled := ready.ShallowCopy()
+	relabeled.Labels = map[string]string{"version": "v2"}
+	unready := &IstioEndpoint{Addresses: []string{"10.0.0.2"}, HealthStatus: UnHealthy, ServiceAccount: "sa"}
+	newAccount := unready.ShallowCopy()
+	newAccount.ServiceAccount = "other"
+
+	for _, tc := range []struct {
+		name     string
+		incoming []*IstioEndpoint
+		wantPush PushType
+	}{
+		{"first endpoint changed", []*IstioEndpoint{relabeled, unready}, IncrementalPush},
+		{"new unhealthy endpoint only", []*IstioEndpoint{ready, unready}, NoPush},
+		{"new service account", []*IstioEndpoint{ready, newAccount}, FullPush},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index := NewEndpointIndex(DisabledCache{})
+			index.UpdateServiceEndpoints(shard, "foo.com", "foo", []*IstioEndpoint{ready}, false)
+			got := index.UpdateServiceEndpoints(shard, "foo.com", "foo", tc.incoming, false)
+			assert.Equal(t, got, tc.wantPush)
+
+			shards, ok := index.ShardsForService("foo.com", "foo")
+			if !ok || !slices.Equal(shards.Shards[shard], tc.incoming) {
+				t.Fatal("expected both endpoints to be stored in order, including the unhealthy endpoint")
+			}
+			for _, ep := range tc.incoming {
+				assert.Equal(t, shards.ServiceAccounts.Contains(ep.ServiceAccount), true)
+			}
+		})
+	}
+}
+
 func TestDeleteServiceShard(t *testing.T) {
 	c1Key := ShardKey{Cluster: "c1"}
 	c2Key := ShardKey{Cluster: "c2"}
@@ -283,6 +318,10 @@ func TestEndpointUpdateRequiresPush(t *testing.T) {
 	b := &IstioEndpoint{Addresses: []string{"10.0.0.2"}, ServicePortName: "http", HealthStatus: Healthy}
 	unready := b.ShallowCopy()
 	unready.HealthStatus = UnHealthy
+	draining := b.ShallowCopy()
+	draining.HealthStatus = Draining
+	terminating := b.ShallowCopy()
+	terminating.HealthStatus = Terminating
 	sendUnready := unready.ShallowCopy()
 	sendUnready.SendUnhealthyEndpoints = true
 	relabeled := a.ShallowCopy()
@@ -303,16 +342,21 @@ func TestEndpointUpdateRequiresPush(t *testing.T) {
 		{"reordered", []*IstioEndpoint{a, b}, []*IstioEndpoint{b.ShallowCopy(), a.ShallowCopy()}, false},
 		{"added healthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, b}, true},
 		{"added unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, unready}, false},
+		{"added draining", []*IstioEndpoint{a}, []*IstioEndpoint{a, draining}, true},
+		{"added terminating", []*IstioEndpoint{a}, []*IstioEndpoint{a, terminating}, true},
 		{"publish unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, sendUnready}, true},
 		{"became unhealthy", []*IstioEndpoint{a, b}, []*IstioEndpoint{a, unready}, true},
+		{"became healthy", []*IstioEndpoint{unready}, []*IstioEndpoint{b}, true},
 		{"removed and added unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{unready}, true},
 		{"labels changed", []*IstioEndpoint{a, b}, []*IstioEndpoint{relabeled, b}, true},
+		{"labels changed before unhealthy addition", []*IstioEndpoint{a}, []*IstioEndpoint{relabeled, unready}, true},
 		{"second address added", []*IstioEndpoint{a}, []*IstioEndpoint{dualStack}, true},
 		{"port removed", []*IstioEndpoint{a, anotherPort}, []*IstioEndpoint{a}, true},
 		{"duplicate hides removal", []*IstioEndpoint{a, b}, []*IstioEndpoint{a, a}, true},
 		{"duplicate unchanged", []*IstioEndpoint{a}, []*IstioEndpoint{a, a}, false},
 		{"duplicate changed", []*IstioEndpoint{a}, []*IstioEndpoint{a, relabeled}, true},
 		{"last old entry wins", []*IstioEndpoint{a, relabeled}, []*IstioEndpoint{relabeled}, false},
+		{"matches only first old entry", []*IstioEndpoint{a, relabeled}, []*IstioEndpoint{a}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, push := endpointUpdateRequiresPush(tc.old, tc.incoming)
@@ -411,5 +455,42 @@ func BenchmarkUpdateServiceEndpoints(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkEndpointUpdateRequiresPushLongKeys exercises full scans with realistic
+// namespace and workload names, even when the caller reuses unchanged endpoints.
+func BenchmarkEndpointUpdateRequiresPushLongKeys(b *testing.B) {
+	const n = 8000
+	endpoints := make([]*IstioEndpoint, n+1)
+	for i := range endpoints {
+		endpoints[i] = &IstioEndpoint{
+			Addresses:       []string{fmt.Sprintf("10.1.%d.%d", i/256, i%256)},
+			Namespace:       "payments-production",
+			WorkloadName:    fmt.Sprintf("checkout-api-586cf99d57-%05d", i),
+			ServicePortName: "http",
+			HealthStatus:    Healthy,
+		}
+	}
+	old := endpoints[:n]
+	changed := slices.Clone(old)
+	changed[n-1] = old[n-1].ShallowCopy()
+	changed[n-1].Labels = map[string]string{"version": "v2"}
+
+	for _, tc := range []struct {
+		name     string
+		incoming []*IstioEndpoint
+	}{
+		{"unchanged", old},
+		{"changed-last", changed},
+		{"added", endpoints},
+		{"removed", old[:n-1]},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				endpointUpdateRequiresPush(old, tc.incoming)
+			}
+		})
 	}
 }
