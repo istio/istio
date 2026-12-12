@@ -1,0 +1,15 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: installation
+issue: []
+releaseNotes:
+  - |
+    **Fixed** an issue where the gateway deployment controller allowed a `Gateway` to take ownership of the
+    `Deployment`, `Service`, and `ServiceAccount` of another `Gateway` in the same namespace when the
+    `gateway.istio.io/name-override` or `gateway.istio.io/service-account` annotations referenced them.
+    Deleting the second `Gateway` would then delete the other `Gateway`'s resources. The controller now refuses
+    to update managed resources owned by a different `Gateway`.
+
+    **Credit**: This issue was reported by the KubeSeek team: Dohyun Park ([@dhlife09](https://github.com/dhlife09)),
+    Seoyeon Kim ([@ye11oc4t](https://github.com/ye11oc4t)), Jiwhan Yoon ([@jiwhan8655](https://github.com/jiwhan8655))
+    and Minseo Choi ([@Dog-Parka](https://github.com/Dog-Parka)).

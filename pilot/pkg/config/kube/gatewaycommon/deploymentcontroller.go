@@ -824,7 +824,16 @@ func (d *DeploymentController) apply(controller string, yml string, input Templa
 		return err
 	}
 
-	canManage, resourceVersion := d.canManage(gvr, us.GetName(), us.GetNamespace())
+	canManage, resourceVersion, err := d.canManage(gvr, us.GetName(), us.GetNamespace(), input.Name)
+	if err != nil {
+		if kind == gvk.ServiceAccount.Kind {
+			// A ServiceAccount may legitimately be shared by multiple Gateways via the service-account annotation.
+			// Leave it owned by its current Gateway, but do not fail the rest of the reconciliation.
+			log.Warnf("skipping %v/%v/%v: %v", gvr, us.GetName(), us.GetNamespace(), err)
+			return nil
+		}
+		return err
+	}
 	if !canManage {
 		log.Debugf("skipping %v/%v/%v, already managed", gvr, us.GetName(), us.GetNamespace())
 		return nil
@@ -862,24 +871,55 @@ func (d *DeploymentController) HandleTagChange(newTags sets.String) {
 
 // canManage checks if a resource we are about to write should be managed by us. If the resource already exists
 // but does not have the ManagedGatewayLabel, we won't overwrite it.
+// If the resource is managed but belongs to a different Gateway, an error is returned: a Gateway must not take over
+// (and become the owner of) another Gateway's resources, which it could otherwise select through the
+// name-override or service-account annotations.
 // This ensures we don't accidentally take over some resource we weren't supposed to, which could cause outages.
 // Note K8s doesn't have a perfect way to "conditionally SSA", but its close enough (https://github.com/kubernetes/kubernetes/issues/116156).
-func (d *DeploymentController) canManage(gvr schema.GroupVersionResource, name, namespace string) (bool, string) {
+func (d *DeploymentController) canManage(gvr schema.GroupVersionResource, name, namespace, gatewayName string) (bool, string, error) {
 	store, f := d.clients[gvr]
 	if !f {
 		log.Warnf("unknown GVR %v", gvr)
 		// Even though we don't know what it is, allow users to put the resource. We won't be able to
 		// protect against overwrites though.
-		return true, ""
+		return true, "", nil
 	}
 	obj := store.Get(name, namespace)
 	if obj == nil {
 		// no object, we can manage it
-		return true, ""
+		return true, "", nil
 	}
 	_, managed := obj.GetLabels()[label.GatewayManaged.Name]
-	// If object already exists, we can only manage it if it has the label
-	return managed, obj.GetResourceVersion()
+	if !managed {
+		// If object already exists, we can only manage it if it has the label
+		return false, "", nil
+	}
+	if owner, f := owningGateway(obj); f && owner != gatewayName {
+		return false, "", fmt.Errorf("%v %s/%s is already managed by Gateway %q", gvr.Resource, namespace, name, owner)
+	}
+	return true, obj.GetResourceVersion(), nil
+}
+
+// owningGateway returns the name of the Gateway that owns a managed resource, if it can be determined.
+// The Gateway ownerReference is used when present. Without one (e.g. the cluster version could not be detected,
+// so the ServiceAccount ownerReference was not rendered, or a custom template omits ownerReferences), we fall back
+// to the gateway-name label.
+// Names (not UIDs) are compared: Gateway names are unique within a namespace, and this keeps deleting and recreating
+// a Gateway with the same name working while its old resources are still pending garbage collection.
+func owningGateway(obj controllers.Object) (string, bool) {
+	for _, ref := range obj.GetOwnerReferences() {
+		refGV, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err != nil {
+			continue
+		}
+		if refGV.Group == gvk.KubernetesGateway.Group && ref.Kind == gvk.KubernetesGateway.Kind {
+			return ref.Name, true
+		}
+	}
+	if n := obj.GetLabels()[label.IoK8sNetworkingGatewayGatewayName.Name]; n != "" {
+		return n, true
+	}
+	return "", false
 }
 
 type TemplateInput struct {
