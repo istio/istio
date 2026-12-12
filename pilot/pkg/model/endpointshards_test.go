@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	istiolog "istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -277,6 +278,55 @@ func TestDeleteServiceShard(t *testing.T) {
 	})
 }
 
+func TestEndpointUpdateRequiresPush(t *testing.T) {
+	a := &IstioEndpoint{Addresses: []string{"10.0.0.1"}, ServicePortName: "http", HealthStatus: Healthy}
+	b := &IstioEndpoint{Addresses: []string{"10.0.0.2"}, ServicePortName: "http", HealthStatus: Healthy}
+	unready := b.ShallowCopy()
+	unready.HealthStatus = UnHealthy
+	sendUnready := unready.ShallowCopy()
+	sendUnready.SendUnhealthyEndpoints = true
+	relabeled := a.ShallowCopy()
+	relabeled.Labels = map[string]string{"version": "v2"}
+	anotherPort := a.ShallowCopy()
+	anotherPort.ServicePortName = "grpc"
+	dualStack := a.ShallowCopy()
+	dualStack.Addresses = []string{"10.0.0.1", "2001:db8::1"}
+
+	for _, tc := range []struct {
+		name     string
+		old      []*IstioEndpoint
+		incoming []*IstioEndpoint
+		wantPush bool
+	}{
+		{"initial update", nil, []*IstioEndpoint{unready}, true},
+		{"empty shard", []*IstioEndpoint{}, []*IstioEndpoint{unready}, false},
+		{"reordered", []*IstioEndpoint{a, b}, []*IstioEndpoint{b.ShallowCopy(), a.ShallowCopy()}, false},
+		{"added healthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, b}, true},
+		{"added unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, unready}, false},
+		{"publish unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{a, sendUnready}, true},
+		{"became unhealthy", []*IstioEndpoint{a, b}, []*IstioEndpoint{a, unready}, true},
+		{"removed and added unhealthy", []*IstioEndpoint{a}, []*IstioEndpoint{unready}, true},
+		{"labels changed", []*IstioEndpoint{a, b}, []*IstioEndpoint{relabeled, b}, true},
+		{"second address added", []*IstioEndpoint{a}, []*IstioEndpoint{dualStack}, true},
+		{"port removed", []*IstioEndpoint{a, anotherPort}, []*IstioEndpoint{a}, true},
+		{"duplicate hides removal", []*IstioEndpoint{a, b}, []*IstioEndpoint{a, a}, true},
+		{"duplicate unchanged", []*IstioEndpoint{a}, []*IstioEndpoint{a, a}, false},
+		{"duplicate changed", []*IstioEndpoint{a}, []*IstioEndpoint{a, relabeled}, true},
+		{"last old entry wins", []*IstioEndpoint{a, relabeled}, []*IstioEndpoint{relabeled}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, push := endpointUpdateRequiresPush(tc.old, tc.incoming)
+			assert.Equal(t, push, tc.wantPush)
+			if !slices.Equal(got, tc.incoming) {
+				t.Fatal("expected all incoming endpoint pointers in their original order")
+			}
+			if tc.old != nil && len(got) > 0 && &got[0] == &tc.incoming[0] {
+				t.Fatal("the shard shares the incoming slice's backing array")
+			}
+		})
+	}
+}
+
 func TestReplaceServiceEndpoints(t *testing.T) {
 	shardKey := ShardKey{Cluster: "c1"}
 	endpoint := func(addr, sa string, health HealthStatus) *IstioEndpoint {
@@ -321,7 +371,7 @@ func BenchmarkUpdateServiceEndpoints(b *testing.B) {
 	// Info logs go to stdout, where they displace benchmark result lines.
 	log.SetOutputLevel(istiolog.WarnLevel)
 	shardKey := ShardKey{Cluster: "c1"}
-	for _, n := range []int{100, 2000, 8000} {
+	for _, n := range []int{1, 10, 100, 2000, 8000} {
 		states := [2][]*IstioEndpoint{}
 		for i := range n {
 			ep := &IstioEndpoint{

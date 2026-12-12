@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+- |
+  **Reduced** CPU usage and memory allocations in istiod when comparing endpoint
+  updates for Services with many endpoints.
