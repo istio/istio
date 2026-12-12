@@ -1217,6 +1217,23 @@ func TestCheckConnectionIdentity(t *testing.T) {
 			namespace: "namespace",
 			success:   false,
 		},
+		{
+			name: "empty identity namespace without proxy namespace",
+			identity: []string{
+				spiffe.Identity{TrustDomain: "cluster.local", Namespace: "", ServiceAccount: "serviceaccount"}.String(),
+			},
+			sa:      "serviceaccount",
+			success: false,
+		},
+		{
+			name: "empty identity namespace skipped for later match",
+			identity: []string{
+				spiffe.Identity{TrustDomain: "cluster.local", Namespace: "", ServiceAccount: "serviceaccount"}.String(),
+				spiffe.Identity{TrustDomain: "cluster.local", Namespace: "namespace", ServiceAccount: "serviceaccount"}.String(),
+			},
+			sa:      "serviceaccount",
+			success: true,
+		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

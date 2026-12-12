@@ -79,6 +79,9 @@ func checkConnectionIdentity(proxy *model.Proxy, identities []string) (*spiffe.I
 		if err != nil {
 			continue
 		}
+		if spiffeID.Namespace == "" {
+			continue
+		}
 		if proxy.ConfigNamespace != "" && spiffeID.Namespace != proxy.ConfigNamespace {
 			continue
 		}
