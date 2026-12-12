@@ -250,7 +250,16 @@ func buildSidecarVirtualHostsForVirtualService(
 		LookupService: func(name host.Name) *model.Service {
 			return serviceRegistry[name]
 		},
-		LookupDestinationCluster: GetDestinationCluster,
+		LookupDestinationCluster: func(destination *networking.Destination, service *model.Service, listenerPort int) string {
+			if service == nil {
+				// The listener's registry can omit an alias that is visible to the proxy.
+				// Recover its target without using an unrelated alias port for inference.
+				if alias := node.SidecarScope.GetService(host.Name(destination.GetHost())); alias != nil && alias.Resolution == model.Alias {
+					service = &model.Service{Attributes: model.ServiceAttributes{K8sAttributes: alias.Attributes.K8sAttributes}}
+				}
+			}
+			return GetDestinationCluster(destination, service, listenerPort)
+		},
 		LookupHash: func(destination *networking.HTTPRouteDestination) *networking.LoadBalancerSettings_ConsistentHashLB {
 			return hashByDestination[destination]
 		},

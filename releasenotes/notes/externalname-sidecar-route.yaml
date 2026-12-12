@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 61519
+releaseNotes:
+- |
+  **Fixed** sidecar HTTP routes to Kubernetes ExternalName services that returned 503 when the alias did not declare the listener port.

@@ -1428,6 +1428,82 @@ spec:
 	})
 }
 
+func TestExternalNameRouteDestination(t *testing.T) {
+	runSimulationTest(t, nil, xds.FakeOptions{}, simulationTest{
+		kubeConfig: `apiVersion: v1
+kind: Service
+metadata:
+  name: alias
+  namespace: default
+spec:
+  type: ExternalName
+  externalName: concrete.default.svc.cluster.local
+  ports:
+  - name: http
+    port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: concrete
+  namespace: default
+spec:
+  clusterIP: 1.2.3.4
+  ports:
+  - name: http
+    port: 80
+  - name: auto
+    port: 81`,
+		config: `apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: to-alias
+spec:
+  hosts:
+  - concrete.default.svc.cluster.local
+  http:
+  - name: explicit-port
+    match:
+    - uri:
+        exact: /explicit
+    route:
+    - destination:
+        host: alias.default.svc.cluster.local
+        port:
+          number: 80
+  - name: via-alias
+    route:
+    - destination:
+        host: alias.default.svc.cluster.local`,
+		calls: []simulation.Expect{
+			{
+				Name: "declared-port",
+				Call: simulation.Call{Address: "1.2.3.4", Port: 80, Protocol: simulation.HTTP, HostHeader: "concrete.default.svc.cluster.local"},
+				Result: simulation.Result{
+					RouteMatched:   "via-alias",
+					ClusterMatched: "outbound|80||concrete.default.svc.cluster.local",
+				},
+			},
+			{
+				Name: "undeclared-port",
+				Call: simulation.Call{Address: "1.2.3.4", Port: 81, Protocol: simulation.HTTP, HostHeader: "concrete.default.svc.cluster.local"},
+				Result: simulation.Result{
+					RouteMatched:   "via-alias",
+					ClusterMatched: "outbound|81||concrete.default.svc.cluster.local",
+				},
+			},
+			{
+				Name: "explicit-destination-port",
+				Call: simulation.Call{Address: "1.2.3.4", Port: 81, Protocol: simulation.HTTP, HostHeader: "concrete.default.svc.cluster.local", Path: "/explicit"},
+				Result: simulation.Result{
+					RouteMatched:   "explicit-port",
+					ClusterMatched: "outbound|80||concrete.default.svc.cluster.local",
+				},
+			},
+		},
+	})
+}
+
 func TestPassthroughTraffic(t *testing.T) {
 	calls := map[string]simulation.Call{}
 	for port := 80; port < 87; port++ {
