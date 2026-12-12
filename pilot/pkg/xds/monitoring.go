@@ -60,6 +60,13 @@ var (
 		[]float64{.01, .1, .5, 1, 3, 5, 10, 20, 30},
 	)
 
+	debounceBypassEvents = monitoring.NewDistribution(
+		"pilot_debounce_bypass_events",
+		"Number of events merged into each push that bypassed debouncing (PILOT_ENABLE_EDS_DEBOUNCE or "+
+			"PILOT_ENABLE_WDS_DEBOUNCE set to false), labeled by type (eds or wds).",
+		[]float64{1, 2, 5, 10, 50, 100, 500, 1000},
+	)
+
 	pushContextInitTime = monitoring.NewDistribution(
 		"pilot_pushcontext_init_seconds",
 		"Total time in seconds Pilot takes to init pushContext.",

@@ -40,6 +40,7 @@ import (
 	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pilot/pkg/serviceregistry/util/xdsfake"
 	"istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/activenotifier"
@@ -1805,7 +1806,7 @@ func TestRBACConvert(t *testing.T) {
 					var o *security.Authorization
 					switch pol[0].GroupVersionKind {
 					case gvk.AuthorizationPolicy:
-						o, _ = convertAuthorizationPolicy(systemNS, &clientsecurityv1beta1.AuthorizationPolicy{
+						o, _ = convertAuthorizationPolicy(systemNS, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), &clientsecurityv1beta1.AuthorizationPolicy{
 							TypeMeta: metav1.TypeMeta{},
 							ObjectMeta: metav1.ObjectMeta{
 								Name:      pol[0].Name,
@@ -3373,6 +3374,41 @@ func TestPushXdsAddressWaypointRefs(t *testing.T) {
 			PushXdsAddress(rec, (*model.WorkloadInfo).ResourceName, (*model.WorkloadInfo).WaypointRef)([]krt.Event[*model.WorkloadInfo]{tt.event})
 			assert.Equal(t, rec.req.WaypointsUpdated, tt.want)
 			assert.Equal(t, rec.req.AddressesUpdated, sets.New("cluster0//Pod/default/a"))
+		})
+	}
+}
+
+func TestPushXdsAddressServiceWaypointRefs(t *testing.T) {
+	waypoint := &workloadapi.GatewayAddress{
+		Destination: &workloadapi.GatewayAddress_Hostname{
+			Hostname: &workloadapi.NamespacedHostname{Namespace: "default", Hostname: "waypoint.default.svc.cluster.local"},
+		},
+	}
+	waypointRef := model.WaypointReference{Namespace: "default", Hostname: "waypoint.default.svc.cluster.local"}
+	svc := func(wp *workloadapi.GatewayAddress) *model.ServiceInfo {
+		return &model.ServiceInfo{Service: &workloadapi.Service{Namespace: "default", Hostname: "a.default.svc.cluster.local", Waypoint: wp}}
+	}
+	attached, unattached := svc(waypoint), svc(nil)
+
+	cases := []struct {
+		name  string
+		event krt.Event[*model.ServiceInfo]
+		want  sets.Set[model.WaypointReference]
+	}{
+		{"service attached", krt.Event[*model.ServiceInfo]{New: &attached, Event: controllers.EventAdd}, sets.New(waypointRef)},
+		{
+			// The waypoint a service detaches from must still see the change to drop it from its scope
+			"service detached",
+			krt.Event[*model.ServiceInfo]{Old: &attached, New: &unattached, Event: controllers.EventUpdate},
+			sets.New(waypointRef),
+		},
+		{"attached service deleted", krt.Event[*model.ServiceInfo]{Old: &attached, Event: controllers.EventDelete}, sets.New(waypointRef)},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &pushRequestRecorder{}
+			PushXdsAddress(rec, (*model.ServiceInfo).ResourceName, (*model.ServiceInfo).WaypointRef)([]krt.Event[*model.ServiceInfo]{tt.event})
+			assert.Equal(t, rec.req.WaypointsUpdated, tt.want)
 		})
 	}
 }

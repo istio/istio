@@ -45,6 +45,7 @@ import (
 	selectorpb "istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pilot/pkg/networking/util"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xdstest"
@@ -1083,6 +1084,103 @@ func TestBuildClustersWithMutualTlsAndNodeMetadataCertfileOverrides(t *testing.T
 		certSdsConfig := tlsContext.CommonTlsContext.GetTlsCertificateSdsSecretConfigs()
 		g.Expect(certSdsConfig).To(HaveLen(1))
 		g.Expect(certSdsConfig[0].GetName()).To(Equal("file-cert:/clientCertFromNodeMetadata.pem~/clientKeyFromNodeMetadata.pem"))
+	}
+}
+
+func TestGatewayBackendClientClusterCache(t *testing.T) {
+	test.SetForTest(t, &features.EnableCDSCaching, true)
+	test.SetForTest(t, &features.EnableUnsafeAssertions, false)
+	test.SetForTest(t, &features.FilterGatewayClusterConfig, false)
+	test.SetForTest(t, &features.EnableHBONESend, false)
+	const backend = "backend.default.svc.cluster.local"
+	cg := NewConfigGenTest(t, TestOptions{
+		Services: []*model.Service{buildServiceWithPort(backend, 443, protocol.HTTP, time.Unix(1, 0))},
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: backend
+  namespace: default
+spec:
+  host: backend.default.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: SIMPLE
+      credentialName: configmap://default/backend-ca
+      sni: backend.example.com
+      subjectAltNames: [backend.example.com]
+  subsets:
+  - name: v1
+    labels:
+      version: v1
+`,
+	})
+	newProxy := func(id string) *model.Proxy {
+		return cg.SetupProxy(&model.Proxy{
+			ID: id, Type: model.Router,
+			Metadata: &model.NodeMetadata{
+				TLSClientCertChain: "/metadata/client.pem",
+				TLSClientKey:       "/metadata/client-key.pem",
+				TLSClientRootCert:  "/metadata/ca.pem",
+			},
+		})
+	}
+	a, b := newProxy("gateway-a"), newProxy("gateway-b")
+	generator := NewConfigGenerator(model.NewXdsCache())
+	for _, tt := range []struct {
+		name       string
+		proxy      *model.Proxy
+		credential string
+	}{
+		{"first Gateway", a, "kubernetes-gateway://default/client-a"},
+		{"second Gateway", b, "kubernetes-gateway://default/client-b"},
+		{"invalid reference", a, credentials.InvalidSecretTypeURI},
+		{"removed reference", a, ""},
+		{"restored reference", a, "kubernetes-gateway://default/client-a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.proxy.MergedGateway = &model.MergedGateway{BackendClientCredential: tt.credential}
+			for attempt := 0; attempt < 2; attempt++ {
+				resources, details := generator.BuildClusters(tt.proxy, &model.PushRequest{
+					Push: cg.PushContext(), Start: time.Now(),
+				})
+				if attempt == 1 {
+					assert.Equal(t, details.AdditionalInfo, "cached:2/2", "exercise cache hits, not just regeneration")
+				}
+				found := sets.New[string]()
+				for _, resource := range resources {
+					if !strings.HasPrefix(resource.Name, "outbound|") {
+						continue
+					}
+					found.Insert(resource.Name)
+					c := xdstest.UnmarshalAny[cluster.Cluster](t, resource.Resource)
+					assert.Equal(t, c.GetEdsClusterConfig().GetServiceName(), c.Name)
+					ctx := getTLSContext(t, c)
+					if ctx == nil {
+						t.Fatalf("cluster %s lost backend TLS", c.Name)
+					}
+					assert.Equal(t, ctx.Sni, "backend.example.com")
+					validation := ctx.CommonTlsContext.GetCombinedValidationContext()
+					wantCA := "configmap://default/backend-ca"
+					if tt.credential == "" {
+						wantCA += credentials.SdsCaSuffix
+					}
+					assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), wantCA)
+					assert.Equal(t, validation.GetDefaultValidationContext().GetMatchSubjectAltNames(),
+						util.StringToExactMatch([]string{"backend.example.com"}))
+					var wantClients []string
+					if tt.credential != "" {
+						wantClients = []string{tt.credential}
+					}
+					var gotClients []string
+					for _, cert := range ctx.CommonTlsContext.TlsCertificateSdsSecretConfigs {
+						gotClients = append(gotClients, cert.Name)
+					}
+					assert.Equal(t, gotClients, wantClients, c.Name)
+				}
+				assert.Equal(t, found, sets.New("outbound|443||"+backend, "outbound|443|v1|"+backend))
+			}
+		})
 	}
 }
 
@@ -2232,6 +2330,118 @@ func TestBuildInboundClustersPortLevelCircuitBreakerThresholds(t *testing.T) {
 				g.Expect(cluster.CircuitBreakers).NotTo(BeNil())
 				g.Expect(cluster.CircuitBreakers.Thresholds[0]).To(Equal(c.expected))
 			}
+		})
+	}
+}
+
+func TestBuildOutboundClustersPortLevelRetryBudget(t *testing.T) {
+	servicePort := &model.Port{
+		Name:     "default",
+		Port:     80,
+		Protocol: protocol.HTTP,
+	}
+
+	service := &model.Service{
+		Hostname:   host.Name("backend.default.svc.cluster.local"),
+		Ports:      model.PortList{servicePort},
+		Resolution: model.ClientSideLB,
+	}
+
+	thresholdsWithBudget := func(budget *cluster.CircuitBreakers_Thresholds_RetryBudget) *cluster.CircuitBreakers_Thresholds {
+		thresholds := getDefaultCircuitBreakerThresholds()
+		thresholds.RetryBudget = budget
+		return thresholds
+	}
+	destinationBudget := &networking.TrafficPolicy_RetryBudget{
+		Percent:             wrappers.Double(10),
+		MinRetryConcurrency: 3,
+	}
+
+	cases := []struct {
+		name     string
+		policy   *networking.TrafficPolicy
+		expected *cluster.CircuitBreakers_Thresholds
+	}{
+		{
+			name: "port-level retry budget",
+			policy: &networking.TrafficPolicy{
+				RetryBudget: destinationBudget,
+				PortLevelSettings: []*networking.TrafficPolicy_PortTrafficPolicy{
+					{
+						Port: &networking.PortSelector{Number: 80},
+						RetryBudget: &networking.TrafficPolicy_RetryBudget{
+							Percent:             wrappers.Double(30),
+							MinRetryConcurrency: 5,
+						},
+					},
+				},
+			},
+			expected: thresholdsWithBudget(&cluster.CircuitBreakers_Thresholds_RetryBudget{
+				BudgetPercent:       &xdstype.Percent{Value: 30},
+				MinRetryConcurrency: &wrappers.UInt32Value{Value: 5},
+			}),
+		},
+		{
+			name: "destination-level retry budget is not inherited by port-level settings",
+			policy: &networking.TrafficPolicy{
+				RetryBudget: destinationBudget,
+				PortLevelSettings: []*networking.TrafficPolicy_PortTrafficPolicy{
+					{
+						Port: &networking.PortSelector{Number: 80},
+						ConnectionPool: &networking.ConnectionPoolSettings{
+							Tcp: &networking.ConnectionPoolSettings_TCPSettings{MaxConnections: 100},
+						},
+					},
+				},
+			},
+			expected: func() *cluster.CircuitBreakers_Thresholds {
+				thresholds := getDefaultCircuitBreakerThresholds()
+				thresholds.MaxConnections = &wrappers.UInt32Value{Value: 100}
+				return thresholds
+			}(),
+		},
+		{
+			name: "destination-level retry budget when port-level settings do not match",
+			policy: &networking.TrafficPolicy{
+				RetryBudget: destinationBudget,
+				PortLevelSettings: []*networking.TrafficPolicy_PortTrafficPolicy{
+					{
+						Port: &networking.PortSelector{Number: 8080},
+						RetryBudget: &networking.TrafficPolicy_RetryBudget{
+							Percent: wrappers.Double(30),
+						},
+					},
+				},
+			},
+			expected: thresholdsWithBudget(&cluster.CircuitBreakers_Thresholds_RetryBudget{
+				BudgetPercent:       &xdstype.Percent{Value: 10},
+				MinRetryConcurrency: &wrappers.UInt32Value{Value: 3},
+			}),
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cg := NewConfigGenTest(t, TestOptions{
+				Services: []*model.Service{service},
+				Configs: []config.Config{{
+					Meta: config.Meta{
+						GroupVersionKind: gvk.DestinationRule,
+						Name:             "acme",
+						Namespace:        "default",
+					},
+					Spec: &networking.DestinationRule{
+						Host:          "backend.default.svc.cluster.local",
+						TrafficPolicy: c.policy,
+					},
+				}},
+			})
+			clusters := cg.Clusters(cg.SetupProxy(nil))
+			xdstest.ValidateClusters(t, clusters)
+			c80 := xdstest.ExtractCluster("outbound|80||backend.default.svc.cluster.local", clusters)
+			g.Expect(c80).NotTo(BeNil())
+			g.Expect(c80.CircuitBreakers.Thresholds[0]).To(Equal(c.expected))
 		})
 	}
 }

@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+releaseNotes:
+- |
+  **Added** support for generating ECDSA self-signed Istio CA roots. Set `CITADEL_SELF_SIGNED_CA_ECC_CURVE`
+  on Istiod to `P256` or `P384` to select the curve when generating a new root key. RSA is the default.
+  Istiod reuses existing root keys when loading or renewing a self-signed CA.

@@ -2904,6 +2904,22 @@ func TestCreateSidecarScope(t *testing.T) {
 				})
 			}
 			assert.Equal(t, tt.expectedServices, sidecarScope.services)
+			// Each hostname keeps its egress listener services without repeats; VirtualService-only destinations have none.
+			key := func(s *Service) string { return s.ResourceName() + "/" + string(s.Attributes.ServiceRegistry) }
+			egressServices := map[host.Name][]string{}
+			for _, el := range sidecarScope.EgressListeners {
+				for _, s := range el.services {
+					if !slices.Contains(egressServices[s.Hostname], key(s)) {
+						egressServices[s.Hostname] = append(egressServices[s.Hostname], key(s))
+					}
+				}
+			}
+			for _, s := range sidecarScope.services {
+				got := slices.Map(sidecarScope.ServicesForEgressHostname(s.Hostname), key)
+				if !slices.Equal(got, egressServices[s.Hostname]) {
+					t.Errorf("%s: egress services got %v, want %v", s.Hostname, got, egressServices[s.Hostname])
+				}
+			}
 			if tt.sidecarConfig != nil {
 				dr := sidecarScope.DestinationRule(TrafficDirectionOutbound,
 					&Proxy{
@@ -2914,6 +2930,87 @@ func TestCreateSidecarScope(t *testing.T) {
 				assert.Equal(t, dr, tt.expectedDr)
 			}
 		})
+	}
+}
+
+func TestServicesForEgressHostname(t *testing.T) {
+	newServiceInNamespace := func(hostname, namespace string, registry provider.ID, ports PortList) *Service {
+		return &Service{
+			Hostname:   host.Name(hostname),
+			Ports:      ports,
+			Attributes: ServiceAttributes{Name: hostname, Namespace: namespace, ServiceRegistry: registry},
+		}
+	}
+	newService := func(hostname string, registry provider.ID, ports PortList) *Service {
+		return newServiceInNamespace(hostname, "ns", registry, ports)
+	}
+	routeTo := func(s *Service, port uint32) *config.Config {
+		return &config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.VirtualService, Name: s.Hostname.String(), Namespace: "ns"},
+			Spec: &networking.VirtualService{
+				Hosts: []string{"route.example.com"},
+				Http: []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{
+					Destination: &networking.Destination{Host: s.Hostname.String(), Port: &networking.PortSelector{Number: port}},
+				}}}},
+			},
+		}
+	}
+	single := newService("single.ns.svc.cluster.local", provider.Kubernetes, port7443)
+	multiPort := newService("multi.ns.svc.cluster.local", provider.Kubernetes, twoPorts)
+	entry := newService("decorated.example.com", provider.External, port7443)
+	kube := newService("decorated.example.com", provider.Kubernetes, port7443)
+	routeOnly := newService("route-only.ns.svc.cluster.local", provider.Kubernetes, port7443)
+	repeated1 := newService("repeated.example.com", provider.External, port7443)
+	repeated2 := newService("repeated.example.com", provider.External, port803x)
+	repeatedOther := newServiceInNamespace("repeated.example.com", "other", provider.External, port7443)
+	// Selected by several listeners, as the same pointer and as a copy.
+	duplicate := newService("duplicate.example.com", provider.External, port7443)
+	duplicateCopy := duplicate.ShallowCopy()
+
+	ps := NewPushContext()
+	ps.exportToDefaults.service = sets.New(visibility.Public)
+	ps.ServiceIndex.public = []*Service{single}
+	ps.Mesh = mesh.DefaultMeshConfig()
+	ps.setDestinationRules(nil)
+	for _, s := range []*Service{multiPort, kube, routeOnly} {
+		ps.ServiceIndex.HostnameAndNamespace[s.Hostname] = map[string]*Service{"ns": s}
+	}
+	sc := &SidecarScope{
+		Namespace: "ns",
+		EgressListeners: []*IstioEgressListenerWrapper{
+			{
+				services:        []*Service{single, multiPort, entry, repeated1, duplicate},
+				virtualServices: []*config.Config{routeTo(multiPort, 8000), routeTo(kube, 7443), routeTo(routeOnly, 7443)},
+			},
+			{services: []*Service{repeated2, duplicate}},
+			{services: []*Service{repeatedOther, duplicateCopy}},
+		},
+	}
+	sc.collectImportedServices(ps, "ns")
+
+	for hostname, want := range map[host.Name][]*Service{
+		single.Hostname: {single},
+		// The VirtualService destination only adds a port, so the merged service stands in for it.
+		multiPort.Hostname: {sc.GetService(multiPort.Hostname)},
+		// Replaced by the Kubernetes VirtualService destination.
+		entry.Hostname: {entry},
+		// Same name and address in one namespace is one service: repeated2 only differs by ports.
+		repeated1.Hostname: {sc.GetService(repeated1.Hostname), repeatedOther},
+		duplicate.Hostname: {duplicate},
+		routeOnly.Hostname: nil,
+	} {
+		if got := sc.ServicesForEgressHostname(hostname); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", hostname, got, want)
+		}
+	}
+	for _, hostname := range []host.Name{single.Hostname, multiPort.Hostname, duplicate.Hostname} {
+		if _, f := sc.shadowedServicesByHostname[hostname]; f {
+			t.Errorf("%s has no shadowed services and must not be stored separately", hostname)
+		}
+	}
+	// Gateway scopes use every exported service.
+	if got := DefaultSidecarScopeForGateway(ps, "ns").ServicesForEgressHostname(single.Hostname); !slices.Equal(got, []*Service{single}) {
+		t.Errorf("gateway scope: got %v, want %v", got, []*Service{single})
 	}
 }
 
@@ -3306,6 +3403,7 @@ func TestContainsEgressDependencies(t *testing.T) {
 		return map[ConfigKey]bool{
 			{kind.ServiceEntry, svcName, ns}:   contains,
 			{kind.Endpoints, svcName, ns}:      contains,
+			{kind.DNSName, svcName, ns}:        contains,
 			{kind.VirtualService, vsName, ns}:  contains,
 			{kind.DestinationRule, drName, ns}: contains,
 		}
@@ -3394,6 +3492,149 @@ func TestContainsEgressDependencies(t *testing.T) {
 			for k, v := range tt.contains {
 				if ok := sidecarScope.DependsOnConfig(k, ps.Mesh.RootNamespace); ok != v {
 					t.Fatalf("Expected contains %v-%v, but no match", k, v)
+				}
+			}
+		})
+	}
+}
+
+func TestShadowedServiceDependencies(t *testing.T) {
+	const hostname = "h.com"
+	svc := func(ns string, registry provider.ID, port int) *Service {
+		return &Service{
+			Hostname:   hostname,
+			Ports:      PortList{{Name: "http", Port: port, Protocol: protocol.HTTP}},
+			Resolution: ClientSideLB,
+			Attributes: ServiceAttributes{Namespace: ns, Name: hostname, ServiceRegistry: registry},
+		}
+	}
+	withAddress := func(s *Service, address string) *Service {
+		s.DefaultAddress = address
+		return s
+	}
+	listener := func(port uint32, hosts ...string) *networking.IstioEgressListener {
+		l := &networking.IstioEgressListener{Hosts: hosts}
+		if port != 0 {
+			l.Port = &networking.SidecarPort{Number: port, Protocol: "HTTP", Name: "http"}
+		}
+		return l
+	}
+	// Endpoints are only a dependency in the namespace of the merged service, which EDS uses. DNSName is not a
+	// dependency for services only selected as VirtualService destinations, which the name table does not use.
+	deps := func(merged string, want map[string]bool, destinationOnly ...string) map[ConfigKey]bool {
+		out := map[ConfigKey]bool{}
+		for ns, v := range want {
+			out[ConfigKey{Kind: kind.ServiceEntry, Name: hostname, Namespace: ns}] = v
+			out[ConfigKey{Kind: kind.DNSName, Name: hostname, Namespace: ns}] = v && !slices.Contains(destinationOnly, ns)
+			out[ConfigKey{Kind: kind.Endpoints, Name: hostname, Namespace: ns}] = ns == merged
+		}
+		return out
+	}
+	newPushContext := func(services []*Service, vs *config.Config) *PushContext {
+		ps := NewPushContext()
+		ps.Mesh = mesh.DefaultMeshConfig()
+		ps.initDefaultExportMaps()
+		ps.ServiceIndex.public = append(ps.ServiceIndex.public, services...)
+		for _, s := range services {
+			if ps.ServiceIndex.HostnameAndNamespace[s.Hostname] == nil {
+				ps.ServiceIndex.HostnameAndNamespace[s.Hostname] = map[string]*Service{}
+			}
+			ps.ServiceIndex.HostnameAndNamespace[s.Hostname][s.Attributes.Namespace] = s
+		}
+		if vs != nil {
+			ps.virtualServiceIndex.publicByGateway[constants.IstioMeshGateway] = []*config.Config{vs}
+		}
+		return ps
+	}
+	routeTo := &config.Config{
+		Meta: config.Meta{Name: "vs", Namespace: "vs"},
+		Spec: &networking.VirtualService{
+			Hosts: []string{"vs.com"},
+			Http:  []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{Destination: &networking.Destination{Host: hostname}}}}},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		listeners []*networking.IstioEgressListener
+		services  []*Service
+		vs        *config.Config
+		gateway   bool
+		want      map[ConfigKey]bool
+	}{
+		{
+			name:      "listeners import a hostname from different namespaces",
+			listeners: []*networking.IstioEgressListener{listener(8080, "a/"+hostname), listener(9090, "b/"+hostname)},
+			services:  []*Service{svc("a", provider.External, 8080), svc("b", provider.External, 9090)},
+			want:      deps("a", map[string]bool{"a": true, "b": true, "other": false}),
+		},
+		{
+			name:      "Kubernetes service in a later listener replaces a listener service",
+			listeners: []*networking.IstioEgressListener{listener(8080, "a/"+hostname), listener(9090, "b/"+hostname)},
+			services:  []*Service{svc("a", provider.External, 8080), svc("b", provider.Kubernetes, 9090)},
+			want:      deps("b", map[string]bool{"a": true, "b": true}),
+		},
+		{
+			name:      "VirtualService destination replaces a listener service",
+			listeners: []*networking.IstioEgressListener{listener(0, "a/"+hostname, "vs/*")},
+			services:  []*Service{svc("a", provider.External, 8080), svc("default", provider.Kubernetes, 8080)},
+			vs:        routeTo,
+			want:      deps("default", map[string]bool{"a": true, "default": true}, "default"),
+		},
+		{
+			name:      "VirtualService-only destination",
+			listeners: []*networking.IstioEgressListener{listener(0, "vs/*")},
+			services:  []*Service{svc("default", provider.External, 8080)},
+			vs:        routeTo,
+			want:      deps("default", map[string]bool{"default": true, "other": false}, "default"),
+		},
+		{
+			name:      "ignored VirtualService destination is not a dependency",
+			listeners: []*networking.IstioEgressListener{listener(0, "a/"+hostname, "vs/*")},
+			services:  []*Service{svc("a", provider.External, 8080), svc("default", provider.External, 8080)},
+			vs:        routeTo,
+			want:      deps("a", map[string]bool{"a": true, "default": false}),
+		},
+		{
+			name:      "listener service replaces a VirtualService-only destination",
+			listeners: []*networking.IstioEgressListener{listener(8080, "vs/*"), listener(9090, "b/"+hostname)},
+			services:  []*Service{svc("default", provider.External, 8080), svc("b", provider.Kubernetes, 9090)},
+			vs:        routeTo,
+			want:      deps("b", map[string]bool{"default": false, "b": true}),
+		},
+		{
+			name:      "multi-address ServiceEntry in one namespace",
+			listeners: []*networking.IstioEgressListener{listener(8080, "a/*"), listener(9090, "b/"+hostname)},
+			services: []*Service{
+				withAddress(svc("a", provider.External, 8080), "240.0.0.1"),
+				withAddress(svc("a", provider.External, 8080), "240.0.0.2"),
+				svc("b", provider.External, 9090),
+			},
+			want: deps("a", map[string]bool{"a": true, "b": true, "other": false}),
+		},
+		{
+			name:     "gateway",
+			services: []*Service{svc("a", provider.External, 8080), svc("b", provider.External, 8080)},
+			gateway:  true,
+			want:     deps("a", map[string]bool{"a": true, "b": true, "other": false}),
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ps := newPushContext(tt.services, tt.vs)
+			var sidecarScope *SidecarScope
+			if tt.gateway {
+				sidecarScope = DefaultSidecarScopeForGateway(ps, "default")
+			} else {
+				sidecarScope = convertToSidecarScope(ps, &config.Config{
+					Meta: config.Meta{Name: "sidecar", Namespace: "default"},
+					Spec: &networking.Sidecar{Egress: tt.listeners},
+				}, "default")
+				sidecarScope.initFunc()
+			}
+			for k, v := range tt.want {
+				if got := sidecarScope.DependsOnConfig(k, ps.Mesh.RootNamespace); got != v {
+					t.Errorf("DependsOnConfig(%v) = %v, want %v", k, got, v)
 				}
 			}
 		})

@@ -81,7 +81,20 @@ The `docs` field should be used to list related documentation. These will be tur
 
 ### Release Notes
 
-These notes detail bug fixes, feature additions, removals, or other general content that has an impact to users. Release notes should be written in complete sentences, and the first word should be an action presented in the format `**Action**`. Acceptable actions are: `**Added**`, `**Deprecated**`, `**Enabled**`, `**Fixed**`, `**Optimized**`, `**Improved**`, `**Removed**`, `**Promoted**`, and `**Upgraded**`.
+These notes detail bug fixes, feature additions, removals, or other general content that has an impact to users. Release notes should be written in complete sentences, and the first word should be an action presented in the format `**Action**`. Acceptable actions are listed below. The generated release notes group notes by action in this order, so a published page reads top to bottom in the same order:
+
+1. `**Promoted**`
+1. `**Improved**`
+1. `**Updated**`
+1. `**Added**`
+1. `**Deprecated**`
+1. `**Enabled**`
+1. `**Fixed**`
+1. `**Upgraded**`
+1. `**Removed**`
+1. `**Optimized**`
+
+In minor release notes, `**Deprecated**` notes are pulled into their own Deprecation Notices section at the top.
 
 ### Upgrade Notes
 

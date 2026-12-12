@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+
+kind: bug-fix
+
+area: traffic-management
+
+releaseNotes:
+- |
+  **Fixed** high istiod memory use and config push fanout in meshes with many waypoints. Each waypoint's
+  config scope now holds only its attached services, the destinations of their mesh VirtualServices, and
+  services referenced by extensions, instead of every service visible to its namespace.
+  Adding or changing a Service that a waypoint does not use no longer triggers a push to that waypoint.
+  Set `PILOT_FILTER_WAYPOINT_CONFIG=false` to restore the namespace-wide scope and unfiltered pushes.

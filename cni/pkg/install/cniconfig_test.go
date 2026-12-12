@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"istio.io/istio/cni/pkg/config"
+	"istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/cni/pkg/util"
 	testutils "istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/file"
@@ -329,6 +330,121 @@ func TestGetCNIConfigFilepath(t *testing.T) {
 			case <-time.After(250 * time.Millisecond):
 				t.Fatalf("timed out waiting for expected %s", expectedFilepath)
 			}
+		})
+	}
+}
+
+func TestInsertCNIConfigMapNetworkName(t *testing.T) {
+	cases := []struct {
+		name         string
+		existingConf string
+		expectedName string
+	}{
+		{
+			name:         "keeps primary name",
+			existingConf: `{"name":"cb0","cniVersion":"0.3.0","type":"flannel"}`,
+			expectedName: "cb0",
+		},
+		{
+			name:         "no name",
+			existingConf: `{"cniVersion":"0.3.0","type":"bridge"}`,
+			expectedName: "k8s-pod-network",
+		},
+	}
+	istioConf := testutils.ReadFile(t, filepath.Join("testdata", "istio-cni.conf"))
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var existingConf map[string]any
+			assert.NoError(t, json.Unmarshal([]byte(c.existingConf), &existingConf))
+			combined, err := insertCNIConfigMap(istioConf, existingConf)
+			assert.NoError(t, err)
+			assert.Equal(t, combined["name"], any(c.expectedName))
+		})
+	}
+}
+
+func TestWriteCNIConfigKeepsPreviousNetworkName(t *testing.T) {
+	previous := func(primaryType string) string {
+		return `{"cniVersion":"0.3.1","name":"k8s-pod-network","plugins":[{"type":"` + primaryType + `"},{"type":"istio-cni"}]}`
+	}
+	cases := []struct {
+		name         string
+		istioOwned   bool
+		previousFile string
+		previousConf string
+		expectedName string
+	}{
+		{
+			name:         "istio owned",
+			istioOwned:   true,
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
+			name:         "istio owned, primary plugin changed",
+			istioOwned:   true,
+			previousConf: previous("flannel"),
+			expectedName: "dbnet",
+		},
+		{
+			name:         "primary conf rewritten",
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
+			name:         "istio owned to in place",
+			previousFile: constants.DefaultIstioOwnedCNIConfigFilename,
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
+			name:         "in place to istio owned",
+			istioOwned:   true,
+			previousFile: "bridge.conflist",
+			previousConf: previous("bridge"),
+			expectedName: "k8s-pod-network",
+		},
+		{
+			name:         "previous list without istio-cni",
+			previousConf: `{"cniVersion":"0.3.1","name":"k8s-pod-network","plugins":[{"type":"bridge"}]}`,
+			expectedName: "dbnet",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &config.InstallConfig{
+				CNIConfName:      "bridge.conf",
+				MountedCNINetDir: dir,
+				ChainedCNIPlugin: true,
+				PluginLogLevel:   "debug",
+			}
+			expectedPath := filepath.Join(dir, "bridge.conflist")
+			if c.istioOwned {
+				cfg.AmbientEnabled = true
+				cfg.IstioOwnedCNIConfig = true
+				cfg.IstioOwnedCNIConfigFilename = "02-istio-conf.conflist"
+				expectedPath = filepath.Join(dir, cfg.IstioOwnedCNIConfigFilename)
+			}
+			previousPath := expectedPath
+			if c.previousFile != "" {
+				previousPath = filepath.Join(dir, c.previousFile)
+			}
+			if err := file.AtomicCopy(filepath.Join("testdata", "bridge.conf"), dir, "bridge.conf"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(previousPath, []byte(c.previousConf), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			resultFilepath, err := createCNIConfigFile(ctx, cfg)
+			assert.NoError(t, err)
+			assert.Equal(t, resultFilepath, expectedPath)
+			result, err := util.ReadCNIConfigMap(resultFilepath)
+			assert.NoError(t, err)
+			assert.Equal(t, result["name"], any(c.expectedName))
 		})
 	}
 }

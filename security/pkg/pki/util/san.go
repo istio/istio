@@ -15,6 +15,7 @@
 package util
 
 import (
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
@@ -155,7 +156,25 @@ func ExtractIDsFromSAN(sanExt *pkix.Extension) ([]Identity, error) {
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, Identity{Type: identityTypeMap[rawValue.Tag], Value: rawValue.Bytes})
+		// The GeneralName types we understand (dNSName, uniformResourceIdentifier,
+		// iPAddress) are primitive, context-specific values. Only accept those:
+		// skip anything in another class (e.g. an application-class value that
+		// reuses tag number 6), anything constructed (e.g. a 0xa6 constructed
+		// tag-6 value), and any tag we do not map. crypto/x509 surfaces only such
+		// clean entries to the TLS layer, so without this allowlist a mistagged
+		// or constructed SAN entry is extracted as an identity that certificate
+		// verification never saw, letting a caller smuggle an extra identity past
+		// an external signer. See https://tools.ietf.org/html/rfc5280#appendix-A.2.
+		if rawValue.Class != asn1.ClassContextSpecific || rawValue.IsCompound {
+			continue
+		}
+		idType, ok := identityTypeMap[rawValue.Tag]
+		if !ok {
+			// Unknown GeneralName type (otherName, rfc822Name, ...). Skip it
+			// rather than defaulting to a DNS identity.
+			continue
+		}
+		ids = append(ids, Identity{Type: idType, Value: rawValue.Bytes})
 	}
 
 	return ids, nil
@@ -193,6 +212,20 @@ func ExtractIDs(exts []pkix.Extension) ([]string, error) {
 		ids = append(ids, string(id.Value))
 	}
 	return ids, nil
+}
+
+// ExtractIDsFromVerifiedCert returns the SPIFFE/URI identities of a certificate
+// that crypto/x509 has already parsed and verified. Callers that authenticate a
+// mesh peer must use this rather than re-parsing the raw SAN extension: it
+// returns only the URI SANs the TLS stack actually accepted, so an identity
+// encoded in a mistagged entry or in a dNSName/rfc822Name slot cannot be used to
+// impersonate another workload. A mesh identity is always a URI SAN.
+func ExtractIDsFromVerifiedCert(cert *x509.Certificate) []string {
+	ids := []string{}
+	for _, u := range cert.URIs {
+		ids = append(ids, u.String())
+	}
+	return ids
 }
 
 func generateReversedMap(m map[IdentityType]int) map[int]IdentityType {

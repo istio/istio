@@ -105,6 +105,8 @@ spec:
           value: istiod.istio-system.svc:15012
         - name: XDS_ADDRESS
           value: istiod.istio-system.svc:15012
+        - name: CLUSTER_DOMAIN
+          value: "cluster.local"
         - name: RUST_LOG
           value: "info"
         - name: RUST_BACKTRACE
@@ -145,6 +147,8 @@ spec:
             resourceFieldRef:
               resource: requests.cpu
               divisor: "1"
+        - name: CRL_PATH
+          value: "/var/run/secrets/istio/crl/ca-crl.pem"
         volumeMounts:
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert
@@ -154,6 +158,9 @@ spec:
           name: cni-ztunnel-sock-dir
         - mountPath: /tmp
           name: tmp
+        - mountPath: /var/run/secrets/istio/crl
+          name: crl-volume
+          readOnly: true
       priorityClassName: system-node-critical
       terminationGracePeriodSeconds: 30
       volumes:
@@ -174,3 +181,8 @@ spec:
       # pprof needs a writable /tmp, and we don't have that thanks to `readOnlyRootFilesystem: true`, so mount one
       - name: tmp
         emptyDir: {}
+      # Optional CRL volume - mounts istio-ca-crl ConfigMap if it exists
+      - name: crl-volume
+        configMap:
+          name: istio-ca-crl
+          optional: true

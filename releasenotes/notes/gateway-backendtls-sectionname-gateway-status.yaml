@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where a `BackendTLSPolicy` with an unresolved `sectionName` reported `Accepted=False` for the
+    targeted Service, but not for the Gateways that route to it. The Gateways now get the same status condition.

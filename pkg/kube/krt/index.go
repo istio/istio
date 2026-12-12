@@ -35,6 +35,9 @@ type Index[K comparable, O any] interface {
 	LookupFiltered(k K, filter func(O) bool) []O
 	AsCollection(opts ...CollectionOption) IndexCollection[K, O]
 	Fetch(ctx HandlerContext, key K, opts ...FetchOption) []O
+	// FetchOne is like Fetch, for a key expected to match at most one object. It returns nil if nothing
+	// matches, and panics if more than one object does.
+	FetchOne(ctx HandlerContext, key K, opts ...FetchOption) *O
 	objectHasKey(obj O, k K) bool
 	extractKeys(o O) []K
 	id() collectionUID
@@ -140,6 +143,11 @@ func (i index[K, O]) AsCollection(opts ...CollectionOption) IndexCollection[K, O
 // Fetch fetches all entries from the index with dependency tracking
 func (i index[K, O]) Fetch(ctx HandlerContext, key K, opts ...FetchOption) []O {
 	return Fetch(ctx, i.c, append([]FetchOption{FilterIndex(i, key)}, opts...)...)
+}
+
+// FetchOne fetches the single entry from the index for the key, if any, with dependency tracking
+func (i index[K, O]) FetchOne(ctx HandlerContext, key K, opts ...FetchOption) *O {
+	return FetchOne(ctx, i.c, append([]FetchOption{FilterIndex(i, key)}, opts...)...)
 }
 
 // nolint: unused // (not true)

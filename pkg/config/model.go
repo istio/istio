@@ -90,6 +90,13 @@ type Meta struct {
 
 	// A sequence number representing a specific generation of the desired state. Populated by the system. Read-only.
 	Generation int64 `json:"generation,omitempty"`
+
+	// Synthesized is true only for configs generated in-memory by an Istio controller (for example the Kubernetes
+	// Gateway API controller converting a Gateway into an Istio Gateway). It is never populated by stores that read
+	// user-authored resources, and is intentionally not serialized, so it is a trustworthy provenance signal in a way
+	// that annotations (which users can set) are not. Security-sensitive decisions based on internal annotations must
+	// also require this to be set.
+	Synthesized bool `json:"-"`
 }
 
 // Config is a configuration unit consisting of the type of configuration, the
@@ -294,6 +301,9 @@ func (c *Config) Equals(other *Config) bool {
 		return false
 	}
 	if am.ResourceVersion != bm.ResourceVersion {
+		return false
+	}
+	if am.Synthesized != bm.Synthesized {
 		return false
 	}
 	if am.CreationTimestamp != bm.CreationTimestamp {

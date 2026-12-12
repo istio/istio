@@ -126,6 +126,118 @@ func TestBackendTLSPolicyRejectsMissingOrEmptyCACertificate(t *testing.T) {
 	}
 }
 
+func TestBackendTLSPolicyServiceSectionName(t *testing.T) {
+	const namespace = "default"
+	svcHost := "backend.default.svc.cluster.local"
+	targetRef := func(sectionName string) gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+		ref := gatewayv1.LocalPolicyTargetReferenceWithSectionName{
+			LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{Kind: "Service", Name: "backend"},
+		}
+		if sectionName != "" {
+			ref.SectionName = ptr.Of(gatewayv1.SectionName(sectionName))
+		}
+		return ref
+	}
+	testCases := []struct {
+		name       string
+		targetRefs []gatewayv1.LocalPolicyTargetReferenceWithSectionName
+		// policy key -> target port (nil for all ports); empty means the policy must not attach
+		want map[string]*uint32
+	}{
+		{
+			name:       "no sectionName targets all ports",
+			targetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{targetRef("")},
+			want:       map[string]*uint32{"default/btls:backend-tls:default/" + svcHost: nil},
+		},
+		{
+			name:       "port name resolves to its number",
+			targetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{targetRef("https")},
+			want:       map[string]*uint32{"default/btls:backend-tls:default/" + svcHost + ":443": ptr.Of(uint32(443))},
+		},
+		{
+			name: "distinct ports of one Service get distinct keys",
+			targetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{
+				targetRef("https"), targetRef("admin"),
+			},
+			want: map[string]*uint32{
+				"default/btls:backend-tls:default/" + svcHost + ":443":  ptr.Of(uint32(443)),
+				"default/btls:backend-tls:default/" + svcHost + ":8443": ptr.Of(uint32(8443)),
+			},
+		},
+		{
+			name:       "unknown port name does not attach",
+			targetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{targetRef("missing")},
+		},
+		{
+			// sectionName is a port name; Kubernetes port names cannot be all digits.
+			name:       "port number does not attach",
+			targetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{targetRef("443")},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := krttest.Options(t)
+			policy := &gatewayv1.BackendTLSPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "btls", Namespace: namespace, Generation: 1},
+				Spec: gatewayv1.BackendTLSPolicySpec{
+					TargetRefs: tc.targetRefs,
+					Validation: gatewayv1.BackendTLSPolicyValidation{
+						WellKnownCACertificates: ptr.Of(gatewayv1.WellKnownCACertificatesSystem),
+						Hostname:                "backend.example.com",
+					},
+				},
+			}
+			ancestor := &AncestorBackend{
+				Gateway: types.NamespacedName{Namespace: namespace, Name: "gateway"},
+				Backend: types.NamespacedName{Namespace: namespace, Name: "backend"},
+				Source:  TypedResource{Kind: gvk.HTTPRoute, Name: types.NamespacedName{Namespace: namespace, Name: "route"}},
+			}
+			statuses, resources := BackendTLSPolicyCollection(BackendTLSPolicyInputs{
+				BackendTLSPolicies: krt.NewStaticCollection(nil, []*gatewayv1.BackendTLSPolicy{policy}, opts.WithName("Policies")...),
+				ConfigMaps:         krt.NewStaticCollection[*corev1.ConfigMap](nil, nil, opts.WithName("ConfigMaps")...),
+				Secrets:            krt.NewStaticCollection[*corev1.Secret](nil, nil, opts.WithName("Secrets")...),
+				Services: krt.NewStaticCollection(nil, []*corev1.Service{{
+					ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: namespace},
+					Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
+						{Name: "https", Port: 443},
+						{Name: "admin", Port: 8443},
+					}},
+				}}, opts.WithName("Services")...),
+				Gateways:         krt.NewStaticCollection[*gatewayv1.Gateway](nil, nil, opts.WithName("Gateways")...),
+				AncestorBackends: krt.NewStaticCollection(nil, []*AncestorBackend{ancestor}, opts.WithName("Ancestors")...),
+				ControllerName:   "istio.io/agentgateway-controller",
+				DomainSuffix:     "cluster.local",
+			}, opts)
+			stop := test.NewStop(t)
+			statuses.WaitUntilSynced(stop)
+			resources.WaitUntilSynced(stop)
+
+			got := map[string]*uint32{}
+			for _, r := range resources.List() {
+				p := r.Resource.GetPolicy()
+				got[p.GetKey()] = p.GetTarget().GetService().Port
+			}
+			if len(tc.want) == 0 {
+				assert.Equal(t, len(got), 0)
+			} else {
+				assert.Equal(t, got, tc.want)
+			}
+
+			st := statuses.GetKey(namespace + "/btls")
+			if st == nil || len(st.Status.Ancestors) != 1 {
+				t.Fatalf("expected one ancestor status, got %v", st)
+			}
+			if len(tc.want) == 0 {
+				assertPolicyCondition(t, st.Status.Ancestors[0].Conditions, string(gatewayv1.PolicyConditionAccepted),
+					metav1.ConditionFalse, string(gatewayv1.PolicyReasonTargetNotFound), 1)
+			} else {
+				assertPolicyCondition(t, st.Status.Ancestors[0].Conditions, string(gatewayv1.PolicyConditionAccepted),
+					metav1.ConditionTrue, string(gatewayv1.PolicyReasonAccepted), 1)
+			}
+		})
+	}
+}
+
 func assertPolicyCondition(
 	t *testing.T,
 	conditions []metav1.Condition,

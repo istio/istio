@@ -1,0 +1,31 @@
+apiVersion: release-notes/v2
+kind: feature
+area: extensibility
+releaseNotes:
+- |
+  **Added** `TRAFFIC_EXTENSION_MODULE_EXPIRY`, `TRAFFIC_EXTENSION_PURGE_INTERVAL`,
+  `TRAFFIC_EXTENSION_HTTP_REQUEST_TIMEOUT`, `TRAFFIC_EXTENSION_HTTP_REQUEST_MAX_RETRIES`,
+  and `TRAFFIC_EXTENSION_INSECURE_REGISTRIES` agent settings for the extension module cache
+  and fetcher. Each defaults to its corresponding `WASM_` setting, which is now deprecated.
+- |
+  **Added** `BLOCKED_CIDRS_IN_TRAFFIC_EXTENSION_FETCH` to block additional CIDR ranges when fetching
+  extension modules. It defaults to `BLOCKED_CIDRS_IN_WASM_FETCH`, which is now deprecated.
+- |
+  **Deprecated** the agent `wasm` log scope and the `istio_agent_wasm_*` metrics. They are replaced by the
+  `trafficextension` log scope and the `istio_agent_traffic_extension_*` metrics. Wasm log messages and
+  metrics are still emitted under the deprecated names for now, but they will stop being emitted in a future release.
+upgradeNotes:
+- title: Agent Wasm metrics and log scope renamed
+  content: |
+    The agent's remote extension fetching code is no longer Wasm-specific. As a result:
+
+    * The agent metrics `istio_agent_wasm_cache_entries`, `istio_agent_wasm_cache_lookup_count`,
+      `istio_agent_wasm_remote_fetch_count`, `istio_agent_wasm_config_conversion_count`, and
+      `istio_agent_wasm_config_conversion_duration` are renamed to use the
+      `istio_agent_traffic_extension_` prefix and carry a new `extension_type` label, currently
+      always `wasm`. The old `istio_agent_wasm_` metrics are still published for Wasm extensions,
+      with their original labels, and are deprecated. They will stop being emitted in a future release.
+      Dashboards and alerts should move to the new names.
+    * The agent `wasm` logging scope is renamed to `trafficextension`. Wasm log messages are written to
+      both scopes, so `--log_output_level=wasm:<level>` keeps working. The `wasm` scope is deprecated
+      and will stop being emitted in a future release.

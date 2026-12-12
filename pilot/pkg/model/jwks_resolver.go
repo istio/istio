@@ -401,18 +401,31 @@ func (r *JwksResolver) getRemoteContentWithRetry(uri string, retry int, timeout 
 		}
 		defer resp.Body.Close()
 
-		body, err := io.ReadAll(resp.Body)
+		// Bound the response body.Read at most maxBytes+1 so an oversized response can be detected and rejected.
+		// This covers the main fetch (GetPublicKey), OpenID discovery, and the background refresh,
+		// since all of them go through this method.
+		maxBytes := features.JwksResolverMaxResponseBytes
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
 			return nil, err
 		}
+		oversized := int64(len(body)) > maxBytes
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			message := strconv.Quote(string(body))
+			snippet := body
+			if len(snippet) > 512 {
+				snippet = snippet[:512]
+			}
+			message := strconv.Quote(string(snippet))
 			if len(message) > 100 {
 				message = message[:100]
 				return nil, fmt.Errorf("status %d, message %s(truncated)", resp.StatusCode, message)
 			}
 			return nil, fmt.Errorf("status %d, message %s", resp.StatusCode, message)
+		}
+
+		if oversized {
+			return nil, fmt.Errorf("response from %q exceeds the maximum allowed size of %d bytes", uri, maxBytes)
 		}
 
 		return body, nil
@@ -626,7 +639,7 @@ var blockedCIDRDialContext = security.BlockedIPDialContext(&net.Dialer{}, jwksBl
 // as 169.254.169.254) and well-known cloud metadata addresses outside the link-local range, neither
 // of which has a legitimate use as a JWKS host, plus any operator-configured ranges from
 // BlockedCIDRsInJWKURIs. This mirrors the always-on default applied to Wasm module fetches
-// (pkg/wasm/ssrf.go). Private (RFC1918/ULA) and loopback ranges are not blocked by default since
+// (pkg/trafficextension/ssrf.go). Private (RFC1918/ULA) and loopback ranges are not blocked by default since
 // in-cluster OIDC providers (e.g. Keycloak) legitimately live in private space; operators can add
 // them via BLOCKED_CIDRS_IN_JWKS_URIS.
 func jwksBlockedIP(ip net.IP) error {

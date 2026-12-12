@@ -93,7 +93,7 @@ meshConfig:
         text: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %FILTER_STATE(upstream_peer)% %FILTER_STATE(downstream_peer)%\n"
 `
 	cfg.RemoteClusterValues = cfg.ControlPlaneValues
-	cfg.Values["global.logging.level"] = "xdsproxy:debug,wasm:debug"
+	cfg.Values["global.logging.level"] = "xdsproxy:debug,trafficextension:debug"
 }
 
 // SetupSuite set up echo app for stats testing.
@@ -102,7 +102,7 @@ func SetupSuite(ctx resource.Context) (err error) {
 	customBuckets := `{"istio":[1,5,10,50,100,500,1000,5000,10000]}`
 	proxyMetadata := fmt.Sprintf(`
 proxyMetadata:
-  WASM_INSECURE_REGISTRIES: %q`, registry.Address())
+  TRAFFIC_EXTENSION_INSECURE_REGISTRIES: %q`, registry.Address())
 	for _, e := range echos {
 		if e.Subsets[0].Annotations == nil {
 			e.Subsets[0].Annotations = map[string]string{}

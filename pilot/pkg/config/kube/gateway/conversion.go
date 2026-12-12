@@ -57,6 +57,7 @@ import (
 	"istio.io/istio/pkg/config/schema/kind"
 	schematypes "istio.io/istio/pkg/config/schema/kubetypes"
 	"istio.io/istio/pkg/config/security"
+	"istio.io/istio/pkg/config/validation"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/proto"
@@ -625,6 +626,36 @@ func waypointManagedByAnotherController(ctx RouteContext, parentRef parentRefere
 		class.Spec.ControllerName != k8s.GatewayController(features.ManagedGatewayController)
 }
 
+// portSelectorString renders the port selectors of a parentRef for a status message, leaving out the ones
+// the reference did not set.
+func portSelectorString(sectionName k8s.SectionName, port k8s.PortNumber) string {
+	parts := make([]string, 0, 2)
+	if sectionName != "" {
+		parts = append(parts, fmt.Sprintf("sectionName %q", sectionName))
+	}
+	if port != 0 {
+		parts = append(parts, fmt.Sprintf("port %v", port))
+	}
+	return strings.Join(parts, " and ")
+}
+
+// servicePortSelected reports whether a route's parentRef port selectors pick out one of a Service's ports.
+// For a Service parent, sectionName is the port name and port the port number, and a reference that selects
+// no port at all must be reported detached rather than silently applied to every port. An unset selector
+// matches any port.
+func servicePortSelected(svc *corev1.Service, sectionName k8s.SectionName, port k8s.PortNumber) bool {
+	if sectionName == "" && port == 0 {
+		return true
+	}
+	for _, sp := range svc.Spec.Ports {
+		if (sectionName == "" || string(sectionName) == sp.Name) &&
+			(port == 0 || port == sp.Port) {
+			return true
+		}
+	}
+	return false
+}
+
 func referenceAllowed(
 	ctx RouteContext,
 	parent *parentInfo,
@@ -649,6 +680,14 @@ func referenceAllowed(
 				Message: WaypointErrorMsgNoMatchingParent,
 			}
 			return parentErr, waypointErr
+		}
+
+		// First, as for a Gateway parent, make sure the parentRef actually selects a port.
+		if !servicePortSelected(svc, parentRef.SectionName, parentRef.Port) {
+			return &ParentError{
+				Reason:  ParentErrorNotAccepted,
+				Message: fmt.Sprintf("parent service: %q has no port matching %s", parentRef.Name, portSelectorString(parentRef.SectionName, parentRef.Port)),
+			}, nil
 		}
 
 		// check that the reference has the use-waypoint label
@@ -1537,6 +1576,14 @@ func createHeadersFilter(filter *k8s.HTTPHeaderFilter) (*istio.Headers_HeaderOpe
 				Message: fmt.Sprintf("header %q value contains invalid characters", h.Name),
 			}
 		}
+		// Envoy parses header values as format strings (%VAR% operators, %% escapes) and rejects the whole
+		// RouteConfiguration when the syntax is invalid, so apply the same check VirtualService already does.
+		if err := validation.ValidateHTTPHeaderValue(h.Value); err != nil {
+			return nil, &ConfigError{
+				Reason:  InvalidFilter,
+				Message: fmt.Sprintf("header %q value is invalid: %v", h.Name, err),
+			}
+		}
 	}
 	return &istio.Headers_HeaderOperations{
 		Add:    headerListToMap(filter.Add),
@@ -1555,6 +1602,15 @@ func createMethodMatch(match k8s.HTTPRouteMatch) (*istio.StringMatch, *ConfigErr
 	}, nil
 }
 
+// validateRegexMatch rejects a regular expression Envoy would fail to compile. Envoy rejects the whole
+// RouteConfiguration in that case, so check it here the way VirtualService string matches already are.
+func validateRegexMatch(re string, where string) *ConfigError {
+	if _, err := regexp.Compile(re); err != nil {
+		return &ConfigError{Reason: InvalidConfiguration, Message: fmt.Sprintf("%s regex is invalid: %v", where, err)}
+	}
+	return nil
+}
+
 func createQueryParamsMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringMatch, *ConfigError) {
 	res := map[string]*istio.StringMatch{}
 	for _, qp := range match.QueryParams {
@@ -1568,6 +1624,9 @@ func createQueryParamsMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringM
 				MatchType: &istio.StringMatch_Exact{Exact: qp.Value},
 			}
 		case k8s.QueryParamMatchRegularExpression:
+			if err := validateRegexMatch(qp.Value, "queryParam "+string(qp.Name)); err != nil {
+				return nil, err
+			}
 			res[string(qp.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: qp.Value},
 			}
@@ -1596,6 +1655,9 @@ func createHeadersMatch(match k8s.HTTPRouteMatch) (map[string]*istio.StringMatch
 				MatchType: &istio.StringMatch_Exact{Exact: header.Value},
 			}
 		case k8s.HeaderMatchRegularExpression:
+			if err := validateRegexMatch(header.Value, "header "+string(header.Name)); err != nil {
+				return nil, err
+			}
 			res[string(header.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: header.Value},
 			}
@@ -1624,6 +1686,9 @@ func createGRPCHeadersMatch(match k8s.GRPCRouteMatch) (map[string]*istio.StringM
 				MatchType: &istio.StringMatch_Exact{Exact: header.Value},
 			}
 		case k8s.GRPCHeaderMatchRegularExpression:
+			if err := validateRegexMatch(header.Value, "header "+string(header.Name)); err != nil {
+				return nil, err
+			}
 			res[string(header.Name)] = &istio.StringMatch{
 				MatchType: &istio.StringMatch_Regex{Regex: header.Value},
 			}
@@ -1662,6 +1727,9 @@ func createURIMatch(match k8s.HTTPRouteMatch) (*istio.StringMatch, *ConfigError)
 			MatchType: &istio.StringMatch_Exact{Exact: dest},
 		}, nil
 	case k8s.PathMatchRegularExpression:
+		if err := validateRegexMatch(dest, "path"); err != nil {
+			return nil, err
+		}
 		return &istio.StringMatch{
 			MatchType: &istio.StringMatch_Regex{Regex: dest},
 		}, nil
@@ -1701,18 +1769,20 @@ func createGRPCURIMatch(match k8s.GRPCRouteMatch) (*istio.StringMatch, *ConfigEr
 			MatchType: &istio.StringMatch_Exact{Exact: "/" + *m.Service + "/" + *m.Method},
 		}, nil
 	case k8s.GRPCMethodMatchRegularExpression:
-		if m.Method == nil {
-			return &istio.StringMatch{
-				MatchType: &istio.StringMatch_Regex{Regex: "/" + *m.Service + "/.+"},
-			}, nil
+		var re string
+		switch {
+		case m.Method == nil:
+			re = "/" + *m.Service + "/.+"
+		case m.Service == nil:
+			re = "/[^/]+/" + *m.Method
+		default:
+			re = "/" + *m.Service + "/" + *m.Method
 		}
-		if m.Service == nil {
-			return &istio.StringMatch{
-				MatchType: &istio.StringMatch_Regex{Regex: "/[^/]+/" + *m.Method},
-			}, nil
+		if err := validateRegexMatch(re, "method"); err != nil {
+			return nil, err
 		}
 		return &istio.StringMatch{
-			MatchType: &istio.StringMatch_Regex{Regex: "/" + *m.Service + "/" + *m.Method},
+			MatchType: &istio.StringMatch_Regex{Regex: re},
 		}, nil
 	default:
 		// Should never happen, unless a new field is added
@@ -2303,7 +2373,24 @@ func validateBackendClientCertificateRef(
 		}
 	}
 
-	key := ptr.OrDefault((*string)(ref.Namespace), namespace) + "/" + string(ref.Name)
+	credNs := ptr.OrDefault((*string)(ref.Namespace), namespace)
+	// Authorize cross-namespace refs before resolving the target, so status never
+	// reveals whether the referent exists when no ReferenceGrant allows it (CWE-203).
+	if credNs != namespace {
+		cred := creds.ToKubernetesGatewayResource(credNs, string(ref.Name))
+		objectKind := schematypes.GvkFromObject(gw)
+		if !grants.SecretAllowed(ctx, objectKind, cred, namespace) {
+			return &ConfigError{
+				Reason: ConfigErrorReason(k8s.GatewayReasonRefNotPermitted),
+				Message: fmt.Sprintf(
+					"clientCertificateRef %v/%v not accessible to a Gateway in namespace %q (missing a ReferenceGrant?)",
+					credNs, ref.Name, namespace,
+				),
+			}
+		}
+	}
+
+	key := credNs + "/" + string(ref.Name)
 	scrt := ptr.Flatten(krt.FetchOne(ctx, secrets, krt.FilterKey(key)))
 	if scrt == nil {
 		return &ConfigError{
@@ -2323,21 +2410,6 @@ func validateBackendClientCertificateRef(
 		return &ConfigError{
 			Reason:  InvalidClientCertificateRef,
 			Message: fmt.Sprintf("invalid clientCertificateRef %v, the certificate is malformed: %v", secretObjectReferenceString(ref), err),
-		}
-	}
-
-	credNs := ptr.OrDefault((*string)(ref.Namespace), namespace)
-	if credNs != namespace {
-		cred := creds.ToKubernetesGatewayResource(credNs, string(ref.Name))
-		objectKind := schematypes.GvkFromObject(gw)
-		if !grants.SecretAllowed(ctx, objectKind, cred, namespace) {
-			return &ConfigError{
-				Reason: ConfigErrorReason(k8s.GatewayReasonRefNotPermitted),
-				Message: fmt.Sprintf(
-					"clientCertificateRef %v/%v not accessible to a Gateway in namespace %q (missing a ReferenceGrant?)",
-					ref.Name, credNs, namespace,
-				),
-			}
 		}
 	}
 

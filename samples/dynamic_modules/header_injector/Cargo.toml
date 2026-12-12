@@ -1,0 +1,19 @@
+[package]
+name = "header-injector"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+# The SDK is pinned to an Envoy commit: the one that the proxy revision in istio.deps
+# (PROXY_REPO_SHA) was built from when this was last updated. Before rebuilding the images,
+# run ./update_envoy_sdk.sh to move both entries below, and Cargo.lock, to the newest one.
+[dependencies]
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "7188ee1c44307366b060696b2308017bcda2c984" }
+serde_json = "1"
+
+[dev-dependencies]
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "7188ee1c44307366b060696b2308017bcda2c984", features = ["mock"] }

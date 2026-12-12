@@ -39,7 +39,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	kjson "k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/mergepatch"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"sigs.k8s.io/yaml"
 
@@ -85,11 +84,12 @@ const (
 	// prometheus will convert annotation to this format
 	// `prometheus.io/scrape` `prometheus.io.scrape` `prometheus-io/scrape` have the same meaning in Prometheus
 	// for more details, please checkout [here](https://github.com/prometheus/prometheus/blob/71a0f42331566a8849863d77078083edbb0b3bc4/util/strutil/strconv.go#L40)
-	prometheusScrapeAnnotation             = "prometheus_io_scrape"
-	prometheusPortAnnotation               = "prometheus_io_port"
-	prometheusPathAnnotation               = "prometheus_io_path"
-	prometheusIstioScrapeTargetsAnnotation = "prometheus_istio_io_scrape_targets"
-	prometheusIstioSecurePortAnnotation    = "prometheus_istio_io_secure_port"
+	prometheusScrapeAnnotation               = "prometheus_io_scrape"
+	prometheusPortAnnotation                 = "prometheus_io_port"
+	prometheusPathAnnotation                 = "prometheus_io_path"
+	prometheusIstioScrapeTargetsAnnotation   = "prometheus_istio_io_scrape_targets"
+	prometheusIstioSecurePortAnnotation      = "prometheus_istio_io_secure_port"
+	prometheusIstioSecureEnvoyPortAnnotation = "prometheus_istio_io_secure_envoy_port"
 
 	watchDebounceDelay = 100 * time.Millisecond
 )
@@ -889,7 +889,8 @@ func mergeOrAppendProbers(previouslyInjected bool, envVars []corev1.EnvVar, newP
 }
 
 // applySecurePrometheusAnnotation auto-populates the "prometheus.istio.io/secure-port"
-// annotation when the istio-proxy container has ENVOY_SECURE_MERGED_METRICS_PORT set.
+// annotation when the istio-proxy container has ENVOY_SECURE_MERGED_METRICS_PORT set, and
+// "prometheus.istio.io/secure-envoy-port" when ENVOY_SECURE_METRICS_PORT is set.
 // This mirrors applyPrometheusMerge's handling of the plain-text port so that users only
 // need to configure the env variable and Prometheus discovery is wired up automatically.
 //
@@ -897,13 +898,22 @@ func mergeOrAppendProbers(previouslyInjected bool, envVars []corev1.EnvVar, newP
 // is expanded into the container env by the injection template) and for injected gateway
 // pods (where the env var is set directly on the istio-proxy container).
 //
-// If the user has already set the annotation explicitly it is left unchanged.
+// If the user has already set an annotation explicitly it is left unchanged.
 func applySecurePrometheusAnnotation(pod *corev1.Pod) {
-	// User already opted in explicitly.
+	hasSecurePortAnnotation := false
+	hasSecureEnvoyPortAnnotation := false
 	for k := range pod.Annotations {
-		if strutil.SanitizeLabelName(k) == prometheusIstioSecurePortAnnotation {
-			return
+		sanitized := strutil.SanitizeLabelName(k)
+		if sanitized == prometheusIstioSecurePortAnnotation {
+			hasSecurePortAnnotation = true
 		}
+		if sanitized == prometheusIstioSecureEnvoyPortAnnotation {
+			hasSecureEnvoyPortAnnotation = true
+		}
+	}
+
+	if hasSecurePortAnnotation && hasSecureEnvoyPortAnnotation {
+		return
 	}
 
 	sidecar := FindSidecar(pod)
@@ -912,9 +922,13 @@ func applySecurePrometheusAnnotation(pod *corev1.Pod) {
 	}
 
 	for _, env := range sidecar.Env {
-		if env.Name == "ENVOY_SECURE_MERGED_METRICS_PORT" && env.Value != "" && env.Value != "0" {
+		if !hasSecurePortAnnotation && env.Name == "ENVOY_SECURE_MERGED_METRICS_PORT" && env.Value != "" && env.Value != "0" {
 			pod.Annotations["prometheus.istio.io/secure-port"] = env.Value
-			return
+			hasSecurePortAnnotation = true
+		}
+		if !hasSecureEnvoyPortAnnotation && env.Name == "ENVOY_SECURE_METRICS_PORT" && env.Value != "" && env.Value != "0" {
+			pod.Annotations["prometheus.istio.io/secure-envoy-port"] = env.Value
+			hasSecureEnvoyPortAnnotation = true
 		}
 	}
 }
@@ -1097,66 +1111,6 @@ func applyInitContainer(target *corev1.Pod, container corev1.Container) (*corev1
 	}
 
 	return applyOverlay(target, overlayJSON)
-}
-
-func patchHandleUnmarshal(j []byte, unmarshal func(data []byte, v any) error) (map[string]any, error) {
-	if j == nil {
-		j = []byte("{}")
-	}
-
-	m := map[string]any{}
-	err := unmarshal(j, &m)
-	if err != nil {
-		return nil, mergepatch.ErrBadJSONDoc
-	}
-	return m, nil
-}
-
-// StrategicMergePatchYAML is a small fork of strategicpatch.StrategicMergePatch to allow YAML patches
-// This avoids expensive conversion from YAML to JSON
-func StrategicMergePatchYAML(originalJSON []byte, patchYAML []byte, dataStruct any) ([]byte, error) {
-	schema, err := strategicpatch.NewPatchMetaFromStruct(dataStruct)
-	if err != nil {
-		return nil, err
-	}
-
-	originalMap, err := patchHandleUnmarshal(originalJSON, json.Unmarshal)
-	if err != nil {
-		return nil, err
-	}
-	patchMap, err := patchHandleUnmarshal(patchYAML, func(data []byte, v any) error {
-		return yaml.Unmarshal(data, v)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	result, err := strategicpatch.StrategicMergeMapPatchUsingLookupPatchMeta(originalMap, patchMap, schema)
-	if err != nil {
-		return nil, err
-	}
-
-	return json.Marshal(result)
-}
-
-// applyContainer merges a pod spec, provided as JSON, on top of the provided pod
-func applyOverlayYAML(target *corev1.Pod, overlayYAML []byte) (*corev1.Pod, error) {
-	currentJSON, err := json.Marshal(target)
-	if err != nil {
-		return nil, err
-	}
-
-	pod := corev1.Pod{}
-	// Overlay the injected template onto the original podSpec
-	patched, err := StrategicMergePatchYAML(currentJSON, overlayYAML, pod)
-	if err != nil {
-		return nil, fmt.Errorf("strategic merge: %v", err)
-	}
-
-	if err := json.Unmarshal(patched, &pod); err != nil {
-		return nil, fmt.Errorf("unmarshal patched pod: %v", err)
-	}
-	return &pod, nil
 }
 
 // applyContainer merges a pod spec, provided as JSON, on top of the provided pod

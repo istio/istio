@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** Gateway API `HTTPRoute` and `GRPCRoute` `RegularExpression` path, header, query parameter and
+    method matches that are not valid RE2 expressions being accepted by istiod and then rejected by every proxy
+    that received the route. Such routes are now rejected with an `InvalidConfiguration` status condition,
+    matching the validation already applied to `VirtualService` regex matches.

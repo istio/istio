@@ -23,8 +23,8 @@ import (
 	"istio.io/istio/pkg/bootstrap/platform"
 	istioagent "istio.io/istio/pkg/istio-agent"
 	"istio.io/istio/pkg/ptr"
+	"istio.io/istio/pkg/trafficextension"
 	"istio.io/istio/pkg/util/sets"
-	"istio.io/istio/pkg/wasm"
 )
 
 // Similar with ISTIO_META_, which is used to customize the node metadata - this customizes extra header.
@@ -32,8 +32,8 @@ const xdsHeaderPrefix = "XDS_HEADER_"
 
 func NewAgentOptions(proxy *ProxyArgs, cfg *meshconfig.ProxyConfig, sds istioagent.SDSServiceFactory) *istioagent.AgentOptions {
 	var insecureRegistries []string
-	if wasmInsecureRegistries != "" {
-		insecureRegistries = strings.Split(wasmInsecureRegistries, ",")
+	if trafficExtensionInsecureRegistries != "" {
+		insecureRegistries = strings.Split(trafficExtensionInsecureRegistries, ",")
 	}
 	o := &istioagent.AgentOptions{
 		XDSRootCerts:             xdsRootCA,
@@ -43,12 +43,12 @@ func NewAgentOptions(proxy *ProxyArgs, cfg *meshconfig.ProxyConfig, sds istioage
 		IsIPv6:                   proxy.IsIPv6(),
 		ProxyType:                proxy.Type,
 		EnableDynamicProxyConfig: enableProxyConfigXdsEnv,
-		WASMOptions: wasm.Options{
+		TrafficExtensionOptions: trafficextension.Options{
 			InsecureRegistries:    sets.New(insecureRegistries...),
-			ModuleExpiry:          wasmModuleExpiry,
-			PurgeInterval:         wasmPurgeInterval,
-			HTTPRequestTimeout:    wasmHTTPRequestTimeout,
-			HTTPRequestMaxRetries: wasmHTTPRequestMaxRetries,
+			ModuleExpiry:          trafficExtensionModuleExpiry,
+			PurgeInterval:         trafficExtensionPurgeInterval,
+			HTTPRequestTimeout:    trafficExtensionHTTPRequestTimeout,
+			HTTPRequestMaxRetries: trafficExtensionHTTPRequestMaxRetries,
 		},
 		ProxyIPAddresses:              proxy.IPAddresses,
 		ServiceNode:                   proxy.ServiceNode(),
@@ -62,6 +62,7 @@ func NewAgentOptions(proxy *ProxyArgs, cfg *meshconfig.ProxyConfig, sds istioage
 		GRPCBootstrapPath:             grpcBootstrapEnv,
 		DisableEnvoy:                  disableEnvoyEnv,
 		DNSCapture:                    DNSCaptureByAgent.Get(),
+		DeltaNDS:                      DeltaNDS.Get(),
 		DNSAtGateway:                  EnableDNSAtGateway.Get(),
 		DNSForwardParallel:            DNSForwardParallel.Get(),
 		DNSForwardTimeout:             DNSForwardTimeout.Get(),

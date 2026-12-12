@@ -101,7 +101,7 @@ func findWaypointResources(node *model.Proxy, push *model.PushContext) ([]*model
 // * all services
 // We want to find any VirtualServices that are from a waypointServices to a non-waypointService
 func filterWaypointOutboundServices(
-	referencedServices map[string]sets.String,
+	referencedServices func(hostname string) sets.String,
 	waypointServices map[host.Name]*model.Service,
 	extraNamespacedHostnames sets.Set[model.NamespacedHostname],
 	extraHostnames sets.String,
@@ -109,7 +109,7 @@ func filterWaypointOutboundServices(
 ) []*model.Service {
 	outboundServices := sets.New[string]()
 	for waypointService := range waypointServices {
-		refs := referencedServices[waypointService.String()]
+		refs := referencedServices(waypointService.String())
 		for ref := range refs {
 			// We reference this service. Is it "inbound" for the waypoint or "outbound"?
 			ws, f := waypointServices[host.Name(ref)]

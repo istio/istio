@@ -247,11 +247,10 @@ func TestServiceEndpointDeletionHandlers(t *testing.T) {
 				Old:   &obj,
 			}})
 			assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "service", ID: hostname, Namespace: namespace})
-			assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "xds", ID: hostname, Reason: model.NewReasonStats(model.ServiceUpdate)})
 			fx.AssertEmpty(t, 0)
 		})
 	}
-	t.Run("service handler ignores deleted index buckets", func(t *testing.T) {
+	t.Run("service handler pushes deleted index buckets", func(t *testing.T) {
 		fx := xdsfake.NewFakeXDS()
 		sd := &Controller{XdsUpdater: fx}
 		bucket := krt.IndexObject[string, *model.Service]{Key: namespace + "/" + hostname}
@@ -259,6 +258,7 @@ func TestServiceEndpointDeletionHandlers(t *testing.T) {
 			Event: controllers.EventDelete,
 			Old:   &bucket,
 		}})
+		assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "xds", ID: hostname, Reason: model.NewReasonStats(model.ServiceUpdate)})
 		fx.AssertEmpty(t, 0)
 	})
 }
@@ -285,14 +285,11 @@ func TestServiceEndpointUpdatesSeparatePushReasons(t *testing.T) {
 		{Event: controllers.EventDelete, Old: &deleted},
 		{Event: controllers.EventUpdate, Old: &oldDNS, New: &dns},
 	})
-	// Both endpoint mutations precede the config pushes, which retain their distinct reasons and hosts.
+	// The deletion only cleans up endpoint shards: its config push comes from pushServiceUpdates.
 	assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "service", ID: "deleted.example.com", Namespace: namespace})
 	assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{Type: "eds", ID: "dns.example.com", Namespace: namespace, Endpoints: dns.Endpoints})
 	assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{
 		Type: "xds", ID: "dns.example.com", Reason: model.NewReasonStats(model.EndpointUpdate),
-	})
-	assert.Equal(t, assert.ChannelHasItem(t, fx.Events), Event{
-		Type: "xds", ID: "deleted.example.com", Reason: model.NewReasonStats(model.ServiceUpdate),
 	})
 	fx.AssertEmpty(t, 0)
 }
@@ -1247,8 +1244,8 @@ func TestServiceDiscoveryWorkloadUpdate(t *testing.T) {
 			Event{Type: "service", ID: "updated.com", Namespace: selector.Namespace},
 			Event{Type: "service", ID: "selector.com", Namespace: selector.Namespace},
 			Event{Type: "eds", ID: "updated.com", Namespace: selector.Namespace},
-			Event{Type: "xds", ID: "updated.com"},
-			Event{Type: "xds", ID: "selector.com"},
+			// the deleted host is pushed together with the added one
+			Event{Type: "xds", ID: "selector.com,updated.com"},
 			// the workload is now an endpoint of updated.com instead of selector.com
 			Event{Type: "proxy", ID: "2.2.2.2"},
 		)
@@ -1279,8 +1276,8 @@ func TestServiceDiscoveryWorkloadUpdate(t *testing.T) {
 			Event{Type: "service", ID: "selector.com", Namespace: selector.Namespace},
 			Event{Type: "service", ID: "updated.com", Namespace: selector.Namespace},
 			Event{Type: "eds", ID: "selector.com", Namespace: selector.Namespace},
-			Event{Type: "xds", ID: "selector.com"},
-			Event{Type: "xds", ID: "updated.com"},
+			// the deleted host is pushed together with the added one
+			Event{Type: "xds", ID: "selector.com,updated.com"},
 			Event{Type: "proxy", ID: "2.2.2.2"},
 		)
 	})
