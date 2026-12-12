@@ -414,6 +414,10 @@ func endpointUpdateRequiresPush(oldIstioEndpoints []*IstioEndpoint, incomingEndp
 	for i, ep := range oldIstioEndpoints {
 		oldByKey[ep.Key()] = i
 	}
+	// If there are more distinct old keys than incoming endpoints, at least one key was removed.
+	if len(oldByKey) > len(incomingEndpoints) {
+		return endpoints, true
+	}
 	// Count each old key only once so duplicate incoming endpoints cannot hide a removal.
 	seen := make([]bool, len(oldIstioEndpoints))
 	remaining := len(oldByKey)
