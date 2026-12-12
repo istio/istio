@@ -285,6 +285,20 @@ func TestRender(t *testing.T) {
 			diffSelect:  "DaemonSet:*:ztunnel",
 		},
 		{
+			desc:        "ztunnel-digest-tag-variant",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-plain-tag-variant",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
 			desc:        "istiod-webhook-install",
 			releaseName: "istiod",
 			namespace:   "istio-system",
