@@ -359,6 +359,21 @@ cni:
 `,
 			wantErrs: makeErrors([]string{`could not unmarshal: error unmarshaling JSON: while decoding JSON: unknown field "foo" in istio.operator.v1alpha1.CNIConfig`}),
 		},
+		{
+			desc: "default resourceGroup",
+			yamlStr: `
+pilot:
+  resourceGroup: default
+`,
+		},
+		{
+			desc: "shared resourceGroup",
+			yamlStr: `
+pilot:
+  resourceGroup: shared
+`,
+			wantErrs: makeErrors([]string{`values.pilot.resourceGroup=shared is only supported with Helm, istioctl install requires default`}),
+		},
 	}
 
 	for _, tt := range tests {

@@ -113,6 +113,20 @@ _internal_defaults_do_not_set:
   # See https://kubernetes.io/docs/reference/networking/virtual-ips/#traffic-distribution
   trafficDistribution: ""
 
+  # Selects which resources this release renders, so one istiod revision can be installed as one `shared`
+  # release plus several `workload` releases, for example one per zone with its own `nodeSelector` and
+  # autoscaling, combined with `trafficDistribution: PreferSameZone` on the `shared` release.
+  # - default: render every resource, as a single release does.
+  # - shared: render everything except the Deployment and HorizontalPodAutoscaler. The Service and
+  #   PodDisruptionBudget select the istiod pods of every `workload` release of the revision.
+  # - workload: render only the Deployment and HorizontalPodAutoscaler, named after the release.
+  #   The Deployment selector adds `app.kubernetes.io/instance: <release>`, so each HPA only counts its own pods.
+  # A `workload` release must use the same `revision` as the `shared` release. A `shared` release always
+  # renders the PodDisruptionBudget when `global.defaultPodDisruptionBudget.enabled` is true. To migrate an
+  # existing `default` release, install the `workload` releases first and then switch the existing release
+  # to `shared`, never to `workload`. Only `default` is supported with `istioctl install`.
+  resourceGroup: default
+
   # Ambient mode only.
   # Set this if you install ztunnel to a different namespace from `istiod`.
   # If set, `istiod` will allow connections from trusted node proxy ztunnels

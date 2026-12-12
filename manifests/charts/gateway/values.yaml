@@ -12,6 +12,21 @@ _internal_defaults_do_not_set:
 
   kind: Deployment
 
+  # Selects which resources this release renders, so one gateway can be installed as one `shared`
+  # release plus several `workload` releases, for example one per zone with its own `nodeSelector`
+  # and `autoscaling`.
+  # - default: render every resource, as a single release does.
+  # - shared: render everything except the Deployment and HorizontalPodAutoscaler.
+  # - workload: render only the Deployment and HorizontalPodAutoscaler, named after the release.
+  #   The Deployment selector adds `app.kubernetes.io/instance: <release>`, so each HPA only counts
+  #   its own pods; `selectorLabels` must not set that label.
+  # A `workload` release must set `name` (and `revision`, `labels`, `selectorLabels`, `serviceAccount`)
+  # to the same values as the `shared` release, so its pods match the shared Service and PodDisruptionBudget
+  # and use the shared ServiceAccount. A `shared` release always renders the PodDisruptionBudget when
+  # `podDisruptionBudget` is set. To migrate an existing `default` release, install the `workload` releases
+  # first and then switch the existing release to `shared`, never to `workload`.
+  resourceGroup: default
+
   rbac:
     # If enabled, roles will be created to enable accessing certificates from Gateways. This is not needed
     # when using http://gateway-api.org/.
