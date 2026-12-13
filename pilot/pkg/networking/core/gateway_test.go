@@ -4948,6 +4948,16 @@ func TestGatewayTLSRouteFilterChains(t *testing.T) {
 			want: map[string]string{"first.example.com": "shared", "second.example.com": "shared"},
 		},
 		{
+			name:       "terminate route with wildcard and exact hostnames",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "route-0", host: "*.example.com", sni: []string{"*.example.com", "first.example.com"}, backend: "shared"},
+				{name: "route-1", host: "first.example.com", sni: []string{"*.example.com", "first.example.com"}, backend: "shared"},
+			},
+			want: map[string]string{"*.example.com": "shared", "first.example.com": "shared"},
+		},
+		{
 			name:       "terminate overlapping route hostnames",
 			serverHost: "*.example.com",
 			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
@@ -5046,8 +5056,8 @@ func TestGatewayTLSRouteFilterChains(t *testing.T) {
 			serverHost: "*",
 			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
 			routes: []routeConfig{
-				{name: "tls", host: "*", sni: []string{"*"}, backend: "first"},
 				{name: "tcp", host: "*", backend: "fallback", tcp: true},
+				{name: "tls", host: "*", sni: []string{"*"}, backend: "first"},
 			},
 			want: map[string]string{"*": "first"},
 		},
@@ -5108,6 +5118,10 @@ func TestGatewayTLSRouteFilterChains(t *testing.T) {
 					assert.Equal(t, fc.TransportSocket != nil, wantTLS, "downstream TLS termination")
 					tcp := xdstest.ExtractTCPProxy(t, fc)
 					sni := fc.GetFilterChainMatch().GetServerNames()
+					// Each generated VirtualService contributes only its own hostname.
+					if wantTLS && len(sni) > 1 {
+						t.Errorf("expected at most one SNI host per terminating filter chain, got %v", sni)
+					}
 					if len(sni) == 0 {
 						sni = []string{"*"}
 					}

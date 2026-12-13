@@ -839,7 +839,8 @@ func (lb *ListenerBuilder) createGatewayTCPFilterChainOpts(
 		log.Warnf("gateway %s:%d listener missed network filter", gatewayName, server.Port.Number)
 	} else if !gateway.IsPassThroughServer(server) {
 		// TLSRoutes select their backends by SNI, while TCP routes provide a fallback
-		// for the listener's remaining hostnames.
+		// for the listener's remaining hostnames. A catchall TLSRoute leaves no
+		// fallback because it also matches TLS connections without SNI.
 		filterChains := lb.buildGatewayNetworkFiltersFromTLSRoutes(server, listenerPort, gatewayName, tlsHostsByPort)
 		if filters := lb.buildGatewayNetworkFiltersFromTCPRoutes(server, gatewayName); len(filters) > 0 {
 			sniHosts := lb.node.MergedGateway.TLSServerInfo[server].SNIHosts
@@ -852,7 +853,7 @@ func (lb *ListenerBuilder) createGatewayTCPFilterChainOpts(
 					return len(fc.sniHosts) == 0 || slices.Contains(fc.sniHosts, "*") || slices.Contains(fc.sniHosts, h)
 				})
 			})
-			if len(sniHosts) > 0 || len(filterChains) == 0 {
+			if len(sniHosts) > 0 {
 				filterChains = append(filterChains, &filterChainOpts{
 					sniHosts:       sniHosts,
 					tlsContext:     buildGatewayListenerTLSContext(lb.push, server, lb.node, istionetworking.TransportProtocolTCP),
@@ -992,11 +993,14 @@ func (lb *ListenerBuilder) buildGatewayNetworkFiltersFromTLSRoutes(server *netwo
 					if l4SingleMatch(convertTLSMatchToL4Match(match), server, gatewayName) {
 						sniHosts := match.SniHosts
 						if terminate {
-							// The controller creates one VirtualService per route hostname, while retaining
-							// all SNI matches. Match each hostname independently so duplicate route hosts
-							// do not discard other, non-conflicting hosts from the same TLSRoute.
-							sniHosts = slices.Map(host.NewNames(vsvc.Hosts).Intersection(host.NewNames(sniHosts)),
-								func(h host.Name) string { return string(h) })
+							// The controller creates one VirtualService per route hostname while retaining
+							// compatible SNI matches. Keep only this VirtualService's hostnames covered
+							// by the match so a wildcard cannot also claim its sibling's exact hostname.
+							sniHosts = slices.Filter(vsvc.Hosts, func(h string) bool {
+								return slices.ContainsFunc(match.SniHosts, func(sni string) bool {
+									return host.Name(h).SubsetOf(host.Name(sni))
+								})
+							})
 							sniHosts = lb.filterTLSRouteSNIHosts(server, listenerPort, sniHosts)
 							if len(sniHosts) == 0 {
 								continue

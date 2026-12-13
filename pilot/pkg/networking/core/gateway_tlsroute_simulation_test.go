@@ -25,10 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	metadatafake "k8s.io/client-go/metadata/fake"
-	k8stesting "k8s.io/client-go/testing"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayapiconsts "sigs.k8s.io/gateway-api/pkg/consts"
 
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
@@ -36,7 +33,6 @@ import (
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config/schema/gvk"
-	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
@@ -166,22 +162,6 @@ func TestGatewayTLSRouteListenerPrecedence(t *testing.T) {
 
 				server := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
 					KubernetesObjects: objects,
-					KubeClientModifier: func(client kube.Client) {
-						// The fake server installs CRD metadata after this hook. Add the
-						// real bundle version when those CRDs are created so the Gateway
-						// API controller watches the stable TCPRoute and TLSRoute APIs.
-						metadata := client.Metadata().(*metadatafake.FakeMetadataClient)
-						metadata.PrependReactor("create", "customresourcedefinitions", func(action k8stesting.Action) (bool, runtime.Object, error) {
-							crd := action.(k8stesting.CreateAction).GetObject().(*metav1.PartialObjectMetadata)
-							if crd.Name == "tcproutes.gateway.networking.k8s.io" || crd.Name == "tlsroutes.gateway.networking.k8s.io" {
-								if crd.Annotations == nil {
-									crd.Annotations = map[string]string{}
-								}
-								crd.Annotations[gatewayapiconsts.BundleVersionAnnotation] = gatewayapiconsts.BundleVersion
-							}
-							return false, nil, nil
-						})
-					},
 				})
 				// Assert that the real controller accepted and converted both listeners
 				// and both route kinds, rather than testing hand-built VirtualServices.

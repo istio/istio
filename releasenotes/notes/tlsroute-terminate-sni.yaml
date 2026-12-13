@@ -6,3 +6,5 @@ issue:
 releaseNotes:
   - |
     **Fixed** TLSRoutes attached to a TLS termination listener routing all hostnames to the first backend instead of selecting the backend by SNI.
+    A TCPRoute on the same listener is the fallback for TLS connections that match the listener but no TLSRoute.
+    A catchall TLSRoute also matches TLS connections without SNI and takes precedence over the TCPRoute.
