@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - "63181"
+releaseNotes:
+  - |
+    **Fixed** an issue where istiod could keep an out-of-date list of Gateway API Gateways after a Gateway
+    changed or istiod started. Gateways connecting to that istiod could get no listeners, with their TLS
+    secrets refused as "cross namespace secret reference requires ReferenceGrant", until the Gateway
+    changed again or istiod restarted.
