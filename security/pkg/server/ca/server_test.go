@@ -672,3 +672,26 @@ func TestRecordCertsExipryMetrics(t *testing.T) {
 		mt.Assert(certChainExpirySeconds.Name(), nil, monitortest.AlmostEquals(certTTL.Seconds(), eps))
 	})
 }
+
+func TestServerInitializesCountersAtZero(t *testing.T) {
+	mt := monitortest.New(t)
+	_, err := New(
+		&mockca.FakeCA{
+			KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+		},
+		time.Hour,
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
+
+	mt.Assert(csrCounts.Name(), nil, monitortest.AtLeast(0))
+	mt.Assert(authnErrorCounts.Name(), nil, monitortest.AtLeast(0))
+	mt.Assert(successCounts.Name(), nil, monitortest.AtLeast(0))
+	for _, errType := range []string{"CA_NOT_READY", "CSR_ERROR", "TTL_ERROR", "CERT_GEN_ERROR"} {
+		mt.Assert(certSignErrorCounts.Name(), map[string]string{"error": errType}, monitortest.AtLeast(0))
+	}
+}
