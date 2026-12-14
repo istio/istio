@@ -389,6 +389,7 @@ func (cb *ClusterBuilder) applyDestinationRule(mc *clusterWrapper, clusterMode C
 	trafficPolicy = applyDefaultTrafficPolicy(cb.req.Push.Mesh.GetDefaultTrafficPolicy(), trafficPolicy)
 	opts := buildClusterOpts{
 		mesh:                      cb.req.Push.Mesh,
+		proxyVersion:              cb.proxyVersion,
 		mutable:                   mc,
 		policy:                    trafficPolicy,
 		port:                      port,
@@ -632,9 +633,10 @@ func (cb *ClusterBuilder) buildAllowAnyDFPCluster(tls *networking.ClientTLSSetti
 	cb.applyConnectionPool(cb.req.Push.Mesh, ec, &networking.ConnectionPoolSettings{}, nil)
 	if tls != nil && tls.Mode != networking.ClientTLSSettings_DISABLE {
 		opts := &buildClusterOpts{
-			mesh:      cb.req.Push.Mesh,
-			mutable:   ec,
-			direction: model.TrafficDirectionOutbound,
+			mesh:         cb.req.Push.Mesh,
+			proxyVersion: cb.proxyVersion,
+			mutable:      ec,
+			direction:    model.TrafficDirectionOutbound,
 		}
 		tlsContext, err := cb.buildUpstreamClusterTLSContext(opts, tls)
 		if err != nil {
@@ -719,6 +721,7 @@ func (cb *ClusterBuilder) buildInboundCluster(clusterPort int, bind string,
 
 	opts := buildClusterOpts{
 		mesh:            cb.req.Push.Mesh,
+		proxyVersion:    cb.proxyVersion,
 		mutable:         localCluster,
 		policy:          nil,
 		port:            instance.Port.ServicePort,

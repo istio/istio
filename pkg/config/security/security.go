@@ -384,6 +384,14 @@ var ValidSignatureAlgorithms = sets.New(
 	"mldsa87",
 )
 
+// MLDSASignatureAlgorithms are the ML-DSA names in ValidSignatureAlgorithms. Proxies older than 1.31.2
+// ship a BoringSSL that does not know them.
+var MLDSASignatureAlgorithms = sets.New(
+	"mldsa44",
+	"mldsa65",
+	"mldsa87",
+)
+
 func IsValidCipherSuite(cs string) bool {
 	if cs == "" || cs == "ALL" {
 		return true

@@ -1001,6 +1001,8 @@ type buildClusterOpts struct {
 	gatewayClientCredential string
 	// Set during Gateway TLS composition to disable the implicit CA lookup from CredentialName.
 	credentialNameForClientOnly bool
+	// proxyVersion is the Istio version of the proxy the cluster is built for.
+	proxyVersion *model.IstioVersion
 }
 
 func applyTCPKeepalive(mesh *meshconfig.MeshConfig, c *cluster.Cluster, tcp *networking.ConnectionPoolSettings_TCPSettings) {

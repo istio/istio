@@ -4358,11 +4358,50 @@ func TestApplyDownstreamTLSDefaults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := &tls.CommonTlsContext{}
-			applyDownstreamTLSDefaults(tt.tlsDefaults, ctx)
+			applyDownstreamTLSDefaults(tt.tlsDefaults, ctx, &model.IstioVersion{Major: 1, Minor: 33})
 
 			if diff := cmp.Diff(tt.expected, ctx.TlsParams, protocmp.Transform()); diff != "" {
 				t.Errorf("TlsParams mismatch (-want +got):\n%s", diff)
 			}
+		})
+	}
+}
+
+func TestSignatureAlgorithmsForProxy(t *testing.T) {
+	in := []string{"mldsa65", "ecdsa_secp256r1_sha256", "bogus", "mldsa87"}
+	cases := []struct {
+		name     string
+		in       []string
+		version  *model.IstioVersion
+		expected []string
+	}{
+		{
+			name:     "new proxy keeps ML-DSA",
+			in:       in,
+			version:  &model.IstioVersion{Major: 1, Minor: 31, Patch: 2},
+			expected: []string{"mldsa65", "ecdsa_secp256r1_sha256", "mldsa87"},
+		},
+		{
+			name:     "old proxy drops ML-DSA",
+			in:       in,
+			version:  &model.IstioVersion{Major: 1, Minor: 31, Patch: 1},
+			expected: []string{"ecdsa_secp256r1_sha256"},
+		},
+		{
+			name:     "unknown version drops ML-DSA",
+			in:       in,
+			expected: []string{"ecdsa_secp256r1_sha256"},
+		},
+		{
+			name:     "only ML-DSA on old proxy is empty",
+			in:       []string{"mldsa44"},
+			version:  &model.IstioVersion{Major: 1, Minor: 30},
+			expected: []string{},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, signatureAlgorithmsForProxy(tt.in, tt.version), tt.expected)
 		})
 	}
 }

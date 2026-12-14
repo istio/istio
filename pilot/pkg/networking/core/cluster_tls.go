@@ -36,7 +36,6 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
-	configsecurity "istio.io/istio/pkg/config/security"
 	"istio.io/istio/pkg/log"
 	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/ptr"
@@ -317,7 +316,7 @@ func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSetti
 		}
 	}
 
-	applyTLSDefaults(tlsContext, opts.mesh.GetTlsDefaults())
+	applyTLSDefaults(tlsContext, opts.mesh.GetTlsDefaults(), opts.proxyVersion)
 
 	if isHttp2Cluster(c) {
 		// This is HTTP/2 cluster, advertise it with ALPN.
@@ -334,7 +333,7 @@ func constructSdsSecretConfigFromFile(filename string, customFileSDSCluster bool
 }
 
 // applyTLSDefaults applies tls default settings from mesh config to UpstreamTlsContext.
-func applyTLSDefaults(tlsContext *tlsv3.UpstreamTlsContext, tlsDefaults *v1alpha1.MeshConfig_TLSConfig) {
+func applyTLSDefaults(tlsContext *tlsv3.UpstreamTlsContext, tlsDefaults *v1alpha1.MeshConfig_TLSConfig, version *model.IstioVersion) {
 	if tlsDefaults == nil {
 		return
 	}
@@ -344,7 +343,7 @@ func applyTLSDefaults(tlsContext *tlsv3.UpstreamTlsContext, tlsDefaults *v1alpha
 	if len(tlsDefaults.CipherSuites) > 0 {
 		tlsContext.CommonTlsContext.TlsParams.CipherSuites = tlsDefaults.CipherSuites
 	}
-	if algs := configsecurity.FilterSignatureAlgorithms(tlsDefaults.SignatureAlgorithms); len(algs) > 0 {
+	if algs := signatureAlgorithmsForProxy(tlsDefaults.SignatureAlgorithms, version); len(algs) > 0 {
 		tlsContext.CommonTlsContext.TlsParams.SignatureAlgorithms = algs
 	}
 }

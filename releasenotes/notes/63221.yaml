@@ -8,5 +8,6 @@ releaseNotes:
     **Added** support for configuring TLS signature algorithms with the Gateway resource's `signatureAlgorithms` field,
     `meshConfig.tlsDefaults.signatureAlgorithms`, and the `gateway.istio.io/tls-signature-algorithms` option on a
     Kubernetes Gateway listener. This lets a gateway accept client certificates, such as P-521 certificates over TLS 1.3,
-    that need an algorithm outside the Envoy default list. Unsupported values are ignored. With the `fips-140-2`
-    or `fips-140-3` compliance policy the list is ignored and the FIPS build's own list is used.
+    that need an algorithm outside the Envoy default list. Unsupported values are ignored, and the ML-DSA names are
+    only sent to proxies at 1.31.2 or newer. With the `fips-140-2`
+    compliance policy only FIPS-approved algorithms are kept, and with `fips-140-3` Envoy's FIPS list is always used.

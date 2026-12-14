@@ -198,8 +198,8 @@ func BuildListenerTLSContext(serverTLSSettings *networking.ServerTLSSettings,
 
 	if isSimpleOrMutual(serverTLSSettings.Mode) {
 		// If Mesh TLSDefaults are set, use them.
-		applyDownstreamTLSDefaults(push.Mesh.GetTlsDefaults(), ctx.CommonTlsContext)
-		applyServerTLSSettings(serverTLSSettings, ctx.CommonTlsContext)
+		applyDownstreamTLSDefaults(push.Mesh.GetTlsDefaults(), ctx.CommonTlsContext, proxy.IstioVersion)
+		applyServerTLSSettings(serverTLSSettings, ctx.CommonTlsContext, proxy.IstioVersion)
 	}
 
 	// Compliance for Envoy TLS downstreams.
@@ -207,7 +207,22 @@ func BuildListenerTLSContext(serverTLSSettings *networking.ServerTLSSettings,
 	return ctx
 }
 
-func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ctx *auth.CommonTlsContext) {
+// minMLDSAProxyVersion is the first proxy version whose BoringSSL knows the ML-DSA signature algorithm names.
+var minMLDSAProxyVersion = &model.IstioVersion{Major: 1, Minor: 31, Patch: 2}
+
+// signatureAlgorithmsForProxy drops invalid and duplicate signature algorithms. It also drops ML-DSA
+// for proxies too old to know it, since Envoy would NACK the config.
+func signatureAlgorithmsForProxy(algs []string, version *model.IstioVersion) []string {
+	algs = security.FilterSignatureAlgorithms(algs)
+	if len(algs) == 0 || (version != nil && version.Compare(minMLDSAProxyVersion) >= 0) {
+		return algs
+	}
+	return slices.FilterInPlace(algs, func(a string) bool {
+		return !security.MLDSASignatureAlgorithms.Contains(a)
+	})
+}
+
+func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ctx *auth.CommonTlsContext, version *model.IstioVersion) {
 	if tlsDefaults == nil {
 		return
 	}
@@ -218,7 +233,7 @@ func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ct
 	if len(tlsDefaults.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = tlsDefaults.CipherSuites
 	}
-	if algs := security.FilterSignatureAlgorithms(tlsDefaults.SignatureAlgorithms); len(algs) > 0 {
+	if algs := signatureAlgorithmsForProxy(tlsDefaults.SignatureAlgorithms, version); len(algs) > 0 {
 		tlsParamsOrNew(ctx).SignatureAlgorithms = algs
 	}
 	if tlsDefaults.MinProtocolVersion != meshconfig.MeshConfig_TLSConfig_TLS_AUTO {
@@ -226,7 +241,7 @@ func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ct
 	}
 }
 
-func applyServerTLSSettings(serverTLSSettings *networking.ServerTLSSettings, ctx *auth.CommonTlsContext) {
+func applyServerTLSSettings(serverTLSSettings *networking.ServerTLSSettings, ctx *auth.CommonTlsContext, version *model.IstioVersion) {
 	if serverTLSSettings.MinProtocolVersion != networking.ServerTLSSettings_TLS_AUTO {
 		tlsParamsOrNew(ctx).TlsMinimumProtocolVersion = convertTLSProtocol(serverTLSSettings.MinProtocolVersion)
 	}
@@ -236,7 +251,7 @@ func applyServerTLSSettings(serverTLSSettings *networking.ServerTLSSettings, ctx
 	if len(serverTLSSettings.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = serverTLSSettings.CipherSuites
 	}
-	if algs := security.FilterSignatureAlgorithms(serverTLSSettings.SignatureAlgorithms); len(algs) > 0 {
+	if algs := signatureAlgorithmsForProxy(serverTLSSettings.SignatureAlgorithms, version); len(algs) > 0 {
 		tlsParamsOrNew(ctx).SignatureAlgorithms = algs
 	}
 	if serverTLSSettings.MaxProtocolVersion != networking.ServerTLSSettings_TLS_AUTO {
