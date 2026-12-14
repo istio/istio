@@ -363,7 +363,7 @@ func (s *Server) initConfigSources(args *PilotArgs) (err error) {
 			// ready until the source has synced, as HasSynced is registered above.
 			xdsMCP.RunWithRetry()
 			s.ConfigStores = append(s.ConfigStores, configController)
-			log.Infof("Started XDS configSource %s", configSource.Address)
+			log.Infof("Starting XDS configSource %s", configSource.Address)
 		case Kubernetes:
 			if srcAddress.Path == "" || srcAddress.Path == "/" {
 				err2 := s.initK8SConfigStore(args)
