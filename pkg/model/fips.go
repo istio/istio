@@ -48,20 +48,6 @@ func index(ciphers []string) map[string]struct{} {
 
 var fipsCipherIndex = index(fipsCiphers)
 
-// fipsSigAlgs matches the signature algorithms allowed by the BoringSSL FIPS 202205 compliance policy.
-var fipsSigAlgs = []string{
-	"rsa_pkcs1_sha256",
-	"rsa_pkcs1_sha384",
-	"rsa_pkcs1_sha512",
-	"ecdsa_secp256r1_sha256",
-	"ecdsa_secp384r1_sha384",
-	"rsa_pss_rsae_sha256",
-	"rsa_pss_rsae_sha384",
-	"rsa_pss_rsae_sha512",
-}
-
-var fipsSigAlgIndex = index(fipsSigAlgs)
-
 // EnforceGoCompliance limits the TLS settings to the compliant values.
 // This should be called as the last policy.
 func EnforceGoCompliance(ctx *gotls.Config) {
@@ -123,16 +109,8 @@ func EnforceCompliance(ctx *tls.CommonTlsContext) {
 		}
 		// Default (unset) is P-256
 		ctx.TlsParams.EcdhCurves = nil
-		// Keep only FIPS signature algorithms. If none are left, fall back to the Envoy default.
-		if len(ctx.TlsParams.SignatureAlgorithms) > 0 {
-			var algs []string
-			for _, alg := range ctx.TlsParams.SignatureAlgorithms {
-				if _, ok := fipsSigAlgIndex[alg]; ok {
-					algs = append(algs, alg)
-				}
-			}
-			ctx.TlsParams.SignatureAlgorithms = algs
-		}
+		// FIPS Envoy builds use their own signature algorithm policy.
+		ctx.TlsParams.SignatureAlgorithms = nil
 		return
 	case common_features.FIPS_140_3:
 		if ctx.TlsParams == nil {

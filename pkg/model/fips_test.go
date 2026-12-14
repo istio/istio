@@ -38,15 +38,9 @@ func TestEnforceComplianceSignatureAlgorithms(t *testing.T) {
 			expected: []string{"ecdsa_secp521r1_sha512", "ed25519"},
 		},
 		{
-			name:     "fips-140-2 keeps only FIPS algorithms",
+			name:     "fips-140-2 clears the list",
 			policy:   common_features.FIPS_140_2,
-			in:       []string{"ecdsa_secp521r1_sha512", "ecdsa_secp384r1_sha384", "ed25519", "rsa_pss_rsae_sha256"},
-			expected: []string{"ecdsa_secp384r1_sha384", "rsa_pss_rsae_sha256"},
-		},
-		{
-			name:     "fips-140-2 with no FIPS algorithms falls back to the default",
-			policy:   common_features.FIPS_140_2,
-			in:       []string{"ecdsa_secp521r1_sha512", "ed25519"},
+			in:       []string{"ecdsa_secp384r1_sha384", "rsa_pss_rsae_sha256"},
 			expected: nil,
 		},
 		{
