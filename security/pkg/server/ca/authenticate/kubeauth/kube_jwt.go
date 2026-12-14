@@ -129,7 +129,7 @@ func (a *KubeJWTAuthenticator) authenticate(targetJWT string, clusterID cluster.
 
 	id, err := tokenreview.ValidateK8sJwt(kubeClient, targetJWT, security.TokenAudiences)
 	if err != nil {
-		return nil, fmt.Errorf("failed to validate the JWT from cluster %q: %v", clusterID, err)
+		return nil, fmt.Errorf("failed to validate the JWT from cluster %q: %w", clusterID, err)
 	}
 	if id.PodServiceAccount == "" {
 		return nil, fmt.Errorf("failed to parse the JWT; service account required")

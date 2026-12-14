@@ -36,6 +36,11 @@ var (
 		"The number of authentication failures.",
 	)
 
+	authnBackendErrorCounts = monitoring.NewSum(
+		"citadel_server_authentication_backend_failures_total",
+		"The number of authentication failures caused by backend errors.",
+	)
+
 	csrParsingErrorCounts = monitoring.NewSum(
 		"citadel_server_csr_parsing_err_count",
 		"The number of errors occurred when parsing the CSR.",
@@ -80,6 +85,7 @@ var (
 type monitoringMetrics struct {
 	CSR               monitoring.Metric
 	AuthnError        monitoring.Metric
+	AuthnBackendError monitoring.Metric
 	Success           monitoring.Metric
 	CSRError          monitoring.Metric
 	IDExtractionError monitoring.Metric
@@ -91,6 +97,7 @@ func newMonitoringMetrics() monitoringMetrics {
 	return monitoringMetrics{
 		CSR:               csrCounts,
 		AuthnError:        authnErrorCounts,
+		AuthnBackendError: authnBackendErrorCounts,
 		Success:           successCounts,
 		CSRError:          csrParsingErrorCounts,
 		IDExtractionError: idExtractionErrorCounts,
