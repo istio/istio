@@ -4316,6 +4316,22 @@ func TestApplyDownstreamTLSDefaults(t *testing.T) {
 			},
 		},
 		{
+			name: "SignatureAlgorithms are applied, invalid ones dropped",
+			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+				SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512", "bogus", "ecdsa_secp256r1_sha256"},
+			},
+			expected: &tls.TlsParameters{
+				SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512", "ecdsa_secp256r1_sha256"},
+			},
+		},
+		{
+			name: "only invalid SignatureAlgorithms leave params unset",
+			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+				SignatureAlgorithms: []string{"bogus"},
+			},
+			expected: nil,
+		},
+		{
 			name: "CipherSuites are applied",
 			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
 				CipherSuites: []string{"ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES128-GCM-SHA256"},

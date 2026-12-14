@@ -100,8 +100,8 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v4 v4.3.3
-	istio.io/api v1.32.0-alpha.0.0.20261204005450-d3422e9dbb9a
-	istio.io/client-go v1.32.0-alpha.0.0.20261204005850-ad60fa501735
+	istio.io/api v1.32.0-alpha.0.0.20261215171123-f33d510a75c6
+	istio.io/client-go v1.32.0-alpha.0.0.20261215171624-cdab0471f265
 	k8s.io/api v0.37.2
 	k8s.io/apiextensions-apiserver v0.37.2
 	k8s.io/apimachinery v0.37.2

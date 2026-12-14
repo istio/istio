@@ -36,6 +36,7 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
+	configsecurity "istio.io/istio/pkg/config/security"
 	"istio.io/istio/pkg/log"
 	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/ptr"
@@ -342,6 +343,9 @@ func applyTLSDefaults(tlsContext *tlsv3.UpstreamTlsContext, tlsDefaults *v1alpha
 	}
 	if len(tlsDefaults.CipherSuites) > 0 {
 		tlsContext.CommonTlsContext.TlsParams.CipherSuites = tlsDefaults.CipherSuites
+	}
+	if algs := configsecurity.FilterSignatureAlgorithms(tlsDefaults.SignatureAlgorithms); len(algs) > 0 {
+		tlsContext.CommonTlsContext.TlsParams.SignatureAlgorithms = algs
 	}
 }
 

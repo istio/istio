@@ -540,6 +540,26 @@ func validateALPNProtocols(tls *networking.ServerTLSSettings) (v Validation) {
 	return v
 }
 
+func validateSignatureAlgorithms(algs []string) (v Validation) {
+	invalid := sets.New[string]()
+	valid := sets.New[string]()
+	duplicates := sets.New[string]()
+	for _, alg := range algs {
+		if !security.IsValidSignatureAlgorithm(alg) {
+			invalid.Insert(alg)
+		} else if valid.InsertContains(alg) {
+			duplicates.Insert(alg)
+		}
+	}
+	if len(invalid) > 0 {
+		v = AppendWarningf(v, "ignoring invalid signature algorithms: %v", sets.SortedList(invalid))
+	}
+	if len(duplicates) > 0 {
+		v = AppendWarningf(v, "ignoring duplicate signature algorithms: %v", sets.SortedList(duplicates))
+	}
+	return v
+}
+
 func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 	if tls == nil {
 		// no tls config at all is valid
@@ -569,6 +589,8 @@ func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 	if len(duplicateCiphers) > 0 {
 		v = AppendWarningf(v, "ignoring duplicate cipher suites: %v", sets.SortedList(duplicateCiphers))
 	}
+
+	v = AppendValidation(v, validateSignatureAlgorithms(tls.SignatureAlgorithms))
 
 	v = AppendValidation(v, validateALPNProtocols(tls))
 

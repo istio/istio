@@ -218,6 +218,9 @@ func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ct
 	if len(tlsDefaults.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = tlsDefaults.CipherSuites
 	}
+	if algs := security.FilterSignatureAlgorithms(tlsDefaults.SignatureAlgorithms); len(algs) > 0 {
+		tlsParamsOrNew(ctx).SignatureAlgorithms = algs
+	}
 	if tlsDefaults.MinProtocolVersion != meshconfig.MeshConfig_TLSConfig_TLS_AUTO {
 		tlsParamsOrNew(ctx).TlsMinimumProtocolVersion = authnutils.GetMinTLSVersion(tlsDefaults.MinProtocolVersion)
 	}
@@ -232,6 +235,9 @@ func applyServerTLSSettings(serverTLSSettings *networking.ServerTLSSettings, ctx
 	}
 	if len(serverTLSSettings.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = serverTLSSettings.CipherSuites
+	}
+	if algs := security.FilterSignatureAlgorithms(serverTLSSettings.SignatureAlgorithms); len(algs) > 0 {
+		tlsParamsOrNew(ctx).SignatureAlgorithms = algs
 	}
 	if serverTLSSettings.MaxProtocolVersion != networking.ServerTLSSettings_TLS_AUTO {
 		tlsParamsOrNew(ctx).TlsMaximumProtocolVersion = convertTLSProtocol(serverTLSSettings.MaxProtocolVersion)
