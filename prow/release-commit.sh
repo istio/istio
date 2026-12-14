@@ -39,7 +39,7 @@ docker run --rm --privileged "${DOCKER_HUB}/qemu-user-static" --reset -p yes
 export ISTIO_DOCKER_QEMU=true
 
 # Use a pinned version in case breaking changes are needed
-BUILDER_SHA=5c2fd1fb4c12686858537a04027762ed6a7e4a46
+BUILDER_SHA=bbcd8170096e2526439bab85c81cfb79a6758405
 
 # Reference to the next minor version of Istio
 # This will create a version like 1.30.0-alpha.<sha>
