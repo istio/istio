@@ -80,29 +80,19 @@ func NewHostSetManager(setPrefix string, enableIPv6 bool) (*HostNftSetManager, e
 	return manager, nil
 }
 
-// initializeSets creates the nftables table and the probe sets over netlink,
-// without going through the nft binary.
-//
-// The nft CLI, starting with 1.1.2, stores key type information in the
-// userdata of every set it creates. nft binaries older than 1.1.4 crash
-// parsing that userdata, so any `nft list ruleset` on a host with such a
-// binary (for example RHCOS 9.4/9.6, used by OpenShift 4.18-4.21) segfaults
-// once a set created by a newer nft exists, which crash-loops host agents
-// like ovnkube-node. See https://github.com/istio/istio/issues/58492.
-// Creating the sets over netlink attaches no userdata at all, which every
-// nft version reads fine. Set elements, chains and rules do not carry the
-// problematic userdata and keep going through the nft binary.
+// initializeSets creates the nftables table and the probe sets over netlink
+// rather than through the nft binary: nft >= 1.1.2 attaches set userdata that
+// host nft binaries < 1.1.4 segfault on when listing the ruleset (#58492).
+// Elements, chains and rules carry no such userdata and stay on the binary.
 func (h *HostNftSetManager) initializeSets() error {
 	conn, err := newHostSetConn()
 	if err != nil {
 		return err
 	}
 
-	// Sets created by earlier Istio versions went through the nft binary and
-	// carry userdata (at minimum the set comment). Recreate the table when we
-	// find such a set, so already affected nodes converge to userdata-free
-	// sets without a reboot: the chains, rules and set elements are rebuilt
-	// by the startup reconciliation right after this runs.
+	// Sets created by earlier versions via the nft binary carry userdata.
+	// Recreate the table so affected nodes heal; rules and elements are
+	// rebuilt by the startup reconciliation.
 	userdata, err := setsUserdataVar(AmbientNatTable)
 	if err != nil {
 		return fmt.Errorf("failed to inspect existing nftables sets: %w", err)
@@ -118,7 +108,6 @@ func (h *HostNftSetManager) initializeSets() error {
 
 	table = conn.AddTable(table)
 
-	// Create IPv4 set
 	if err := conn.AddSet(&gonft.Set{
 		Table:   table,
 		Name:    h.v4SetName,
@@ -127,7 +116,6 @@ func (h *HostNftSetManager) initializeSets() error {
 		return fmt.Errorf("failed to add nftables set %s: %w", h.v4SetName, err)
 	}
 
-	// Create IPv6 set if enabled
 	if h.enableIPv6 {
 		if err := conn.AddSet(&gonft.Set{
 			Table:   table,

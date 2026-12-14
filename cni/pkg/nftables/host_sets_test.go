@@ -76,12 +76,8 @@ func runInitializeSets(t *testing.T, existing map[string][]byte) []netlink.Messa
 	return captured
 }
 
-// The whole reason the probe sets are created over netlink instead of through
-// the nft binary: the nft CLI (since 1.1.2) stores key type information in
-// the userdata of every set it creates, and host nft binaries older than
-// 1.1.4 segfault parsing it when listing the ruleset (istio/istio#58492). On
-// OpenShift 4.18-4.21 that crash-loops ovnkube-node and takes down pod
-// networking on the node. Netlink-created sets must carry no userdata at all.
+// Host nft binaries < 1.1.4 segfault on set userdata written by nft >= 1.1.2
+// (#58492), so the netlink-created sets must carry none at all.
 func TestInitializeSetsWritesNoUserdata(t *testing.T) {
 	captured := runInitializeSets(t, map[string][]byte{})
 
@@ -100,14 +96,10 @@ func TestInitializeSetsWritesNoUserdata(t *testing.T) {
 	assert.Equal(t, newSets, 2)
 }
 
-// Nodes that ran a previous Istio version already hold probe sets created by
-// the nft binary, with the crash-triggering userdata persisted in the kernel.
-// Initialization must detect those and recreate the table, or such nodes stay
-// broken after an upgrade until they are drained and rebooted.
+// Sets created by earlier versions carry userdata persisted in the kernel;
+// initialization must recreate the table or upgraded nodes stay broken.
 func TestInitializeSetsRecreatesPoisonedSets(t *testing.T) {
-	// What an upgrade from an older Istio looks like: the previous code set a
-	// set-level comment, which the nft binary stores as userdata (newer nft
-	// binaries add the key type information on top).
+	// the set comment the previous implementation wrote, stored as userdata
 	oldComment := userdata.AppendString(nil, userdata.NFTNL_UDATA_SET_COMMENT,
 		"UUID of the pods that are part of ambient mesh")
 	captured := runInitializeSets(t, map[string][]byte{

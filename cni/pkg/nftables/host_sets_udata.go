@@ -24,10 +24,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// setsUserdata returns the raw NFTA_SET_USERDATA payload of every set in the
-// given inet-family table, keyed by set name; sets without userdata map to
-// nil. A missing table yields an empty map. github.com/google/nftables does
-// not expose set userdata, so this issues the NFT_MSG_GETSET dump itself.
+// setsUserdata returns the raw NFTA_SET_USERDATA of every set in the given
+// inet-family table, keyed by set name (nil when absent, empty map when the
+// table does not exist). google/nftables does not expose set userdata.
 func setsUserdata(table string) (map[string][]byte, error) {
 	conn, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
