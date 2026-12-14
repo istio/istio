@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue:
+  - 63285
+releaseNotes:
+  - |
+    **Fixed** `meshConfig.meshMTLS.ecdhCurves` and `signatureAlgorithms` configuration
+    for inbound and outbound Envoy mesh mTLS. The configured lists preserve preference
+    order and replace the proxy defaults. These settings are not applied by ztunnel;
+    mesh configuration validation reports this limitation.

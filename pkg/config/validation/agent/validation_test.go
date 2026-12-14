@@ -1323,6 +1323,55 @@ func TestValidateMeshConfigDefaultInboundHTTPRetryPolicy(t *testing.T) {
 	}
 }
 
+func TestValidateMeshTLSConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		tls  *meshconfig.MeshConfig_TLSConfig
+		err  string
+	}{
+		{name: "unset"},
+		{name: "empty", tls: &meshconfig.MeshConfig_TLSConfig{}},
+		{
+			name: "ordered curves and signatures",
+			tls: &meshconfig.MeshConfig_TLSConfig{
+				EcdhCurves:          []string{"P-384", "X25519", "P-256"},
+				SignatureAlgorithms: []string{"rsa_pss_rsae_sha384", "ecdsa_secp256r1_sha256"},
+			},
+		},
+		{
+			name: "unknown curve",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"invalid"}},
+			err:  "unrecognized ECDH curve",
+		},
+		{
+			name: "empty curve",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{""}},
+			err:  "unrecognized ECDH curve",
+		},
+		{
+			name: "unknown signature",
+			tls:  &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{"invalid"}},
+			err:  "unrecognized signature algorithm",
+		},
+		{
+			name: "empty signature",
+			tls:  &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{""}},
+			err:  "unrecognized signature algorithm",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateMeshTLSConfig(&meshconfig.MeshConfig{MeshMTLS: tt.tls})
+			if tt.err == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Fatalf("want error containing %q, got %v", tt.err, err)
+			}
+		})
+	}
+}
+
 func TestValidateMeshConfig(t *testing.T) {
 	if _, err := ValidateMeshConfig(&meshconfig.MeshConfig{}); err == nil {
 		t.Error("expected an error on an empty mesh config")
@@ -1376,7 +1425,6 @@ func TestValidateMeshConfig(t *testing.T) {
 			"trustDomainAliases[0]",
 			"trustDomainAliases[1]",
 			"trustDomainAliases[2]",
-			"mesh TLS does not support ECDH curves configuration",
 			"invalid default inbound http retry policy: \"not-a-policy\" is not a valid retryOn policy",
 		}
 		switch err := err.(type) {
@@ -1399,6 +1447,7 @@ func TestValidateMeshConfig(t *testing.T) {
 		t.Errorf("expected a warning on invalid proxy mesh config: %v", invalid)
 	} else {
 		wantWarnings := []string{
+			"meshMTLS ecdhCurves and signatureAlgorithms are only supported by Envoy proxies",
 			"detected unrecognized ECDH curves",
 			"detected duplicate ECDH curves",
 			"perTryTimeout is ignored by the default inbound http retry policy",

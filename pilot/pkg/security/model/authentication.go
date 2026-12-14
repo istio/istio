@@ -21,6 +21,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 
+	meshconfig "istio.io/api/mesh/v1alpha1"
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/model/credentials"
@@ -392,6 +393,22 @@ func ApplyCredentialSDSToServerCommonTLSContext(tlsContext *tls.CommonTlsContext
 
 func EnforceGoCompliance(ctx *gotls.Config) {
 	pm.EnforceGoCompliance(ctx)
+}
+
+// ApplyMeshTLSParameters applies mesh key exchange and signature preferences, leaving other TLS settings unchanged.
+func ApplyMeshTLSParameters(ctx *tls.CommonTlsContext, config *meshconfig.MeshConfig_TLSConfig) {
+	if len(config.GetEcdhCurves()) == 0 && len(config.GetSignatureAlgorithms()) == 0 {
+		return
+	}
+	if ctx.TlsParams == nil {
+		ctx.TlsParams = &tls.TlsParameters{}
+	}
+	if len(config.GetEcdhCurves()) > 0 {
+		ctx.TlsParams.EcdhCurves = config.EcdhCurves
+	}
+	if len(config.GetSignatureAlgorithms()) > 0 {
+		ctx.TlsParams.SignatureAlgorithms = config.SignatureAlgorithms
+	}
 }
 
 func EnforceCompliance(ctx *tls.CommonTlsContext) {
