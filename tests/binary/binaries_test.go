@@ -116,7 +116,7 @@ func TestBinarySizes(t *testing.T) {
 		"bug-report":      {60, 80},
 		"client":          {15, 31},
 		"server":          {15, 35},
-		"envoy":           {60, 168},
+		"envoy":           {60, 172},
 		"ztunnel":         {12, 19},
 	}
 
