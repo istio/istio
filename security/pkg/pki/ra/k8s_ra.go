@@ -180,15 +180,17 @@ func (r *KubernetesRA) SetCACertificatesFromMeshConfig(caCertificates []*meshcon
 	r.mutex.Unlock()
 }
 
-// authorizeCertSigner enforces cert_signer_namespace_map. Every identity in the CSR (i.e. every
-// identity the issued certificate will carry) must be a SPIFFE ID whose namespace is mapped to
-// the requested signer. Checking the CSR rather than the caller identities prevents a caller
-// holding identities in multiple namespaces from using one namespace's signer for another.
+// authorizeCertSigner enforces cert_signer_namespace_map. Requests for the default signer (empty
+// certSigner) are always allowed. Requests for any other signer require every identity in the CSR
+// (i.e. every identity the issued certificate will carry) to be a SPIFFE ID whose namespace is
+// mapped to the requested signer. Checking the CSR rather than the caller identities prevents a
+// caller holding identities in multiple namespaces from using one namespace's signer for another.
+// The trust domain of the identities is not considered.
 func (r *KubernetesRA) authorizeCertSigner(csrPEM []byte, certSigner string) error {
 	r.mutex.RLock()
 	nsMap := r.certSignerNamespaceMap
 	r.mutex.RUnlock()
-	if len(nsMap) == 0 {
+	if len(nsMap) == 0 || certSigner == "" {
 		return nil
 	}
 	csr, err := util.ParsePemEncodedCSR(csrPEM)
@@ -211,11 +213,11 @@ func (r *KubernetesRA) authorizeCertSigner(csrPEM []byte, certSigner string) err
 		}
 		authorized, ok := nsMap[id.Namespace]
 		if !ok {
-			return raerror.NewError(raerror.CertGenError,
-				fmt.Errorf("namespace %q is not authorized by cert_signer_namespace_map", id.Namespace))
+			return raerror.NewError(raerror.PermissionDenied,
+				fmt.Errorf("namespace %q is not authorized for signer %q by cert_signer_namespace_map", id.Namespace, certSigner))
 		}
 		if certSigner != authorized {
-			return raerror.NewError(raerror.CertGenError,
+			return raerror.NewError(raerror.PermissionDenied,
 				fmt.Errorf("namespace %q requested signer %q but is authorized for %q",
 					id.Namespace, certSigner, authorized))
 		}

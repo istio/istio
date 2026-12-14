@@ -24,15 +24,17 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"net"
 	"os"
 	"path"
-	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 	cert "k8s.io/api/certificates/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,6 +48,7 @@ import (
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/env"
 	"istio.io/istio/security/pkg/pki/ca"
+	raerror "istio.io/istio/security/pkg/pki/error"
 	pkiutil "istio.io/istio/security/pkg/pki/util"
 	caserver "istio.io/istio/security/pkg/server/ca"
 )
@@ -470,6 +473,18 @@ func TestCertSignerNamespaceMapIntegration(t *testing.T) {
 			certSigner:   authorizedSigner,
 			expectReject: false,
 		},
+		{
+			name:         "default signer is allowed for namespace not in map",
+			nsMap:        map[string]string{"payments": "pay-signer"},
+			certSigner:   "",
+			expectReject: false,
+		},
+		{
+			name:         "default signer is allowed for mapped namespace",
+			nsMap:        map[string]string{"default": authorizedSigner},
+			certSigner:   "",
+			expectReject: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -504,15 +519,13 @@ func TestCertSignerNamespaceMapIntegration(t *testing.T) {
 			ctx := peer.NewContext(context.Background(), p)
 
 			_, err = server.CreateCertificate(ctx, req)
-			if tc.expectReject && err == nil {
-				t.Error("expected rejection but request succeeded")
+			if tc.expectReject && status.Code(err) != codes.PermissionDenied {
+				t.Errorf("expected PermissionDenied, got: %v", err)
 			}
-			if !tc.expectReject && err != nil {
-				// The request may still fail at the cert-chain level (root cert not in mesh config),
-				// but it must NOT fail due to namespace map authorization.
-				if errMsg := err.Error(); strings.Contains(errMsg, "cert_signer_namespace_map") || strings.Contains(errMsg, "not authorized") {
-					t.Errorf("unexpected namespace map rejection: %v", err)
-				}
+			// The request may still fail at the cert-chain level (root cert not in mesh config),
+			// but it must NOT fail due to namespace map authorization.
+			if !tc.expectReject && status.Code(err) == codes.PermissionDenied {
+				t.Errorf("unexpected namespace map rejection: %v", err)
 			}
 		})
 	}
@@ -554,6 +567,20 @@ func TestCertSignerNamespaceMap(t *testing.T) {
 			requestedSigner: "kube-apiserver-client",
 			expectError:     true,
 		},
+		{
+			name:            "default signer is allowed for namespace not in map",
+			nsMap:           map[string]string{"payments": "pay-signer"},
+			namespace:       "default",
+			requestedSigner: "",
+			expectError:     false,
+		},
+		{
+			name:            "default signer is allowed for mapped namespace",
+			nsMap:           map[string]string{"default": "kube-apiserver-client"},
+			namespace:       "default",
+			requestedSigner: "",
+			expectError:     false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -577,8 +604,8 @@ func TestCertSignerNamespaceMap(t *testing.T) {
 				CertSigner: tc.requestedSigner,
 			}
 			_, err = r.Sign(csrPEM, certOpts)
-			if tc.expectError && err == nil {
-				t.Errorf("expected error but got none")
+			if tc.expectError {
+				assertPermissionDenied(t, err)
 			}
 			if !tc.expectError && err != nil {
 				t.Errorf("expected no error but got: %v", err)
@@ -622,12 +649,20 @@ func TestCertSignerNamespaceMapMultipleCallerIdentities(t *testing.T) {
 				TTL:        60 * time.Second,
 				CertSigner: tc.signer,
 			})
-			if tc.expectError && err == nil {
-				t.Errorf("expected error but got none")
+			if tc.expectError {
+				assertPermissionDenied(t, err)
 			}
 			if !tc.expectError && err != nil {
 				t.Errorf("expected no error but got: %v", err)
 			}
 		})
+	}
+}
+
+func assertPermissionDenied(t *testing.T, err error) {
+	t.Helper()
+	var raErr *raerror.Error
+	if !errors.As(err, &raErr) || raErr.HTTPErrorCode() != codes.PermissionDenied {
+		t.Errorf("expected PermissionDenied error, got: %v", err)
 	}
 }
