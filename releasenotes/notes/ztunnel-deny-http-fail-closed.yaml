@@ -14,6 +14,11 @@ releaseNotes:
 upgradeNotes:
   - title: 'ztunnel now enforces `DENY` AuthorizationPolicies that include HTTP attributes'
     content: |
+      **This behavior change is made by ztunnel, and takes effect on each node when its ztunnel is upgraded.**
+      Upgrading istiod alone does not change enforcement: istiod sends the same configuration as before, and only
+      the policy status message changes. Until a node's ztunnel is upgraded, it keeps the previous behavior, even
+      though the policy status already describes the new one.
+
       ztunnel now correctly enforces `DENY` `AuthorizationPolicies` that include HTTP attributes (such as `methods`,
       `paths`, `requestPrincipals`, or `request.*` conditions). Because ztunnel cannot evaluate HTTP attributes, it
       treats them as matching, and the rest of the rule determines what is denied:
@@ -25,5 +30,3 @@ upgradeNotes:
       Previously, ztunnel did not apply some of these rules, so traffic that was allowed before the upgrade may be
       denied after it. To enforce HTTP attributes as written, bind the policy to a waypoint proxy with `targetRefs`.
       Policies affected by this change report that ztunnel does not support HTTP attributes in their status.
-
-      ztunnel instances that have not been upgraded keep the previous behavior.
