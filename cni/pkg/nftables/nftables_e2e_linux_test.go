@@ -16,6 +16,7 @@ package nftables
 
 import (
 	"bytes"
+	"context"
 	"net/netip"
 	"os/exec"
 	"sync"
@@ -206,6 +207,82 @@ func TestHostSetReplaceUpdatesComment(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, len(entries), 0)
 		})
+	}
+}
+
+// TestHostSetsUserdataCompat covers istio/istio#58492: before this fix, the
+// probe sets were created through the nft binary, which persists userdata on
+// the set in the kernel (the set comment; nft 1.1.2 and newer also store key
+// type information there). Host nft binaries older than 1.1.4 segfault
+// parsing that userdata on any `nft list ruleset`, so on hosts shipping such
+// a binary (RHCOS 9.4/9.6 on OpenShift 4.18-4.21) the node's own agents, like
+// ovnkube-node, crash-loop once Istio has written its table. The sets are now
+// created over netlink with no userdata, and initialization recreates sets
+// that a previous Istio version already poisoned.
+//
+// The cross-version segfault itself needs two nft binaries and cannot run
+// here; what is asserted instead is the exact on-kernel marker that decides
+// it: NFTA_SET_USERDATA present (before) versus absent (after).
+func TestHostSetsUserdataCompat(t *testing.T) {
+	setup(t)
+
+	originalNftProvider := nftProviderVar
+	nftProviderVar = func(family knftables.Family, table string) (builder.NftablesAPI, error) {
+		return builder.NewNftImpl(family, table)
+	}
+	defer func() {
+		nftProviderVar = originalNftProvider
+	}()
+
+	v4Set := config.ProbeIPSet + "-v4"
+
+	// Before: create the probe set exactly like the previous implementation
+	// did, through the nft binary with a set-level comment.
+	nft, err := builder.NewNftImpl(knftables.InetFamily, AmbientNatTable)
+	assert.NoError(t, err)
+	tx := nft.NewTransaction()
+	tx.Add(&knftables.Table{})
+	tx.Add(&knftables.Set{
+		Name:    v4Set,
+		Type:    "ipv4_addr",
+		Comment: knftables.PtrTo("UUID of the pods that are part of ambient mesh"),
+	})
+	assert.NoError(t, nft.Run(context.TODO(), tx))
+
+	userdata, err := setsUserdata(AmbientNatTable)
+	assert.NoError(t, err)
+	if len(userdata[v4Set]) == 0 {
+		t.Fatalf("nft-binary-created set carries no userdata; expected the poisoned state old host nft binaries crash on")
+	}
+
+	// After: initialization detects the poisoned set, recreates the table, and
+	// the resulting sets carry no userdata at all.
+	setManager, err := NewHostSetManager(config.ProbeIPSet, true)
+	assert.NoError(t, err)
+	defer func() {
+		_ = setManager.DestroySet()
+	}()
+
+	userdata, err = setsUserdata(AmbientNatTable)
+	assert.NoError(t, err)
+	for _, set := range []string{v4Set, config.ProbeIPSet + "-v6"} {
+		if ud, ok := userdata[set]; !ok {
+			t.Errorf("set %s missing after recreation", set)
+		} else if len(ud) > 0 {
+			t.Errorf("set %s still carries userdata %x after recreation", set, ud)
+		}
+	}
+
+	// The nft binary must still interoperate with the netlink-created sets:
+	// element reconciliation with comments and ruleset listing both work.
+	ip := netip.MustParseAddr("10.0.0.2")
+	assert.NoError(t, setManager.AddIP(ip, 0, "uid-compat", true))
+	entries, err := setManager.ListEntriesByIP()
+	assert.NoError(t, err)
+	assert.Equal(t, slices.Map(entries, netip.Addr.String), []string{ip.String()})
+	assert.NoError(t, setManager.ClearEntriesWithComment("uid-compat"))
+	if nftDump := dumpRuleset(t); nftDump == "" {
+		t.Fatal("nft could not list the ruleset with netlink-created sets")
 	}
 }
 

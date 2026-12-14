@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 58492
+releaseNotes:
+  - |
+    **Fixed** istio-cni creating its host nftables probe sets through the bundled nft binary,
+    which attaches userdata that host nft binaries older than 1.1.4 crash on when listing the
+    ruleset. On hosts shipping such a binary (for example RHCOS 9.4 and 9.6, used by
+    OpenShift 4.18 to 4.21) this crash-looped node agents such as `ovnkube-node` and broke pod
+    networking on the node when ambient mode ran with `global.nativeNftables=true`. The sets
+    are now created over netlink without userdata, and sets written by earlier Istio versions
+    are recreated on CNI startup so affected nodes recover without a reboot.

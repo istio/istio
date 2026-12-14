@@ -20,9 +20,25 @@ import (
 	"fmt"
 	"net/netip"
 
+	gonft "github.com/google/nftables"
 	"sigs.k8s.io/knftables"
 
 	"istio.io/istio/tools/istio-nftables/pkg/builder"
+)
+
+// hostSetConn is the subset of github.com/google/nftables Conn used to create
+// the host probe sets over netlink.
+type hostSetConn interface {
+	AddTable(t *gonft.Table) *gonft.Table
+	DelTable(t *gonft.Table)
+	AddSet(s *gonft.Set, vals []gonft.SetElement) error
+	Flush() error
+}
+
+// Overridable in tests.
+var (
+	newHostSetConn  = func() (hostSetConn, error) { return gonft.New() }
+	setsUserdataVar = setsUserdata
 )
 
 // HostNftSetManager implements AddressSetManager using nftables sets
@@ -64,39 +80,67 @@ func NewHostSetManager(setPrefix string, enableIPv6 bool) (*HostNftSetManager, e
 	return manager, nil
 }
 
-// initializeSets creates the nftables table and sets
+// initializeSets creates the nftables table and the probe sets over netlink,
+// without going through the nft binary.
+//
+// The nft CLI, starting with 1.1.2, stores key type information in the
+// userdata of every set it creates. nft binaries older than 1.1.4 crash
+// parsing that userdata, so any `nft list ruleset` on a host with such a
+// binary (for example RHCOS 9.4/9.6, used by OpenShift 4.18-4.21) segfaults
+// once a set created by a newer nft exists, which crash-loops host agents
+// like ovnkube-node. See https://github.com/istio/istio/issues/58492.
+// Creating the sets over netlink attaches no userdata at all, which every
+// nft version reads fine. Set elements, chains and rules do not carry the
+// problematic userdata and keep going through the nft binary.
 func (h *HostNftSetManager) initializeSets() error {
-	nft, err := h.nftProvider(knftables.InetFamily, AmbientNatTable)
+	conn, err := newHostSetConn()
 	if err != nil {
 		return err
 	}
 
-	tx := nft.NewTransaction()
+	// Sets created by earlier Istio versions went through the nft binary and
+	// carry userdata (at minimum the set comment). Recreate the table when we
+	// find such a set, so already affected nodes converge to userdata-free
+	// sets without a reboot: the chains, rules and set elements are rebuilt
+	// by the startup reconciliation right after this runs.
+	userdata, err := setsUserdataVar(AmbientNatTable)
+	if err != nil {
+		return fmt.Errorf("failed to inspect existing nftables sets: %w", err)
+	}
+	table := &gonft.Table{Family: gonft.TableFamilyINet, Name: AmbientNatTable}
+	for name, ud := range userdata {
+		if len(ud) > 0 {
+			log.Infof("recreating nftables table %s: set %s carries userdata that older host nft binaries cannot read", AmbientNatTable, name)
+			conn.DelTable(table)
+			break
+		}
+	}
 
-	// Create table
-	tx.Add(&knftables.Table{})
+	table = conn.AddTable(table)
 
 	// Create IPv4 set
-	tx.Add(&knftables.Set{
+	if err := conn.AddSet(&gonft.Set{
+		Table:   table,
 		Name:    h.v4SetName,
-		Type:    "ipv4_addr",
-		Comment: knftables.PtrTo("UUID of the pods that are part of ambient mesh"),
-	})
+		KeyType: gonft.TypeIPAddr,
+	}, nil); err != nil {
+		return fmt.Errorf("failed to add nftables set %s: %w", h.v4SetName, err)
+	}
 
 	// Create IPv6 set if enabled
 	if h.enableIPv6 {
-		tx.Add(&knftables.Set{
+		if err := conn.AddSet(&gonft.Set{
+			Table:   table,
 			Name:    h.v6SetName,
-			Type:    "ipv6_addr",
-			Comment: knftables.PtrTo("UUID of the pods that are part of ambient mesh"),
-		})
+			KeyType: gonft.TypeIP6Addr,
+		}, nil); err != nil {
+			return fmt.Errorf("failed to add nftables set %s: %w", h.v6SetName, err)
+		}
 	}
 
-	if err := nft.Run(context.TODO(), tx); err != nil {
+	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("failed to initialize nftables sets: %w", err)
 	}
-
-	builder.LogNftRules(tx)
 	return nil
 }
 
