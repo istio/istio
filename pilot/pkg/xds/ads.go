@@ -448,8 +448,16 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 		for conf := range request.ConfigsUpdated {
 			switch conf.Kind {
 			// we intentionally skip kind.Endpoints here, as endpoints do not trigger sidecar scope computation.
-			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication, kind.Sidecar:
+			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication:
 				shouldResetSidecarScope = true
+			case kind.Sidecar:
+				if proxy.Type == model.SidecarProxy &&
+					(conf.Namespace == proxy.ConfigNamespace ||
+						push.IsRootDefaultSidecar(conf) ||
+						proxy.LastPushContext.IsRootDefaultSidecar(conf) ||
+						(proxy.LastPushContext == nil && conf.Namespace == push.Mesh.GetRootNamespace())) {
+					shouldResetSidecarScope = true
+				}
 			case kind.EnvoyFilter, kind.RequestAuthentication, kind.TrafficExtension:
 				// A waypoint scope holds the services these reference.
 				if proxy.Type == model.Waypoint {

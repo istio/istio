@@ -27,6 +27,8 @@ import (
 var UnAffectedConfigKinds = map[model.NodeType]sets.Set[kind.Kind]{
 	// For Gateways, we do not care about the following configs for example Sidecar.
 	model.Router: sets.New(kind.Sidecar),
+	// Waypoints (including ambient east-west gateways) do not use Sidecar CRDs.
+	model.Waypoint: sets.New(kind.Sidecar),
 	// For Sidecar, we do not care about the following configs for example Gateway.
 	model.SidecarProxy: sets.New(kind.Gateway),
 }
@@ -170,7 +172,10 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 	if features.FilterWaypointConfig && proxy.IsWaypointProxy() && !proxy.IsAmbientEastWestGateway() {
 		return filterWaypointUpdates(proxy, req)
 	}
-	if proxy.IsWaypointProxy() || proxy.IsZTunnel() || proxy.IsAgentgateway() {
+	if proxy.IsWaypointProxy() {
+		return filterUnaffectedUpdates(proxy, req)
+	}
+	if proxy.IsZTunnel() || proxy.IsAgentgateway() {
 		// Optimizations do not apply since scoping uses different mechanism
 		// TODO: implement ambient aware scoping
 		return req, true
@@ -179,6 +184,32 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 	req = filterRelevantUpdates(proxy, req)
 	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
 	return req, workloadsUpdated || len(req.ConfigsUpdated) > 0
+}
+
+func filterUnaffectedUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.PushRequest, bool) {
+	unaffected := UnAffectedConfigKinds[proxy.Type]
+	if len(req.ConfigsUpdated) == 0 || len(unaffected) == 0 {
+		return req, true
+	}
+	var relevant sets.Set[model.ConfigKey]
+	for config := range req.ConfigsUpdated {
+		if unaffected.Contains(config.Kind) {
+			relevant = make(sets.Set[model.ConfigKey], len(req.ConfigsUpdated)-1)
+			for k := range req.ConfigsUpdated {
+				if !unaffected.Contains(k.Kind) {
+					relevant.Insert(k)
+				}
+			}
+			break
+		}
+	}
+	if relevant == nil {
+		return req, true
+	}
+	filtered := *req
+	filtered.ConfigsUpdated = relevant
+	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
+	return &filtered, len(relevant) > 0 || workloadsUpdated
 }
 
 // filterWaypointUpdates drops the updates a waypoint's scope does not depend on: services and their
@@ -190,9 +221,13 @@ func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.P
 	}
 	rootNs := req.Push.Mesh.RootNamespace
 	addressRelevant := waypointNeedsPush(req, proxy)
+	unaffected := UnAffectedConfigKinds[proxy.Type]
 	relevant := make(sets.Set[model.ConfigKey], len(req.ConfigsUpdated))
 	var attached sets.Set[model.NamespacedHostname]
 	for config := range req.ConfigsUpdated {
+		if unaffected.Contains(config.Kind) {
+			continue
+		}
 		switch config.Kind {
 		case kind.Address:
 			if addressRelevant {

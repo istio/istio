@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+- |
+  **Improved** control plane efficiency on `Sidecar` CRD updates by incrementally updating the `SidecarScope` index for changed namespaces, scoping per-proxy `SidecarScope` recomputation to affected `SidecarProxy` nodes, and skipping unnecessary xDS pushes to waypoint proxies and ambient east-west gateways.
