@@ -149,7 +149,7 @@ func (p *tagWatcher) IsMine(obj metav1.ObjectMeta) bool {
 	var weAreDefaultRevision bool
 	currentDefaultRevision := p.vWebhooks.Get(defaultRevisionValidatingWebhookName, "")
 	if currentDefaultRevision != nil {
-		weAreDefaultRevision = currentDefaultRevision.Labels[label.IoIstioRev.Name] == p.revision
+		weAreDefaultRevision = myTags.Contains(currentDefaultRevision.Labels[label.IoIstioRev.Name])
 	}
 	return myTags.Contains(selectedTag) ||
 		selectedTag == "" && (myTags.Contains("default") ||
@@ -184,7 +184,7 @@ func (p *tagWatcher) notifyHandlers() {
 		log.Debugf("No default revision webhook found")
 	} else {
 		log.Debugf("Default revision is %s", currentDefaultRevision.Labels[label.IoIstioRev.Name])
-		if !myTags.Contains("default") && currentDefaultRevision.Labels[label.IoIstioRev.Name] == p.revision {
+		if !myTags.Contains("default") && myTags.Contains(currentDefaultRevision.Labels[label.IoIstioRev.Name]) {
 			// Check and see if there is a tag named "default" that doesn't point to us
 			// This isn't valid (except maybe for a short time during a transition), so log a warning
 			defaultTag := p.webhooks.Get(defaultTagMutatingWebhookName, "")
