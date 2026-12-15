@@ -1583,6 +1583,8 @@ func TestApplyOwnershipConflict(t *testing.T) {
 		&corev1.ServiceAccount{ObjectMeta: managedMeta("victim-istio", "victim", true)},
 		// Managed ServiceAccount without an ownerReference; ownership is determined by the gateway-name label
 		&corev1.ServiceAccount{ObjectMeta: managedMeta("legacy-sa", "victim", false)},
+		// User-created ServiceAccount, e.g. shared by several Gateways through the service-account annotation
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "shared-sa", Namespace: "default"}},
 		// Managed, but with no owner information at all; can still be adopted
 		deployment(managedMeta("orphan-istio", "", false)),
 		deployment(metav1.ObjectMeta{Name: "unmanaged-istio", Namespace: "default"}),
@@ -1638,14 +1640,21 @@ func TestApplyOwnershipConflict(t *testing.T) {
 			errorContains: `services default/victim-istio is already managed by Gateway "victim"`,
 		},
 		{
-			name:  "service-account pointing at another gateway's service account is left untouched",
-			yml:   obj("v1", "ServiceAccount", "victim-istio"),
-			input: input("attacker", "attacker-istio", "victim-istio"),
+			name:          "service-account pointing at another gateway's service account",
+			yml:           obj("v1", "ServiceAccount", "victim-istio"),
+			input:         input("attacker", "attacker-istio", "victim-istio"),
+			errorContains: `serviceaccounts default/victim-istio is already managed by Gateway "victim"`,
 		},
 		{
-			name:  "service-account pointing at another gateway's service account without ownerReference is left untouched",
-			yml:   obj("v1", "ServiceAccount", "legacy-sa"),
-			input: input("attacker", "attacker-istio", "legacy-sa"),
+			name:          "service-account pointing at another gateway's service account without ownerReference",
+			yml:           obj("v1", "ServiceAccount", "legacy-sa"),
+			input:         input("attacker", "attacker-istio", "legacy-sa"),
+			errorContains: `serviceaccounts default/legacy-sa is already managed by Gateway "victim"`,
+		},
+		{
+			name:  "service-account pointing at a user-created service account is left untouched",
+			yml:   obj("v1", "ServiceAccount", "shared-sa"),
+			input: input("attacker", "attacker-istio", "shared-sa"),
 		},
 		{
 			name:        "owning gateway can update its deployment",
@@ -1692,6 +1701,62 @@ func TestApplyOwnershipConflict(t *testing.T) {
 			}
 			assert.Equal(t, len(patched) == 1, tt.expectPatch)
 		})
+	}
+}
+
+// TestServiceAccountConflictBlocksDeployment verifies that a Gateway whose service-account annotation selects another
+// Gateway's managed ServiceAccount is not deployed at all, so its pods cannot run with the other Gateway's identity.
+func TestServiceAccountConflictBlocksDeployment(t *testing.T) {
+	victimSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name:      "victim-istio",
+		Namespace: "default",
+		Labels: map[string]string{
+			label.GatewayManaged.Name:                    "istio.io-gateway-controller",
+			label.IoK8sNetworkingGatewayGatewayName.Name: "victim",
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: gvk.KubernetesGateway.GroupVersion(),
+			Kind:       gvk.KubernetesGateway.Kind,
+			Name:       "victim",
+			UID:        "victim-uid",
+		}},
+	}}
+	gw := &k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "attacker",
+			Namespace:   "default",
+			Annotations: map[string]string{annotation.GatewayServiceAccount.Name: "victim-istio"},
+		},
+		Spec: k8s.GatewaySpec{
+			GatewayClassName: k8s.ObjectName(features.GatewayAPIDefaultGatewayClass),
+		},
+	}
+	client := kube.NewFakeClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}, victimSA)
+	client.Kube().Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &kubeVersion.Info{Major: "1", Minor: "28"}
+	kclient.NewWriteClient[*k8s.Gateway](client).Create(gw)
+	stop := test.NewStop(t)
+	env := newTestEnv()
+	env.PushContext().InitDone.Store(true)
+	tw := revisions.NewTagWatcher(client, "", "istio-system")
+	go tw.Run(stop)
+	d := NewDeploymentController(client, cluster.ID(features.ClusterName), env, testInjectionConfig(t, ""), func(fn func()) {
+	}, tw, "", "")
+	var patched []string
+	d.patcher = func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+		patched = append(patched, g.Resource+"/"+name)
+		return nil
+	}
+	client.RunAndWait(stop)
+
+	err := d.Reconcile(types.NamespacedName{Name: gw.Name, Namespace: gw.Namespace})
+	if err == nil || !strings.Contains(err.Error(), `serviceaccounts default/victim-istio is already managed by Gateway "victim"`) {
+		t.Fatalf("expected service account ownership conflict, got %v", err)
+	}
+	// Only the Gateway's own controller-version annotation may be written; no ServiceAccount, Deployment or Service.
+	for _, p := range patched {
+		if p != "gateways/attacker" {
+			t.Errorf("unexpected write %q after service account ownership conflict", p)
+		}
 	}
 }
 

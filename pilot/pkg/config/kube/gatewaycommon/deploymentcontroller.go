@@ -826,16 +826,14 @@ func (d *DeploymentController) apply(controller string, yml string, input Templa
 
 	canManage, resourceVersion, err := d.canManage(gvr, us.GetName(), us.GetNamespace(), input.Name)
 	if err != nil {
-		if kind == gvk.ServiceAccount.Kind {
-			// A ServiceAccount may legitimately be shared by multiple Gateways via the service-account annotation.
-			// Leave it owned by its current Gateway, but do not fail the rest of the reconciliation.
-			log.Warnf("skipping %v/%v/%v: %v", gvr, us.GetName(), us.GetNamespace(), err)
-			return nil
-		}
+		// Only returned for a resource managed by a different Gateway. This includes ServiceAccounts: skipping
+		// just the ServiceAccount would still run this Gateway's pods as the other Gateway's identity, since the
+		// Deployment references it by name. A ServiceAccount intentionally shared through the service-account
+		// annotation is user-created, so it has no managed label and canManage returns false without an error.
 		return err
 	}
 	if !canManage {
-		log.Debugf("skipping %v/%v/%v, already managed", gvr, us.GetName(), us.GetNamespace())
+		log.Debugf("skipping %v/%v/%v, not managed by the gateway controller", gvr, us.GetName(), us.GetNamespace())
 		return nil
 	}
 	// Ensure our canManage assertion is not stale

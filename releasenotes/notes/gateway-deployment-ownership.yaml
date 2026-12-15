@@ -8,7 +8,9 @@ releaseNotes:
     `Deployment`, `Service`, and `ServiceAccount` of another `Gateway` in the same namespace when the
     `gateway.istio.io/name-override` or `gateway.istio.io/service-account` annotations referenced them.
     Deleting the second `Gateway` would then delete the other `Gateway`'s resources. The controller now refuses
-    to update managed resources owned by a different `Gateway`.
+    to deploy a `Gateway` whose generated resources are already managed by a different `Gateway`, which also
+    prevents its pods from running as the other `Gateway`'s `ServiceAccount`. A `ServiceAccount` shared by
+    several `Gateways` through the `gateway.istio.io/service-account` annotation must be created by the user.
 
     **Credit**: This issue was reported by the KubeSeek team: Dohyun Park ([@dhlife09](https://github.com/dhlife09)),
     Seoyeon Kim ([@ye11oc4t](https://github.com/ye11oc4t)), Jiwhan Yoon ([@jiwhan8655](https://github.com/jiwhan8655))
