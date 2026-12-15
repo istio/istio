@@ -476,16 +476,9 @@ func convertAuthorizationPolicy(
 	// these are accepted with warning conditions
 	var messages []string
 	if len(rulesWithL7) > 0 {
-		var boilerplate string
-		switch {
-		case action == security.Action_DENY && !hasEffectiveRules(opol.Groups):
-			// After omitting L7 fields, no group can match (empty matches are
-			// skipped by ztunnel), so the DENY is a no-op.
-			boilerplate = httpDenyNoEffectBoilerplate
-		case action == security.Action_DENY:
-			boilerplate = httpDenyMixedBoilerplate
-		default:
-			boilerplate = httpAllowRuleBoilerplate
+		boilerplate := httpAllowRuleBoilerplate
+		if action == security.Action_DENY {
+			boilerplate = httpDenyRuleBoilerplate
 		}
 
 		warnings := slices.Join(", ", sets.SortedList(rulesWithL7)...)
@@ -517,9 +510,8 @@ const (
 	httpRuleFmt string = "ztunnel does not support HTTP attributes (found: %s). " +
 		"In ambient mode you must use a waypoint proxy to enforce HTTP rules. %s"
 
-	httpDenyNoEffectBoilerplate string = "After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel " +
-		"and will have no effect. Deploy a waypoint proxy and use a targetRef to enforce this policy."
-	httpDenyMixedBoilerplate string = "DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+	httpDenyRuleBoilerplate string = "Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+		"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
 		"This will be more restrictive than requested."
 	httpAllowRuleBoilerplate string = "Within an ALLOW policy, rules matching HTTP attributes are omitted. " +
 		"This will be more restrictive than requested."
@@ -579,42 +571,9 @@ func httpSources(s *v1beta1.Source) []string {
 }
 
 // isMatchEmpty reports whether a Match has no fields populated.
-// An empty match sent to ztunnel is skipped (match-none), not match-all.
+// Older ztunnels skip an empty match, so unenforceable trust domain restrictions omit the entry instead.
 func isMatchEmpty(m *security.Match) bool {
 	return m == nil || protoconv.Equals(m, &security.Match{})
-}
-
-// hasEffectiveRules reports whether the policy has at least one group that will
-// fire at ztunnel. Groups with only empty matches are skipped by ztunnel and
-// will never trigger.
-func hasEffectiveRules(groups []*security.Group) bool {
-	for _, g := range groups {
-		if g == nil {
-			continue
-		}
-		// Empty Authz rule → Group with no clauses → match-all at ztunnel.
-		if len(g.Rules) == 0 {
-			return true
-		}
-		groupEffective := true
-		for _, clause := range g.Rules {
-			hasNonEmpty := false
-			for _, m := range clause.GetMatches() {
-				if !isMatchEmpty(m) {
-					hasNonEmpty = true
-					break
-				}
-			}
-			if !hasNonEmpty {
-				groupEffective = false
-				break
-			}
-		}
-		if groupEffective {
-			return true
-		}
-	}
-	return false
 }
 
 // handleRule converts a rule, and returns the HTTP attributes and the trust domain fields it cannot enforce.
@@ -662,7 +621,7 @@ func handleRule(
 		}
 		if unsupported := applyTrustDomains(match, op, tdBundle); len(unsupported) > 0 {
 			unsupportedTrustDomains.InsertAll(unsupported...)
-			// ztunnel skips an empty match, which would disable a DENY. Without any constraint left,
+			// Older ztunnels skip an empty match, which would disable a DENY. Without any constraint left,
 			// as can happen when only negated values are dropped, the source matches every peer.
 			anySource = anySource || isMatchEmpty(match)
 		}
@@ -706,7 +665,7 @@ func handleRule(
 			positiveMatch.Principals, positiveMatch.NotPrincipals = pos, neg
 			if !okPos || !okNeg {
 				unsupportedTrustDomains.Insert(when.Key)
-				// ztunnel skips an empty match, which would disable a DENY.
+				// Older ztunnels skip an empty match, which would disable a DENY.
 				if isMatchEmpty(positiveMatch) {
 					continue
 				}
@@ -716,7 +675,7 @@ func handleRule(
 	}
 	if action == security.Action_ALLOW && (l7RuleFound || len(unsupportedTrustDomains) > 0) {
 		// L7 policies, and unsupported trust domain restrictions, never match for ALLOW
-		// For DENY, empty matches from L7 attributes are still emitted; ztunnel skips them (no-op).
+		// For DENY, an HTTP attribute leaves an empty match, which ztunnel treats as matching all traffic.
 		rules = nil
 	}
 	// we will sort later, don't spend effort sorting now
