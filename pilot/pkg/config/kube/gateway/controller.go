@@ -431,8 +431,11 @@ func NewController(
 					Namespace: t.Namespace,
 				}
 			}), false),
-		outputs.Gateways.RegisterBatch(pushXds(xdsUpdater,
-			func(t Gateway) model.ConfigKey {
+		// Push from GatewayConfigs, not Gateways: the push context builds its gateway index from GatewayConfigs
+		// (see List), which is derived from Gateways on its own queue. A push triggered by Gateways can run
+		// before GatewayConfigs has the change, and nothing pushes again once it has.
+		outputs.GatewayConfigs.RegisterBatch(pushXds(xdsUpdater,
+			func(t config.Config) model.ConfigKey {
 				return model.ConfigKey{
 					Kind:      kind.Gateway,
 					Name:      t.Name,
