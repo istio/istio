@@ -128,7 +128,7 @@ func NewOptionalCollection(opts krt.OptionsBuilder, source MeshConfigSource) krt
 			meshCfg, err := mesh.ApplyMeshConfigDefaults(*s)
 			if err != nil {
 				meshConfigLoadErrors.Increment()
-				log.Errorf("invalid mesh config from %s, using last known state: %v", source.Name, err)
+				log.Errorf("invalid mesh config from %s, using last known state, if any: %v", source.Name, err)
 				ctx.DiscardResult()
 				return nil
 			}
