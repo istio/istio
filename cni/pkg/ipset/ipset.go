@@ -144,6 +144,9 @@ func (m *IPSet) ClearEntriesWithIPAndComment(ip netip.Addr, comment string) (str
 	ipToClear := ip.Unmap()
 
 	if ipToClear.Is6() {
+		if m.V6Name == "" {
+			return "", nil
+		}
 		return m.Deps.clearEntriesWithIPAndComment(m.V6Name, ipToClear, comment)
 	}
 	return m.Deps.clearEntriesWithIPAndComment(m.V4Name, ipToClear, comment)

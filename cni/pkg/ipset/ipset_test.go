@@ -43,22 +43,27 @@ func TestIPv6DisabledSkipsIPv6Addresses(t *testing.T) {
 	deps.On("addIP", "foo-v4", testV4, testProto, "uid", true).Return(nil)
 	deps.On("deleteIP", "foo-v4", testV4, testProto).Return(nil)
 	deps.On("clearEntriesWithIP", "foo-v4", testV4).Return(nil)
+	deps.On("clearEntriesWithIPAndComment", "foo-v4", testV4, "uid").Return("", nil)
 	// What netlink returns for a set that does not exist.
 	noSet := errors.New("no such file or directory")
 	deps.On("addIP", "", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(noSet).Maybe()
 	deps.On("deleteIP", "", mock.Anything, mock.Anything).Return(noSet).Maybe()
 	deps.On("clearEntriesWithIP", "", mock.Anything).Return(noSet).Maybe()
+	deps.On("clearEntriesWithIPAndComment", "", mock.Anything, mock.Anything).Return("", noSet).Maybe()
 
 	for _, ip := range []netip.Addr{testV4, testV6} {
 		assert.NoError(t, set.AddIP(ip, testProto, "uid", true))
 		assert.NoError(t, set.DeleteIP(ip, testProto))
 		assert.NoError(t, set.ClearEntriesWithIP(ip))
+		_, err := set.ClearEntriesWithIPAndComment(ip, "uid")
+		assert.NoError(t, err)
 	}
 
 	deps.AssertExpectations(t)
 	deps.AssertNotCalled(t, "addIP", "", testV6, testProto, "uid", true)
 	deps.AssertNotCalled(t, "deleteIP", "", testV6, testProto)
 	deps.AssertNotCalled(t, "clearEntriesWithIP", "", testV6)
+	deps.AssertNotCalled(t, "clearEntriesWithIPAndComment", "", testV6, "uid")
 }
 
 func TestIPv6EnabledUsesIPv6Set(t *testing.T) {
@@ -71,10 +76,13 @@ func TestIPv6EnabledUsesIPv6Set(t *testing.T) {
 	deps.On("addIP", "foo-v6", testV6, testProto, "uid", true).Return(nil)
 	deps.On("deleteIP", "foo-v6", testV6, testProto).Return(nil)
 	deps.On("clearEntriesWithIP", "foo-v6", testV6).Return(nil)
+	deps.On("clearEntriesWithIPAndComment", "foo-v6", testV6, "uid").Return("", nil)
 
 	assert.NoError(t, set.AddIP(testV6, testProto, "uid", true))
 	assert.NoError(t, set.DeleteIP(testV6, testProto))
 	assert.NoError(t, set.ClearEntriesWithIP(testV6))
+	_, err = set.ClearEntriesWithIPAndComment(testV6, "uid")
+	assert.NoError(t, err)
 
 	deps.AssertExpectations(t)
 }
