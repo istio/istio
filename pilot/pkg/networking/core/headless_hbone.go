@@ -26,17 +26,21 @@ package core
 // EDS HBONE path.
 
 import (
-	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	proxyprotocol "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
+	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
+	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/util/protomarshal"
+	"istio.io/istio/pkg/wellknown"
 )
 
 func headlessHBONESendEnabled(proxy *model.Proxy) bool {
@@ -47,13 +51,6 @@ func headlessHBONESendEnabled(proxy *model.Proxy) bool {
 
 func isHeadlessKubernetesService(service *model.Service) bool {
 	return model.IsHeadlessKubernetesService(service)
-}
-
-// headlessHBONECacheKey reports the headless HBONE decision for the default cluster of service and port, without the
-// DestinationRule, which the cache key already includes. It is part of the cluster cache key, as it depends on
-// DisableHBONESend in the proxy metadata.
-func (cb *ClusterBuilder) headlessHBONECacheKey(service *model.Service, port *model.Port) bool {
-	return cb.useHeadlessHBONE(service, port, nil)
 }
 
 // maybeAddHeadlessHBONEFilterState prepends HeadlessHBONEOriginalDstFilter to the TCP filter chains built for a
@@ -72,9 +69,10 @@ func maybeAddHeadlessHBONEFilterState(opts outboundListenerOpts, chains []*filte
 }
 
 // useHeadlessHBONE reports whether an outbound cluster of service and port, which would otherwise be ORIGINAL_DST,
-// is built as a headless HBONE cluster instead. The Service must have the HeadlessTransportAnnotation. policy is the
-// DestinationRule traffic policy of the cluster.
-func (cb *ClusterBuilder) useHeadlessHBONE(service *model.Service, port *model.Port, policy *networking.TrafficPolicy) bool {
+// is built as a headless HBONE cluster instead. The Service must have the HeadlessTransportAnnotation. The
+// DestinationRule does not change the decision: its TLS and PROXY protocol settings apply inside the tunnel. The
+// result depends on DisableHBONESend in the proxy metadata, so it is part of the cluster cache key.
+func (cb *ClusterBuilder) useHeadlessHBONE(service *model.Service, port *model.Port) bool {
 	if !features.EnableHeadlessHBONESend || !features.EnableHBONESend || !cb.sidecarProxy() {
 		return false
 	}
@@ -83,10 +81,6 @@ func (cb *ClusterBuilder) useHeadlessHBONE(service *model.Service, port *model.P
 	}
 	// Only TCP ports carry HeadlessHBONEOriginalDstFilter. HTTP and auto-detected ports are not handled.
 	if !isHeadlessKubernetesService(service) || port == nil || !port.Protocol.IsTCP() {
-		return false
-	}
-	// Respect an explicit user choice of DISABLE, SIMPLE or MUTUAL, and PROXY protocol.
-	if tls := policy.GetTls(); (tls != nil && tls.Mode != networking.ClientTLSSettings_ISTIO_MUTUAL) || policy.GetProxyProtocol() != nil {
 		return false
 	}
 	return service.Attributes.HeadlessHBONE
@@ -98,10 +92,68 @@ func headlessHBONEEndpoints() []*endpoint.LocalityLbEndpoints {
 	return util.BuildInternalEndpoint(ConnectOriginate, nil)
 }
 
-// applyHeadlessHBONETransport sends the cluster's traffic to connect_originate in plaintext. connect_originate adds
-// the HBONE tunnel and mTLS. As on other HBONE clusters, metadata exchange is disabled.
-func applyHeadlessHBONETransport(c *cluster.Cluster) {
-	c.TransportSocket = hboneTransportSocket(xdsfilters.RawBufferTransportSocket).TransportSocket
+// applyHeadlessHBONETransport sends the cluster's traffic to connect_originate, which adds the HBONE tunnel and
+// mTLS. As on the EDS HBONE path, ISTIO_MUTUAL is replaced by HBONE, and SIMPLE or MUTUAL TLS and PROXY protocol
+// from the DestinationRule are sent inside the tunnel. With DISABLE, ISTIO_MUTUAL or no TLS setting, the tunnel
+// carries plaintext. When the proxy uses HBONE CONNECT wait, the cluster uses the CONNECT wait adapter and pool,
+// and the adapter starts the inner TLS or PROXY protocol after the CONNECT is accepted. As on other HBONE clusters,
+// metadata exchange is disabled.
+func (cb *ClusterBuilder) applyHeadlessHBONETransport(
+	opts *buildClusterOpts,
+	tls *networking.ClientTLSSettings,
+	proxyProtocol *networking.TrafficPolicy_ProxyProtocol,
+) {
+	c := opts.mutable.cluster
+	var inner *core.TransportSocket
+	if mode := tls.GetMode(); mode == networking.ClientTLSSettings_SIMPLE || mode == networking.ClientTLSSettings_MUTUAL {
+		// For SIMPLE and MUTUAL, buildUpstreamTLSSettings only replaces MUTUAL certificates with the proxy
+		// metadata certificates, if there are any. SNI, auto mTLS and the service mTLS mode do not apply.
+		settings, _ := cb.buildUpstreamTLSSettings(tls, opts.serviceAccounts, opts.istioMtlsSni, false,
+			opts.meshExternal, opts.serviceMTLSMode)
+		tlsContext, err := cb.buildUpstreamClusterTLSContext(opts, settings)
+		if err != nil {
+			log.Errorf("failed to build Upstream TLSContext: %s", err.Error())
+		} else if tlsContext != nil {
+			inner = &core.TransportSocket{
+				Name:       wellknown.TransportSocketTLS,
+				ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.MessageToAny(tlsContext)},
+			}
+		}
+	}
+	if proxyProtocol != nil {
+		wrapped := inner
+		if wrapped == nil {
+			wrapped = util.RawBufferTransport()
+		}
+		inner = &core.TransportSocket{
+			Name: wellknown.TransportSocketPROXY,
+			ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.MessageToAny(&proxyprotocol.ProxyProtocolUpstreamTransport{
+				Config:          &core.ProxyProtocolConfig{Version: core.ProxyProtocolConfig_Version(proxyProtocol.Version)},
+				TransportSocket: wrapped,
+			})},
+		}
+	}
+	if inner != nil {
+		cb.maybeDisableBaggageDiscovery(c)
+	}
+	switch {
+	case cb.hboneConnectWait && inner == nil:
+		c.TransportSocket = util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocket()
+		applyHBONEConnectWaitPool(c)
+	case cb.hboneConnectWait:
+		ts, err := util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocketWithInner(inner)
+		if err != nil {
+			log.Errorf("failed to build the HBONE CONNECT wait adapter: %v", err)
+			c.TransportSocket = util.FullMetadataPassthroughInternalUpstreamTransportSocket(inner)
+			break
+		}
+		c.TransportSocket = ts
+		applyHBONEConnectWaitPool(c)
+	case inner != nil:
+		c.TransportSocket = util.FullMetadataPassthroughInternalUpstreamTransportSocket(inner)
+	default:
+		c.TransportSocket = util.FullMetadataPassthroughInternalUpstreamTransportSocket(xdsfilters.RawBufferTransportSocket)
+	}
 	im := getOrCreateIstioMetadata(c)
 	im.Fields["disable_mx"] = &structpb.Value{Kind: &structpb.Value_BoolValue{BoolValue: true}}
 }

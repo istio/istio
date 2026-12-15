@@ -45,7 +45,7 @@ type clusterCache struct {
 	proxyType               model.NodeType // identifies this proxy type
 	hboneConnectWait        bool
 	hbone                   bool
-	headlessHBONE           bool // headless HBONE decision, which depends on the proxy network
+	headlessHBONE           bool // headless HBONE decision, which depends on DisableHBONESend in the proxy metadata
 	proxyView               model.ProxyView
 	metadataCerts           *metadataCerts // metadata certificates of proxy
 	endpointBuilder         *endpoints.EndpointBuilder
@@ -210,7 +210,7 @@ func buildClusterKey(service *model.Service, port *model.Port, cb *ClusterBuilde
 		proxyView:               cb.proxyView,
 		hbone:                   cb.sendHbone,
 		hboneConnectWait:        cb.hboneConnectWait,
-		headlessHBONE:           cb.headlessHBONECacheKey(service, port),
+		headlessHBONE:           cb.useHeadlessHBONE(service, port),
 		http2:                   port.Protocol.IsHTTP2(),
 		downstreamAuto:          cb.sidecarProxy() && port.Protocol.IsUnsupported(),
 		supportsIPv4:            cb.supportsIPv4,

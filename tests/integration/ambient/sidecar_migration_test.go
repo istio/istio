@@ -17,7 +17,6 @@
 package ambient
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -230,7 +229,7 @@ func verifyAmbient(ctx framework.TestContext, source echo.Caller, server echo.In
 	}
 }
 
-// TestEastWestHeadlessServerFirst verifies the migration of a headless StatefulSet from sidecar to
+// TestHeadlessServerFirst verifies the migration of a headless StatefulSet from sidecar to
 // ambient mode while its clients keep their sidecars. Sidecars reach the pods of a headless Service
 // directly by pod IP. An ambient pod does not accept legacy Istio mTLS, so the Service opts in to
 // HBONE with the model.HeadlessTransportAnnotation. See https://github.com/istio/istio/issues/54921.
@@ -238,12 +237,12 @@ func verifyAmbient(ctx framework.TestContext, source echo.Caller, server echo.In
 // The test follows the user procedure: legacy mTLS first, then the annotation, then one server pod
 // at a time, then the clients. While one server pod is ambient and one has a sidecar, both must
 // stay reachable.
-func TestEastWestHeadlessServerFirst(t *testing.T) {
+func TestHeadlessServerFirst(t *testing.T) {
 	// See TestEastWestServerFirst: https://github.com/istio/istio/issues/61665
 	if os.Getenv("KUBERNETES_CNI") == "calico" {
 		t.Skip()
 	}
-	runMigrationTestWithServer(t, headlessServerConfig, runEastWestHeadlessServerFirstMigration)
+	runMigrationTestWithServer(t, headlessServerConfig, runHeadlessServerFirstMigration)
 }
 
 // headlessServerReplicas is the number of server pods. With two pods, one pod can be ambient while
@@ -256,6 +255,7 @@ func headlessServerConfig(ns namespace.Instance) echo.Config {
 	return echo.Config{
 		Service:     "headless",
 		Namespace:   ns,
+		Headless:    true,
 		StatefulSet: true,
 		Subsets:     []echo.SubsetConfig{{Replicas: headlessServerReplicas}},
 		Ports: []echo.Port{
@@ -269,12 +269,12 @@ func headlessServerConfig(ns namespace.Instance) echo.Config {
 	}
 }
 
-// runEastWestHeadlessServerFirstMigration runs the headless migration. A restart changes the pod
+// runHeadlessServerFirstMigration runs the headless migration. A restart changes the pod
 // IP, and DNS caches can return the old IP for a short time. Thus, the test calls each server pod
 // by its pod IP, which still uses the headless listener of the sidecar. The test does not send
 // traffic during restarts. After each step, it waits until each client reaches each server pod,
 // and then it requires that steady traffic has no errors.
-func runEastWestHeadlessServerFirstMigration(ctx framework.TestContext, env *testEnv) {
+func runHeadlessServerFirstMigration(ctx framework.TestContext, env *testEnv) {
 	clients := []echo.Instance{env.client1, env.client2}
 	pods := env.server.WorkloadsOrFail(ctx)
 
@@ -308,7 +308,7 @@ func setHeadlessTransport(ctx framework.TestContext, server echo.Instance) {
 	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:"hbone"}}}`, model.HeadlessTransportAnnotation))
 	cfg := server.Config()
 	if _, err := cfg.Cluster.Kube().CoreV1().Services(cfg.Namespace.Name()).Patch(
-		context.TODO(), cfg.Service, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		ctx.Context(), cfg.Service, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
 		ctx.Fatalf("failed to annotate Service %s: %v", cfg.Service, err)
 	}
 }
@@ -375,7 +375,7 @@ func movePodToAmbient(ctx framework.TestContext, env *testEnv, podName string) {
 	ctx.Helper()
 	ctx.Logf("Moving server pod %s to ambient", podName)
 	cfg := env.server.Config()
-	if err := cfg.Cluster.Kube().CoreV1().Pods(env.ns.Name()).Delete(context.TODO(), podName, metav1.DeleteOptions{}); err != nil {
+	if err := cfg.Cluster.Kube().CoreV1().Pods(env.ns.Name()).Delete(ctx.Context(), podName, metav1.DeleteOptions{}); err != nil {
 		ctx.Fatalf("failed to delete pod %s: %v", podName, err)
 	}
 	retry.UntilSuccessOrFail(ctx, func() error {

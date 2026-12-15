@@ -323,11 +323,8 @@ func (cb *ClusterBuilder) buildSubsetCluster(
 		lbEndpoints = endpointBuilder.WithSubset(subset.Name).FromServiceEndpoints()
 	}
 
-	// If subset has a traffic policy, apply it so that it overrides the destination rule traffic policy.
-	opts.policy = util.MergeSubsetTrafficPolicy(opts.policy, subset.TrafficPolicy, opts.port)
-
 	headlessHBONE := clusterType == cluster.Cluster_ORIGINAL_DST && opts.clusterMode == DefaultClusterMode &&
-		cb.useHeadlessHBONE(service, opts.port, opts.policy)
+		cb.useHeadlessHBONE(service, opts.port)
 	if headlessHBONE {
 		clusterType = cluster.Cluster_STATIC
 		lbEndpoints = headlessHBONEEndpoints()
@@ -342,6 +339,9 @@ func (cb *ClusterBuilder) buildSubsetCluster(
 	// Apply traffic policy for subset cluster with the destination rule traffic policy.
 	opts.mutable = subsetCluster
 	opts.istioMtlsSni = defaultSni
+
+	// If subset has a traffic policy, apply it so that it overrides the destination rule traffic policy.
+	opts.policy = util.MergeSubsetTrafficPolicy(opts.policy, subset.TrafficPolicy, opts.port)
 
 	if destRule != nil {
 		destinationRule := CastDestinationRule(destRule)

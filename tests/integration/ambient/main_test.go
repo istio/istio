@@ -72,7 +72,7 @@ values:
       PILOT_ENABLE_ALPHA_GATEWAY_API: "true"
       # Sidecars send HBONE to headless Services with the networking.istio.io/headless-transport
       # annotation. Other headless TCP filter chains get a filter-state filter that has no effect.
-      # See TestEastWestHeadlessServerFirst.
+      # See TestHeadlessServerFirst.
       PILOT_ENABLE_HEADLESS_HBONE_SEND: "true"
   cni:
     # The CNI repair feature is disabled for these tests because this is a controlled environment,

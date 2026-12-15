@@ -579,8 +579,7 @@ func (configgen *ConfigGeneratorImpl) buildOutboundClusters(cb *ClusterBuilder, 
 			discoveryType := convertResolution(cb.proxyType, service)
 			headlessHBONE := false
 			if discoveryType == cluster.Cluster_ORIGINAL_DST {
-				policy, _ := util.GetPortLevelTrafficPolicy(CastDestinationRule(clusterKey.destinationRule.GetRule()).GetTrafficPolicy(), port)
-				if headlessHBONE = cb.useHeadlessHBONE(service, port, policy); headlessHBONE {
+				if headlessHBONE = cb.useHeadlessHBONE(service, port); headlessHBONE {
 					discoveryType = cluster.Cluster_STATIC
 					lbEndpoints = headlessHBONEEndpoints()
 				}

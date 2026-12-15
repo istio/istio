@@ -58,9 +58,8 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 	cb.applyConnectionPool(opts.mesh, opts.mutable, connectionPool, retryBudget)
 	if opts.mutable.headlessHBONE {
 		// The only endpoint is connect_originate, which tunnels to the address the application dialed. Outlier
-		// detection, load balancing, TLS and PROXY protocol do not apply: ejecting the endpoint would black-hole
-		// the whole service, and connect_originate adds mTLS.
-		applyHeadlessHBONETransport(opts.mutable.cluster)
+		// detection and load balancing do not apply: ejecting the endpoint would black-hole the whole service.
+		cb.applyHeadlessHBONETransport(&opts, tls, proxyProtocol)
 		return
 	}
 	if opts.direction != model.TrafficDirectionInbound {
