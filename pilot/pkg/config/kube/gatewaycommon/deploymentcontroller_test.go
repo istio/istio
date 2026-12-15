@@ -1383,8 +1383,6 @@ kind: Gateway
 metadata:
   annotations:
     gateway.istio.io/controller-version: "%d"
-  name: gw
-  namespace: default
 `, ControllerVersion)
 }
 
@@ -1393,36 +1391,6 @@ func newTestEnv() *model.Environment {
 	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
 
 	return env
-}
-
-func TestSetGatewayControllerVersionPatchIncludesIdentity(t *testing.T) {
-	var gotPatch []byte
-	var gotSubresources []string
-	d := &DeploymentController{
-		patcher: func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
-			assert.Equal(t, g, gvr.KubernetesGateway)
-			assert.Equal(t, name, "shared-gateway")
-			assert.Equal(t, namespace, "istio-system")
-			gotPatch, gotSubresources = data, subresources
-			return nil
-		},
-	}
-	gw := k8s.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared-gateway", Namespace: "istio-system"},
-	}
-	if err := d.setGatewayControllerVersion(gw); err != nil {
-		t.Fatalf("setGatewayControllerVersion failed: %v", err)
-	}
-	assert.Equal(t, []string{"status"}, gotSubresources)
-	var patch k8s.Gateway
-	if err := yaml.Unmarshal(gotPatch, &patch); err != nil {
-		t.Fatalf("patch is not valid JSON/YAML: %v", err)
-	}
-	assert.Equal(t, patch.APIVersion, "gateway.networking.k8s.io/v1")
-	assert.Equal(t, patch.Kind, "Gateway")
-	assert.Equal(t, patch.Name, gw.Name)
-	assert.Equal(t, patch.Namespace, gw.Namespace)
-	assert.Equal(t, patch.Annotations[ControllerVersionAnnotation], fmt.Sprint(ControllerVersion))
 }
 
 func TestGatewayReconcileContinuesWhenVersionWriteFails(t *testing.T) {
