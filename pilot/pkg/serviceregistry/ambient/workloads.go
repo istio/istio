@@ -142,16 +142,13 @@ func MergedGlobalWorkloadsCollection(
 	ctrl *multicluster.Controller,
 	workloadEntries krt.Collection[*networkingclient.WorkloadEntry],
 	serviceEntries krt.Collection[*networkingclient.ServiceEntry],
-	globalNodes krt.Collection[krt.Collection[krt.ObjectWithCluster[Node]]],
-	nodesByCluster krt.Index[cluster.ID, krt.Collection[krt.ObjectWithCluster[Node]]],
+	nodesByCluster krt.Index[multicluster.ClusterGeneration, krt.Collection[krt.ObjectWithCluster[Node]]],
 	meshConfig krt.Singleton[MeshConfig],
 	localAuthPoliciesByNs krt.Index[string, model.WorkloadAuthorization],
 	localPeerAuthsByNs krt.Index[string, *securityclient.PeerAuthentication],
-	globalWaypoints krt.Collection[krt.Collection[Waypoint]],
-	waypointsByCluster krt.Index[cluster.ID, krt.Collection[Waypoint]],
+	waypointsByCluster krt.Index[multicluster.ClusterGeneration, krt.Collection[Waypoint]],
 	localWorkloadServices krt.Collection[*model.ServiceInfo],
-	globalWorkloadServices krt.Collection[krt.Collection[krt.ObjectWithCluster[model.ServiceInfo]]],
-	globalWorkloadServicesByCluster krt.Index[cluster.ID, krt.Collection[krt.ObjectWithCluster[model.ServiceInfo]]],
+	globalWorkloadServicesByCluster krt.Index[multicluster.ClusterGeneration, krt.Collection[krt.ObjectWithCluster[model.ServiceInfo]]],
 	globalNetworks NetworkCollections,
 	localClusterID cluster.ID,
 	flags FeatureFlags,
@@ -185,7 +182,7 @@ func MergedGlobalWorkloadsCollection(
 	LocalPodWorkloadsWithCluster := krt.MapCollection(
 		LocalPodWorkloads,
 		wrapPointerObjectWithCluster[model.WorkloadInfo](localCluster.ID()),
-		opts.WithName("LocalPodWorkloadsWithCluster")...,
+		append(opts.WithName("LocalPodWorkloadsWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 	LocalWorkloadEntryWorkloads := krt.NewPointerCollection(
 		workloadEntries,
@@ -209,7 +206,7 @@ func MergedGlobalWorkloadsCollection(
 	LocalWorkloadEntryWorkloadsWithCluster := krt.MapCollection(
 		LocalWorkloadEntryWorkloads,
 		wrapPointerObjectWithCluster[model.WorkloadInfo](localCluster.ID()),
-		opts.WithName("LocalWorkloadEntryWorkloadsWithCluster")...,
+		append(opts.WithName("LocalWorkloadEntryWorkloadsWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 	// Workloads coming from serviceEntries. These are inlined workloadEntries (under `spec.endpoints`); these serviceEntries will
 	// also be generating `workloadapi.Service` definitions in the `ServicesCollection` logic.
@@ -232,7 +229,7 @@ func MergedGlobalWorkloadsCollection(
 	LocalServiceEntryWorkloadsWithCluster := krt.MapCollection(
 		LocalServiceEntryWorkloads,
 		wrapPointerObjectWithCluster[model.WorkloadInfo](localCluster.ID()),
-		opts.WithName("LocalServiceEntryWorkloadsWithCluster")...,
+		append(opts.WithName("LocalServiceEntryWorkloadsWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 	// Workloads coming from endpointSlices. These are for *manually added* endpoints. Typically, Kubernetes will insert each pod
 	// into the EndpointSlice. This is because Kubernetes has 3 APIs in its model: Service, Pod, and EndpointSlice.
@@ -253,7 +250,7 @@ func MergedGlobalWorkloadsCollection(
 	LocalEndpointSliceWorkloadsWithCluster := krt.MapCollection(
 		LocalEndpointSliceWorkloads,
 		wrapPointerObjectWithCluster[model.WorkloadInfo](localCluster.ID()),
-		opts.WithName("LocalEndpointSliceWorkloadsWithCluster")...,
+		append(opts.WithName("LocalEndpointSliceWorkloadsWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 
 	GlobalNetworkGatewayWorkloads := krt.NewManyFromNothing[*model.WorkloadInfo](func(ctx krt.HandlerContext) []*model.WorkloadInfo {
@@ -266,7 +263,7 @@ func MergedGlobalWorkloadsCollection(
 	LocalNetworkGatewayWorkloadsWithCluster := krt.MapCollection(
 		GlobalNetworkGatewayWorkloads,
 		wrapPointerObjectWithCluster[model.WorkloadInfo](localCluster.ID()),
-		opts.WithName("LocalNetworkGatewayWorkloadsWithCluster")...,
+		append(opts.WithName("LocalNetworkGatewayWorkloadsWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 	GlobalWorkloadInfosWithCluster := multicluster.NestedManyCollectionsFromLocalAndRemote(
 		ctrl,
@@ -284,7 +281,7 @@ func MergedGlobalWorkloadsCollection(
 			}
 			endpointSlices := c.EndpointSlices()
 			pods := c.Pods()
-			waypointsPtr := multicluster.FetchClusterCollection(ctx, c, globalWaypoints, waypointsByCluster)
+			waypointsPtr := waypointsByCluster.FetchOne(ctx, c.Key())
 			// This usually happens because the event for a new cluster
 			// triggers the global services|waypoints|etc. transformations in parallel
 			// with this transformation. This Fetch is racing
@@ -299,14 +296,14 @@ func MergedGlobalWorkloadsCollection(
 			waypoints := *waypointsPtr
 
 			namespaces := c.Namespaces()
-			clusteredNodesPtr := multicluster.FetchClusterCollection(ctx, c, globalNodes, nodesByCluster)
+			clusteredNodesPtr := nodesByCluster.FetchOne(ctx, c.Key())
 			if clusteredNodesPtr == nil {
 				log.Warnf("Cluster %s does not have nodes, skipping global workloads", c.ID())
 				return nil
 			}
 			clusteredNodes := *clusteredNodesPtr
 
-			workloadServicesPtr := multicluster.FetchClusterCollection(ctx, c, globalWorkloadServices, globalWorkloadServicesByCluster)
+			workloadServicesPtr := globalWorkloadServicesByCluster.FetchOne(ctx, c.Key())
 			if workloadServicesPtr == nil {
 				log.Warnf("Cluster %s does not have workload services, skipping global workloads", c.ID())
 				return nil
@@ -326,9 +323,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("WorkloadServices[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 
@@ -360,9 +355,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("PodWorkloads[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			PodWorkloadsWithCluster := krt.MapCollection(
@@ -371,9 +364,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("PodWorkloadsWithCluster[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			// Workloads coming from workloadEntries. These are 1:1 with WorkloadEntry.
@@ -399,9 +390,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("WorkloadEntryWorkloads[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			WorkloadEntryWorkloadsWithCluster := krt.MapCollection(
@@ -410,9 +399,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("WorkloadEntryWorkloadsWithCluster[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			// Workloads coming from serviceEntries. These are inlined workloadEntries (under `spec.endpoints`); these serviceEntries will
@@ -436,9 +423,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("ServiceEntryWorkloads[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			ServiceEntryWorkloadsWithCluster := krt.MapCollection(
@@ -447,9 +432,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("ServiceEntryWorkloadsWithCluster[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			// Workloads coming from endpointSlices. These are for *manually added* endpoints. Typically, Kubernetes will insert each pod
@@ -471,9 +454,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("EndpointSliceWorkloads[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 			EndpointSliceWorkloadsWithCluster := krt.MapCollection(
@@ -482,9 +463,7 @@ func MergedGlobalWorkloadsCollection(
 				append(
 					opts,
 					krt.WithName(fmt.Sprintf("EndpointSliceWorkloadsWithCluster[%s]", c.ID())),
-					krt.WithMetadata(krt.Metadata{
-						multicluster.ClusterKRTMetadataKey: c.ID(),
-					}),
+					krt.WithMetadata(c.Metadata()),
 				)...,
 			)
 

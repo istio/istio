@@ -18,6 +18,7 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -166,6 +167,9 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 		return req, true
 	}
 
+	if features.FilterWaypointConfig && proxy.IsWaypointProxy() && !proxy.IsAmbientEastWestGateway() {
+		return filterWaypointUpdates(proxy, req)
+	}
 	if proxy.IsWaypointProxy() || proxy.IsZTunnel() || proxy.IsAgentgateway() {
 		// Optimizations do not apply since scoping uses different mechanism
 		// TODO: implement ambient aware scoping
@@ -175,4 +179,63 @@ func DefaultProxyNeedsPush(proxy *model.Proxy, req *model.PushRequest) (*model.P
 	req = filterRelevantUpdates(proxy, req)
 	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
 	return req, workloadsUpdated || len(req.ConfigsUpdated) > 0
+}
+
+// filterWaypointUpdates drops the updates a waypoint's scope does not depend on: services and their
+// endpoints outside the scope, and Address changes attached to other waypoints. Other kinds depend on
+// more than the scope, such as policies, and are always kept.
+func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.PushRequest, bool) {
+	if len(req.ConfigsUpdated) == 0 {
+		return req, true
+	}
+	rootNs := req.Push.Mesh.RootNamespace
+	addressRelevant := waypointNeedsPush(req, proxy)
+	relevant := make(sets.Set[model.ConfigKey], len(req.ConfigsUpdated))
+	var attached sets.Set[model.NamespacedHostname]
+	for config := range req.ConfigsUpdated {
+		switch config.Kind {
+		case kind.Address:
+			if addressRelevant {
+				relevant.Insert(config)
+			}
+		case kind.ServiceEntry, kind.Endpoints:
+			if proxy.SidecarScope.DependsOnConfig(config, rootNs) ||
+				(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, rootNs)) ||
+				isWaypointService(proxy, config) ||
+				isAttachedService(req.Push, proxy, config, &attached) {
+				relevant.Insert(config)
+			}
+		default:
+			relevant.Insert(config)
+		}
+	}
+	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
+	needsPush := len(relevant) > 0 || workloadsUpdated
+	if len(relevant) == len(req.ConfigsUpdated) {
+		return req, needsPush
+	}
+	filtered := *req
+	filtered.ConfigsUpdated = relevant
+	return &filtered, needsPush
+}
+
+func isWaypointService(proxy *model.Proxy, config model.ConfigKey) bool {
+	for _, target := range proxy.ServiceTargets {
+		if config.Name == string(target.Service.Hostname) && config.Namespace == target.Service.Attributes.Namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// isAttachedService reports whether the config is a service attached to the waypoint. Such a service can sit
+// outside the scope, for example when it is exported only to its own namespace.
+func isAttachedService(push *model.PushContext, proxy *model.Proxy, config model.ConfigKey, attached *sets.Set[model.NamespacedHostname]) bool {
+	if *attached == nil {
+		*attached = sets.New[model.NamespacedHostname]()
+		for _, si := range push.ServicesForWaypoint(model.WaypointKeyForProxy(proxy)) {
+			attached.Insert(model.NamespacedHostname{Hostname: host.Name(si.Service.GetHostname()), Namespace: si.Service.GetNamespace()})
+		}
+	}
+	return attached.Contains(model.NamespacedHostname{Hostname: host.Name(config.Name), Namespace: config.Namespace})
 }

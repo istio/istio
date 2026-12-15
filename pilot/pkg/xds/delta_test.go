@@ -35,6 +35,7 @@ import (
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
@@ -281,8 +282,15 @@ func TestDeltaEDS(t *testing.T) {
 
 func TestDeltaEDSIgnoresSkippedConfigs(t *testing.T) {
 	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{})
-	s.MemRegistry.AddHTTPService("eds-1.default.svc.cluster.local", "10.0.0.1", 80)
-	s.MemRegistry.AddHTTPService("eds-2.default.svc.cluster.local", "10.0.0.2", 80)
+	for i, vip := range []string{"10.0.0.1", "10.0.0.2"} {
+		name := fmt.Sprintf("eds-%d.default.svc.cluster.local", i+1)
+		s.MemRegistry.AddService(&model.Service{
+			Hostname:       host.Name(name),
+			DefaultAddress: vip,
+			Attributes:     model.ServiceAttributes{Name: fmt.Sprintf("eds-%d", i+1), Namespace: "default"},
+			Ports:          model.PortList{{Name: "http-main", Port: 80, Protocol: protocol.HTTP}},
+		})
+	}
 	s.EnsureSynced(t)
 
 	ads := s.ConnectDeltaADS().WithType(v3.EndpointType).WithNodeType(model.Waypoint)

@@ -20,10 +20,14 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"istio.io/api/security/v1beta1"
 	networkingclient "istio.io/client-go/pkg/apis/networking/v1"
 	securityclient "istio.io/client-go/pkg/apis/security/v1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pkg/config/constants"
@@ -33,6 +37,7 @@ import (
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/workloadapi/security"
 )
 
@@ -41,6 +46,7 @@ func WaypointPolicyStatusCollection(
 	waypoints krt.Collection[Waypoint],
 	services krt.Collection[*corev1.Service],
 	serviceEntries krt.Collection[*networkingclient.ServiceEntry],
+	httpRoutes krt.Collection[*gatewayv1.HTTPRoute],
 	gatewayClasses krt.Collection[*gatewayv1.GatewayClass],
 	meshConfig krt.Singleton[MeshConfig],
 	serviceEntryVisibility krt.Singleton[model.ServiceEntryVisibilityMatcher],
@@ -73,6 +79,37 @@ func WaypointPolicyStatusCollection(
 				reason := "unknown"
 				bound := false
 				switch target.GetKind() {
+				case gvk.HTTPRoute.Kind:
+					if !features.EnableGatewayAPIHTTPRouteAuth {
+						reason = model.WaypointPolicyReasonInvalid
+						message = "HTTPRoute targetRefs require ENABLE_GATEWAY_API_HTTPROUTE_AUTH"
+						break
+					}
+					if target.GetGroup() != gvk.HTTPRoute.Group || namespace != i.Namespace {
+						reason = model.WaypointPolicyReasonInvalid
+						message = "HTTPRoute targetRefs must use group gateway.networking.k8s.io and reference the policy namespace"
+						break
+					}
+					if i.Spec.GetAction() != v1beta1.AuthorizationPolicy_ALLOW && i.Spec.GetAction() != v1beta1.AuthorizationPolicy_DENY {
+						reason = model.WaypointPolicyReasonInvalid
+						message = "HTTPRoute targetRefs only support ALLOW and DENY actions"
+						break
+					}
+					route := ptr.Flatten(krt.FetchOne(ctx, httpRoutes, krt.FilterKey(key)))
+					if route == nil {
+						reason = model.WaypointPolicyReasonTargetNotFound
+						message = fmt.Sprintf("HTTPRoute %s was not found", key)
+						break
+					}
+					routeWaypoints := httpRouteWaypoints(ctx, route, waypoints, services, serviceEntries, namespaces, serviceEntryVisibility)
+					if len(routeWaypoints) > 0 {
+						bound = true
+						reason = model.WaypointPolicyReasonAccepted
+						message = fmt.Sprintf("bound to %s", strings.Join(routeWaypoints, ", "))
+					} else {
+						reason = model.WaypointPolicyReasonAncestorNotBound
+						message = fmt.Sprintf("HTTPRoute %s has no accepted parent bound to a waypoint", key)
+					}
 				case gvk.GatewayClass.Kind:
 					// first verify the AP is in the root namespace, if not it's ignored
 					if namespace != rootNs {
@@ -157,6 +194,47 @@ func WaypointPolicyStatusCollection(
 				Conditions: conditions,
 			}
 		}, opts.WithName("WaypointPolicyStatuses")...)
+}
+
+func httpRouteWaypoints(
+	ctx krt.HandlerContext,
+	route *gatewayv1.HTTPRoute,
+	waypoints krt.Collection[Waypoint],
+	services krt.Collection[*corev1.Service],
+	serviceEntries krt.Collection[*networkingclient.ServiceEntry],
+	namespaces krt.Collection[*corev1.Namespace],
+	serviceEntryVisibility krt.Singleton[model.ServiceEntryVisibilityMatcher],
+) []string {
+	bound := sets.New[string]()
+	for _, parent := range route.Status.Parents {
+		// Use the route controller's attachment decision, not just spec.parentRefs: rejected
+		// attachments must not make a policy appear enforced. Ignore stale attachment status.
+		accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
+		if parent.ControllerName != gatewayv1.GatewayController(features.ManagedGatewayController) ||
+			accepted == nil || accepted.Status != metav1.ConditionTrue || accepted.ObservedGeneration != route.Generation {
+			continue
+		}
+		ref := parent.ParentRef
+		key := string(ptr.OrDefault(ref.Namespace, gatewayv1.Namespace(route.Namespace))) + "/" + string(ref.Name)
+		group := string(ptr.OrDefault(ref.Group, gatewayv1.Group(gvk.KubernetesGateway.Group)))
+		kind := string(ptr.OrDefault(ref.Kind, gatewayv1.Kind(gvk.KubernetesGateway.Kind)))
+		var w *Waypoint
+		// Waypoint application routes attach to Services/ServiceEntries, not the HBONE Gateway.
+		switch {
+		case group == gvk.Service.Group && kind == gvk.Service.Kind:
+			if svc := ptr.Flatten(krt.FetchOne(ctx, services, krt.FilterKey(key))); svc != nil {
+				w, _ = fetchWaypointForService(ctx, waypoints, namespaces, nil, svc.ObjectMeta)
+			}
+		case group == gvk.ServiceEntry.Group && kind == gvk.ServiceEntry.Kind:
+			if se := ptr.Flatten(krt.FetchOne(ctx, serviceEntries, krt.FilterKey(key))); se != nil {
+				w, _ = fetchWaypointForService(ctx, waypoints, namespaces, serviceEntryVisibility, se.ObjectMeta)
+			}
+		}
+		if w != nil {
+			bound.Insert(w.ResourceName())
+		}
+	}
+	return sets.SortedList(bound)
 }
 
 func PolicyCollections(

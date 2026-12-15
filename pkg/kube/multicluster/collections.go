@@ -26,39 +26,55 @@ import (
 	"istio.io/istio/pkg/ptr"
 )
 
-// NestedCollectionIndexByCluster creates an index by cluster ID for nested collections.
+// NestedCollectionIndexByCluster indexes a collection built by NestedCollectionFromLocalAndRemote or
+// NestedManyCollectionsFromLocalAndRemote by the cluster generation each inner collection was built for.
+//
+// The key is the cluster generation and not just the cluster ID. A per-cluster transformation that
+// depends on another per-cluster collection looks it up with the generation of the view it was handed:
+//
+//	waypointsByCluster.FetchOne(ctx, c.Key())
+//
+// and so only gets the collection built for the same generation of the cluster. After a credential
+// rotation the nested collection may briefly still hold the previous generation's collection, which
+// is fed by informers that are about to be stopped; that one is filed under the previous generation's
+// key and is not returned. The lookup then reports nothing, and the transformation is recomputed once
+// the collection for its own generation shows up.
+//
+// Use FetchOne only when each generation has at most one collection, as with
+// NestedCollectionFromLocalAndRemote. With NestedManyCollectionsFromLocalAndRemote, use Fetch to
+// track dependencies or Lookup for a direct read, since multiple collections can share a key.
+//
+// The index reads the generation from each collection's metadata (see ClusterCollections.Metadata)
+// and panics if the metadata is missing or invalid. Local collections are indexed under
+// Controller.ConfigCluster().Key().
 func NestedCollectionIndexByCluster[T any](
 	collection krt.Collection[krt.Collection[T]],
-) krt.Index[cluster.ID, krt.Collection[T]] {
-	return krt.NewIndex(collection, "cluster", func(col krt.Collection[T]) []cluster.ID {
-		val, ok := col.Metadata()[ClusterKRTMetadataKey]
+) krt.Index[ClusterGeneration, krt.Collection[T]] {
+	return krt.NewIndex(collection, "cluster", func(col krt.Collection[T]) []ClusterGeneration {
+		generation, ok := clusterGenerationFromMetadata(col.Metadata())
 		if !ok {
-			panic(fmt.Sprintf("Cluster metadata not set on collection %v", col))
+			panic(fmt.Sprintf("NestedCollectionIndexByCluster: collection %q has missing or invalid cluster generation metadata. "+
+				"Build it with krt.WithMetadata(c.Metadata()).", krt.GetKey(col)))
 		}
-		id, ok := val.(cluster.ID)
-		if !ok {
-			panic(fmt.Sprintf("Invalid cluster metadata set on collection %v: %v", col, val))
-		}
-		return []cluster.ID{id}
+		return []ClusterGeneration{generation}
 	})
 }
 
-// FetchClusterCollection returns the collection for cc's cluster generation, or nil if it
-// has not been built yet. It does not return a collection from a previous generation.
-//
-// Use this when per-cluster transformations depend on one another. Reading a previous
-// generation would keep the transformation tied to stopped informers.
-func FetchClusterCollection[T any](
-	ctx krt.HandlerContext,
-	cc ClusterCollections,
-	collections krt.Collection[krt.Collection[T]],
-	byCluster krt.Index[cluster.ID, krt.Collection[T]],
-) *krt.Collection[T] {
-	col := krt.FetchOne(ctx, collections, krt.FilterIndex(byCluster, cc.ID()))
-	if col == nil || (*col).Metadata()[clusterGenerationKRTMetadataKey] != cc.cluster.kubeConfigSha {
-		return nil
+// assertClusterMetadata panics unless every collection carries the metadata of the cluster generation it was
+// returned for. Without it the collection could not be told apart from the one built for another
+// generation of the same cluster; see NestedCollectionIndexByCluster.
+func assertClusterMetadata[T any](c *Cluster, name string, cols []krt.Collection[T]) {
+	for _, col := range cols {
+		generation, ok := clusterGenerationFromMetadata(col.Metadata())
+		if !ok {
+			panic(fmt.Sprintf("%s: collection %q returned for cluster %s has no cluster generation metadata; "+
+				"build it with krt.WithMetadata(c.Metadata())", name, krt.GetKey(col), c.ID))
+		}
+		if generation != c.generation() {
+			panic(fmt.Sprintf("%s: collection %q returned for cluster %s was built for another generation (%v)",
+				name, krt.GetKey(col), c.ID, generation))
+		}
 	}
-	return col
 }
 
 // NestedCollectionFromLocalAndRemote builds a collection of collections that merges
@@ -96,13 +112,16 @@ func NestedCollectionFromLocalAndRemote[T any](
 // clusterToCollections is called once per cluster generation — a cluster whose credentials rotate is
 // a new generation and is rebuilt from scratch. It receives a ClusterCollections view rather than the
 // *Cluster, and it must:
+//   - build every collection it returns with krt.WithMetadata(c.Metadata()), which records the cluster
+//     generation the collection belongs to. Returning a collection without it panics;
 //   - build every collection it returns with krt.WithStop(c.GetStop()), so the handler registrations
 //     it makes on the cluster's informer-backed collections are released when the cluster goes away.
 //     Using a process-wide stop channel instead leaks the registration, the informers and the cluster
 //     itself;
-//   - return nil if it cannot build the collections yet (for example FetchClusterCollection on another
-//     per-cluster collection that has not been computed yet). Until the transformation is recomputed, a
-//     new cluster is omitted and an updated one keeps its previous generation's collections;
+//   - return nil if it cannot build the collections yet (for example a krt.Fetch, through
+//     NestedCollectionIndexByCluster, on another per-cluster collection that has not been computed yet).
+//     Until the transformation is recomputed, a new cluster is omitted and an updated one keeps its
+//     previous generation's collections;
 //   - not retain the ClusterCollections, or the collections it returns, past the call.
 //
 // The returned collections are cached per (cluster ID, kubeconfig SHA) so that unrelated recomputes
@@ -116,6 +135,7 @@ func NestedManyCollectionsFromLocalAndRemote[T any](
 	opts krt.OptionsBuilder,
 ) krt.Collection[krt.Collection[T]] {
 	clustersCollection := ctrl.clusters
+	assertClusterMetadata(ctrl.configCluster, "Local"+name, localCollections)
 	// The local collections are fixed for the lifetime of the process, so a static container is enough.
 	localContainer := krt.NewStaticCollection(
 		nil,
@@ -150,6 +170,7 @@ func NestedManyCollectionsFromLocalAndRemote[T any](
 			// Keep serving the previous generation, if any, rather than dropping the cluster's contents.
 			return cache.Latest(c.ID)
 		}
+		assertClusterMetadata(c, name, cols)
 		cache.Insert(c.ID, c.kubeConfigSha, cols)
 		return cols
 	}, opts.WithName("Remote"+name)...)

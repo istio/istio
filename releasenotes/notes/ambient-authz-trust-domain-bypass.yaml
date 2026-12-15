@@ -8,7 +8,7 @@ releaseNotes:
     fields and the `source.trustDomain` condition of an `AuthorizationPolicy`.
 securityNotes:
   - |
-    __[GHSA-2crx-44xc-8wq7](https://github.com/istio/istio/security/advisories/GHSA-2crx-44xc-8wq7)__: In ambient mode, ztunnel did not enforce the `trustDomains` 
+    __[CVE-2026-145367](https://nvd.nist.gov/vuln/detail/CVE-2026-145367)__ / __[GHSA-2crx-44xc-8wq7](https://github.com/istio/istio/security/advisories/GHSA-2crx-44xc-8wq7)__: In ambient mode, ztunnel did not enforce the `trustDomains` 
     and `notTrustDomains` fields or the `source.trustDomain` condition of an `AuthorizationPolicy`, so a `DENY` policy 
     relying on them could have no effect, and an `ALLOW` policy could admit identities it was meant to exclude.
     Likewise, ztunnel did not expand trust domain aliases in `principals`, `notPrincipals` and the `source.principal` condition,

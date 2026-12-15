@@ -15,7 +15,7 @@ releaseNotes:
   longer take effect.
 securityNotes:
 - |
-  __[GHSA-94hp-7c48-x2x3](https://github.com/istio/istio/security/advisories/GHSA-94hp-7c48-x2x3)__:
+  __[CVE-2026-145369](https://nvd.nist.gov/vuln/detail/CVE-2026-145369)__ / __[GHSA-94hp-7c48-x2x3](https://github.com/istio/istio/security/advisories/GHSA-94hp-7c48-x2x3)__:
   Istio resources that carry the internal gateway-semantics or service-account annotations are now rejected by
   validation and ignored by Istiod when read from the cluster. These annotations are reserved for internal use.
   - CVSS Score: 6.4 [AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:L/A:L](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator?vector=AV:N%2FAC:L%2FPR:L%2FUI:N%2FS:C%2FC:N%2FI:L%2FA:L&version=3.1)

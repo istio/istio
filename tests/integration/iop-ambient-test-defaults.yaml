@@ -39,6 +39,11 @@ spec:
   values:
     meshConfig:
       accessLogFile: /dev/stdout
+      defaultConfig:
+        proxyMetadata:
+          # Exercise the HBONE CONNECT wait adapter across all ambient integration tests.
+          # istiod ignores this (with a warning) for proxies lacking the required extensions.
+          ISTIO_META_ENABLE_HBONE_CONNECT_WAIT: "true"
       # Just used to exclude for testing
       discoverySelectors:
       - matchExpressions:

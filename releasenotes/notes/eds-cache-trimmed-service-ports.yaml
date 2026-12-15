@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where istiod could serve empty endpoints for some ports of a service until the
+    service next changed. This happened when a proxy whose Sidecar scope includes only some of the
+    service's ports (through an egress listener port or VirtualService destination ports) was the
+    first to build endpoints for one of the other ports.

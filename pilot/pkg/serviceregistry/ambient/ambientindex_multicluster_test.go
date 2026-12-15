@@ -60,6 +60,8 @@ type ambientclients struct {
 
 type remoteAmbientClients struct {
 	clusterID cluster.ID
+	// generation is the key of the cluster generation these clients were built for.
+	generation multicluster.ClusterGeneration
 	*ambientclients
 }
 
@@ -97,7 +99,8 @@ type clusterClients struct {
 func (s *ambientTestServer) newClusterClients(t *testing.T, stop <-chan struct{}) *clusterClients {
 	t.Helper()
 	local := &remoteAmbientClients{
-		clusterID: s.clusterID,
+		clusterID:  s.clusterID,
+		generation: s.mcController.ConfigCluster().Key(),
 		ambientclients: &ambientclients{
 			pc:    s.pc,
 			sc:    s.sc,
@@ -112,7 +115,7 @@ func (s *ambientTestServer) newClusterClients(t *testing.T, stop <-chan struct{}
 		},
 	}
 	localCollection := krt.NewStaticCollection(nil, []*remoteAmbientClients{local},
-		krt.WithName("LocalAmbientClients"), krt.WithStop(stop))
+		krt.WithName("LocalAmbientClients"), krt.WithStop(stop), krt.WithMetadata(s.mcController.ConfigCluster().Metadata()))
 
 	return &clusterClients{
 		local:   local,
@@ -125,7 +128,8 @@ func (s *ambientTestServer) newClusterClients(t *testing.T, stop <-chan struct{}
 				// krt.NewStaticCollection returns a concrete StaticCollection, so the interface value
 				// has to be named to take its address.
 				col := krt.NewStaticCollection(nil, []*remoteAmbientClients{{
-					clusterID: c.ID(),
+					clusterID:  c.ID(),
+					generation: c.Key(),
 					ambientclients: &ambientclients{
 						pc:    clienttest.NewDirectClient[*corev1.Pod, corev1.Pod, *corev1.PodList](t, cl),
 						sc:    clienttest.NewDirectClient[*corev1.Service, corev1.Service, *corev1.ServiceList](t, cl),
@@ -138,7 +142,7 @@ func (s *ambientTestServer) newClusterClients(t *testing.T, stop <-chan struct{}
 						authz: clienttest.NewWriter[*clientsecurityv1beta1.AuthorizationPolicy](t, cl),
 						sec:   clienttest.NewWriter[*corev1.Secret](t, cl),
 					},
-				}}, krt.WithName(fmt.Sprintf("AmbientClients[%s]", c.ID())), krt.WithStop(c.GetStop()))
+				}}, krt.WithName(fmt.Sprintf("AmbientClients[%s]", c.ID())), krt.WithStop(c.GetStop()), krt.WithMetadata(c.Metadata()))
 				return &col
 			},
 			"GlobalAmbientClients",
@@ -315,7 +319,7 @@ func TestAmbientMulticlusterIndex_WaypointForWorkloadTraffic(t *testing.T) {
 					// A cluster's network is read from the topology label on its own system namespace, so wait
 					// for that namespace to reach the cluster's informer before making other assertions.
 					assert.EventuallyEqual(t, func() string {
-						collections := namespacesByCluster.Lookup(client.clusterID)
+						collections := namespacesByCluster.Lookup(client.generation)
 						if len(collections) == 0 {
 							return ""
 						}
@@ -991,11 +995,12 @@ func TestMulticlusterAmbientIndex_ClusterLifecycleNoLeak(t *testing.T) {
 	// generation it replaced.
 	generations := multicluster.NestedCollectionFromLocalAndRemote(
 		s.mcController,
-		krt.NewStaticCollection[clusterGeneration](nil, nil, krt.WithName("LocalGenerations"), krt.WithStop(stop)),
+		krt.NewStaticCollection[clusterGeneration](nil, nil,
+			krt.WithName("LocalGenerations"), krt.WithStop(stop), krt.WithMetadata(s.mcController.ConfigCluster().Metadata())),
 		func(ctx krt.HandlerContext, c multicluster.ClusterCollections) *krt.Collection[clusterGeneration] {
 			col := krt.NewStaticCollection(nil,
 				[]clusterGeneration{{id: c.ID(), stop: c.GetStop()}},
-				krt.WithName(fmt.Sprintf("Generation[%s]", c.ID())), krt.WithStop(c.GetStop()))
+				krt.WithName(fmt.Sprintf("Generation[%s]", c.ID())), krt.WithStop(c.GetStop()), krt.WithMetadata(c.Metadata()))
 			return &col
 		},
 		"GlobalClusterGenerations",
@@ -1216,11 +1221,12 @@ func TestMulticlusterAmbientIndex_CredentialRotationWorkloads(t *testing.T) {
 func (s *ambientTestServer) remoteGenerationStop(stop <-chan struct{}, clusterID cluster.ID) func() <-chan struct{} {
 	generations := multicluster.NestedCollectionFromLocalAndRemote(
 		s.mcController,
-		krt.NewStaticCollection[clusterGeneration](nil, nil, krt.WithName("LocalGenerations"), krt.WithStop(stop)),
+		krt.NewStaticCollection[clusterGeneration](nil, nil,
+			krt.WithName("LocalGenerations"), krt.WithStop(stop), krt.WithMetadata(s.mcController.ConfigCluster().Metadata())),
 		func(ctx krt.HandlerContext, c multicluster.ClusterCollections) *krt.Collection[clusterGeneration] {
 			col := krt.NewStaticCollection(nil,
 				[]clusterGeneration{{id: c.ID(), stop: c.GetStop()}},
-				krt.WithName(fmt.Sprintf("Generation[%s]", c.ID())), krt.WithStop(c.GetStop()))
+				krt.WithName(fmt.Sprintf("Generation[%s]", c.ID())), krt.WithStop(c.GetStop()), krt.WithMetadata(c.Metadata()))
 			return &col
 		},
 		"GlobalClusterGenerations",

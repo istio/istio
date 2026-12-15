@@ -9,7 +9,7 @@ releaseNotes:
 
 securityNotes:
   - |
-    __[GHSA-g435-phf9-7g5m](https://github.com/istio/istio/security/advisories/GHSA-g435-phf9-7g5m)__:
+    __[CVE-2026-145371](https://nvd.nist.gov/vuln/detail/CVE-2026-145371)__ / __[GHSA-g435-phf9-7g5m](https://github.com/istio/istio/security/advisories/GHSA-g435-phf9-7g5m)__:
     a user able to create a ServiceEntry in a namespace enrolled in a waypoint could crash istiod by
     creating a `DNS` or `DNS_ROUND_ROBIN` ServiceEntry with no endpoints (for example, one whose
     `workloadSelector` matches no workloads). istiod dereferenced a nil cluster while generating waypoint

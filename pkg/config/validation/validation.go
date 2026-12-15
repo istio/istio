@@ -200,6 +200,10 @@ func validateMetadata(f ValidateFunc) ValidateFunc {
 				return nil, fmt.Errorf("%q annotation found, this may not be set by users", a)
 			}
 		}
+		if _, f := config.Annotations[constants.InternalGatewayParent]; f {
+			// This maps generated config to a Gateway identity used for SDS authorization.
+			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalGatewayParent)
+		}
 		return f(config)
 	}
 }
@@ -1233,6 +1237,24 @@ func validateConnectionPool(settings *networking.ConnectionPoolSettings) (errs e
 	return errs
 }
 
+// envoyCookieAttributeMaxLen is the length Envoy caps a cookie attribute name and value at in
+// RouteAction.HashPolicy.CookieAttribute.
+const envoyCookieAttributeMaxLen = 16384
+
+// validateHashKeyString enforces the constraints Envoy puts on the string fields of the
+// RouteAction.HashPolicy generated from a consistentHash load balancer. Its HTTP_HEADER_NAME and
+// HTTP_HEADER_VALUE well known regexes both forbid NUL, CR and LF, and cookie attributes are length
+// capped; Envoy rejects the whole RouteConfiguration when one of these is violated.
+func validateHashKeyString(where, value string, maxLen int) error {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return fmt.Errorf("%s %q must not contain NUL, CR or LF", where, value)
+	}
+	if maxLen > 0 && len(value) > maxLen {
+		return fmt.Errorf("%s is too long, max length allowed is %d", where, maxLen)
+	}
+	return nil
+}
+
 func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *networking.OutlierDetection) (errs Validation) {
 	if settings == nil {
 		return errs
@@ -1241,6 +1263,20 @@ func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *ne
 	// simple load balancing is always valid
 	consistentHash := settings.GetConsistentHash()
 	if consistentHash != nil {
+		// The hash key is a oneof, so an explicitly empty value still selects the field and has to be
+		// rejected here rather than inferred from the getter.
+		switch consistentHash.GetHashKey().(type) {
+		case *networking.LoadBalancerSettings_ConsistentHashLB_HttpHeaderName:
+			if name := consistentHash.GetHttpHeaderName(); name == "" {
+				errs = AppendValidation(errs, errors.New("httpHeaderName must not be empty"))
+			} else {
+				errs = AppendValidation(errs, validateHashKeyString("httpHeaderName", name, 0))
+			}
+		case *networking.LoadBalancerSettings_ConsistentHashLB_HttpQueryParameterName:
+			if consistentHash.GetHttpQueryParameterName() == "" {
+				errs = AppendValidation(errs, errors.New("httpQueryParameterName must not be empty"))
+			}
+		}
 		httpCookie := consistentHash.GetHttpCookie()
 		if httpCookie != nil && httpCookie.GetName() == "" {
 			errs = AppendValidation(errs, fmt.Errorf("name required for HttpCookie"))
@@ -1258,6 +1294,9 @@ func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *ne
 				} else {
 					attributeNames.Insert(attr.GetName())
 				}
+				errs = AppendValidation(errs,
+					validateHashKeyString("cookie attribute name", attr.GetName(), envoyCookieAttributeMaxLen),
+					validateHashKeyString("cookie attribute value", attr.GetValue(), envoyCookieAttributeMaxLen))
 			}
 		}
 		if consistentHash.MinimumRingSize != 0 { // nolint: staticcheck

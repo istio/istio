@@ -31,6 +31,7 @@ import (
 	apiv1beta1 "istio.io/api/type/v1beta1"
 	networkingclient "istio.io/client-go/pkg/apis/networking/v1"
 	securityclient "istio.io/client-go/pkg/apis/security/v1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pkg/config/constants"
@@ -41,6 +42,7 @@ import (
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/krt/krttest"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
@@ -477,6 +479,9 @@ func TestWaypointPolicyStatusCollection(t *testing.T) {
 	clientGwClass := kclient.New[*gtwapiv1.GatewayClass](c)
 	gwClassCol := krt.WrapClient(clientGwClass, opts.WithName("gwClassCol")...)
 
+	clientRoute := kclient.New[*gtwapiv1.HTTPRoute](c)
+	routeCol := krt.WrapClient(clientRoute, opts.WithName("routeCol")...)
+
 	meshConfigMock := krttest.NewMock(t, []any{
 		meshwatcher.MeshConfigResource{
 			MeshConfig: mesh.DefaultMeshConfig(),
@@ -515,7 +520,9 @@ func TestWaypointPolicyStatusCollection(t *testing.T) {
 		}
 	}, opts.WithName("waypoint")...)
 
-	wpsCollection := WaypointPolicyStatusCollection(authzPolCol, waypointCol, svcCol, seCol, gwClassCol, meshConfigCol, serviceEntryVisibility, nsCol, opts)
+	wpsCollection := WaypointPolicyStatusCollection(
+		authzPolCol, waypointCol, svcCol, seCol, routeCol, gwClassCol, meshConfigCol, serviceEntryVisibility, nsCol, opts,
+	)
 	c.RunAndWait(ctx.Done())
 
 	_, err := clientNs.Create(&v1.Namespace{
@@ -1430,6 +1437,71 @@ func TestWaypointPolicyStatusCollection(t *testing.T) {
 		})
 	}
 
+	t.Run("HTTPRoute and parent updates are reflected in existing statuses", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, true)
+		policy := &securityclient.AuthorizationPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "route-policy", Namespace: testNS},
+			Spec: v1beta1.AuthorizationPolicy{TargetRefs: []*apiv1beta1.PolicyTargetReference{{
+				Group: gvk.HTTPRoute.Group, Kind: "HTTPRoute", Name: "route",
+			}}},
+		}
+		_, err := clientAuthzPol.Create(policy)
+		assert.NoError(t, err)
+		assertReason := func(reason string) {
+			t.Helper()
+			assert.EventuallyEqual(t, func() string {
+				s := getStatus(wpsCollection, policy.Name, policy.Namespace)
+				if s == nil || len(s.Conditions) != 1 {
+					return ""
+				}
+				return s.Conditions[0].Status.Reason
+			}, reason)
+		}
+		assertReason(model.WaypointPolicyReasonTargetNotFound)
+
+		route, err := clientRoute.Create(&gtwapiv1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{Name: "route", Namespace: testNS, Generation: 1},
+			Spec: gtwapiv1.HTTPRouteSpec{CommonRouteSpec: gtwapiv1.CommonRouteSpec{
+				ParentRefs: []gtwapiv1.ParentReference{{Group: ptr.Of(gtwapiv1.Group("")), Kind: ptr.Of(gtwapiv1.Kind("Service")), Name: "route-svc"}},
+			}},
+		})
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAncestorNotBound)
+		route.Status.Parents = []gtwapiv1.RouteParentStatus{{
+			ParentRef:      route.Spec.ParentRefs[0],
+			ControllerName: gtwapiv1.GatewayController(features.ManagedGatewayController),
+			Conditions: []metav1.Condition{{
+				Type: string(gtwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, ObservedGeneration: 1,
+			}},
+		}}
+		route, err = clientRoute.UpdateStatus(route)
+		assert.NoError(t, err)
+		svc, err := clientSvc.Create(&v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "route-svc", Namespace: testNS}})
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAccepted)
+
+		svc.Labels = map[string]string{label.IoIstioUseWaypoint.Name: "none"}
+		svc, err = clientSvc.Update(svc)
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAncestorNotBound)
+		svc.Labels = nil
+		_, err = clientSvc.Update(svc)
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAccepted)
+
+		route.Status.Parents[0].Conditions[0].Status = metav1.ConditionFalse
+		route, err = clientRoute.UpdateStatus(route)
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAncestorNotBound)
+		route.Status.Parents[0].Conditions[0].Status = metav1.ConditionTrue
+		_, err = clientRoute.UpdateStatus(route)
+		assert.NoError(t, err)
+		assertReason(model.WaypointPolicyReasonAccepted)
+
+		assert.NoError(t, clientRoute.Delete(route.Name, route.Namespace))
+		assertReason(model.WaypointPolicyReasonTargetNotFound)
+	})
+
 	t.Run("root namespace change is reflected in existing statuses", func(t *testing.T) {
 		updated := mesh.DefaultMeshConfig()
 		updated.RootNamespace = "new-root"
@@ -1455,6 +1527,132 @@ type TestWaypointPolicyStatusCollectionTestCase struct {
 	gatewayClasses []gtwapiv1.GatewayClass
 	policy         securityclient.AuthorizationPolicy
 	expect         []model.PolicyBindingStatus
+}
+
+func TestWaypointPolicyStatusCollectionHTTPRoute(t *testing.T) {
+	parent := func(group, kind, name string) gtwapiv1.RouteParentStatus {
+		return gtwapiv1.RouteParentStatus{
+			ParentRef: gtwapiv1.ParentReference{
+				Group: ptr.Of(gtwapiv1.Group(group)),
+				Kind:  ptr.Of(gtwapiv1.Kind(kind)),
+				Name:  gtwapiv1.ObjectName(name),
+			},
+			ControllerName: gtwapiv1.GatewayController(features.ManagedGatewayController),
+			Conditions: []metav1.Condition{{
+				Type:               string(gtwapiv1.RouteConditionAccepted),
+				Status:             metav1.ConditionTrue,
+				ObservedGeneration: 1,
+			}},
+		}
+	}
+	serviceParent := parent("", "Service", "svc")
+	serviceEntryParent := parent(gvk.ServiceEntry.Group, "ServiceEntry", "se")
+	rejectedParent := *serviceParent.DeepCopy()
+	rejectedParent.Conditions[0].Status = metav1.ConditionFalse
+	staleParent := *serviceParent.DeepCopy()
+	staleParent.Conditions[0].ObservedGeneration = 0
+	foreignParent := *serviceParent.DeepCopy()
+	foreignParent.ControllerName = "example.com/other-controller"
+	crossNamespaceParent := *serviceParent.DeepCopy()
+	crossNamespaceParent.ParentRef.Namespace = ptr.Of(gtwapiv1.Namespace("other"))
+
+	cases := []struct {
+		name            string
+		parents         []gtwapiv1.RouteParentStatus
+		featureDisabled bool
+		wantReason      string
+		wantBound       bool
+	}{
+		{
+			name: "service entry parent", parents: []gtwapiv1.RouteParentStatus{serviceEntryParent},
+			wantReason: model.WaypointPolicyReasonAccepted, wantBound: true,
+		},
+		{
+			name: "multiple parents deduplicate waypoint", parents: []gtwapiv1.RouteParentStatus{serviceParent, serviceEntryParent},
+			wantReason: model.WaypointPolicyReasonAccepted, wantBound: true,
+		},
+		{
+			name: "one accepted parent suffices", parents: []gtwapiv1.RouteParentStatus{rejectedParent, serviceEntryParent},
+			wantReason: model.WaypointPolicyReasonAccepted, wantBound: true,
+		},
+		{
+			name:       "no attachment status",
+			wantReason: model.WaypointPolicyReasonAncestorNotBound,
+		},
+		{
+			name: "stale attachment", parents: []gtwapiv1.RouteParentStatus{staleParent},
+			wantReason: model.WaypointPolicyReasonAncestorNotBound,
+		},
+		{
+			name: "another controller", parents: []gtwapiv1.RouteParentStatus{foreignParent},
+			wantReason: model.WaypointPolicyReasonAncestorNotBound,
+		},
+		{
+			name: "gateway parent", parents: []gtwapiv1.RouteParentStatus{parent(gvk.KubernetesGateway.Group, "Gateway", "waypoint")},
+			wantReason: model.WaypointPolicyReasonAncestorNotBound,
+		},
+		{
+			name: "parent namespace is honored", parents: []gtwapiv1.RouteParentStatus{crossNamespaceParent},
+			wantReason: model.WaypointPolicyReasonAncestorNotBound,
+		},
+		{
+			name: "feature disabled", parents: []gtwapiv1.RouteParentStatus{serviceParent}, featureDisabled: true,
+			wantReason: model.WaypointPolicyReasonInvalid,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, !tt.featureDisabled)
+			opts := krttest.Options(t)
+			route := &gtwapiv1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: "route", Namespace: "ns", Generation: 1},
+				Status:     gtwapiv1.HTTPRouteStatus{RouteStatus: gtwapiv1.RouteStatus{Parents: tt.parents}},
+			}
+			for _, p := range tt.parents {
+				route.Spec.ParentRefs = append(route.Spec.ParentRefs, p.ParentRef)
+			}
+			if len(route.Spec.ParentRefs) == 0 {
+				route.Spec.ParentRefs = []gtwapiv1.ParentReference{serviceParent.ParentRef}
+			}
+			mock := krttest.NewMock(t, []any{
+				route,
+				&securityclient.AuthorizationPolicy{
+					ObjectMeta: metav1.ObjectMeta{Name: "policy", Namespace: "ns"},
+					Spec: v1beta1.AuthorizationPolicy{TargetRefs: []*apiv1beta1.PolicyTargetReference{{
+						Group: gvk.HTTPRoute.Group, Kind: "HTTPRoute", Name: "route",
+					}}},
+				},
+				Waypoint{Named: krt.Named{Name: "waypoint", Namespace: "ns"}, TrafficType: constants.ServiceTraffic},
+				&v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{label.IoIstioUseWaypoint.Name: "waypoint"}}},
+				&v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"}},
+				&networkingclient.ServiceEntry{ObjectMeta: metav1.ObjectMeta{Name: "se", Namespace: "ns"}},
+				MeshConfig{MeshConfig: mesh.DefaultMeshConfig()},
+			})
+			meshConfig := krttest.GetMockSingleton[MeshConfig](mock)
+			statuses := WaypointPolicyStatusCollection(
+				krttest.GetMockCollection[*securityclient.AuthorizationPolicy](mock),
+				krttest.GetMockCollection[Waypoint](mock),
+				krttest.GetMockCollection[*v1.Service](mock),
+				krttest.GetMockCollection[*networkingclient.ServiceEntry](mock),
+				krttest.GetMockCollection[*gtwapiv1.HTTPRoute](mock),
+				krttest.GetMockCollection[*gtwapiv1.GatewayClass](mock),
+				meshConfig, model.ServiceEntryVisibilityCollection(meshConfig.AsCollection(), opts),
+				krttest.GetMockCollection[*v1.Namespace](mock), opts,
+			)
+			assert.EventuallyEqual(t, func() string {
+				s := statuses.GetKey("ns/policy")
+				if s == nil || len(s.Conditions) != 1 {
+					return ""
+				}
+				return s.Conditions[0].Status.Reason
+			}, tt.wantReason)
+			binding := statuses.GetKey("ns/policy").Conditions[0]
+			assert.Equal(t, binding.Bound, tt.wantBound)
+			if tt.wantBound {
+				assert.Equal(t, binding.Status.Message, "bound to ns/waypoint")
+			}
+		})
+	}
 }
 
 func getStatus[T any](col krt.Collection[T], name, namespace string) *T {

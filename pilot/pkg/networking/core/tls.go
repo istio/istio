@@ -79,15 +79,17 @@ func matchTCP(match *v1alpha3.L4MatchAttributes, proxyLabels labels.Instance, ga
 }
 
 // Select the config pertaining to the service being processed.
-func getConfigsForHost(filterNamespace string, hostname host.Name, configs []*config.Config) []*config.Config {
+func getConfigsForHost(proxyNamespace string, svc *model.Service, configs []*config.Config) []*config.Config {
 	svcConfigs := make([]*config.Config, 0)
 	for _, cfg := range configs {
+		if model.UseGatewaySemantics(*cfg) &&
+			cfg.Namespace != svc.Attributes.Namespace && cfg.Namespace != proxyNamespace {
+			// Gateway allows only routes from the namespace of the proxy, or namespace of the destination.
+			continue
+		}
 		virtualService := cfg.Spec.(*v1alpha3.VirtualService)
 		for _, vsHost := range virtualService.Hosts {
-			if filterNamespace != "" && filterNamespace != cfg.Namespace {
-				continue
-			}
-			if host.Name(vsHost).Matches(hostname) {
+			if host.Name(vsHost).Matches(svc.Hostname) {
 				svcConfigs = append(svcConfigs, cfg)
 				break
 			}

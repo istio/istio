@@ -28,11 +28,13 @@ import (
 	"google.golang.org/grpc"
 
 	"istio.io/istio/pilot/pkg/model"
+	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/tests/util/leak"
 )
 
 func createProxies(n int) []*Connection {
@@ -425,6 +427,283 @@ func TestDebounce(t *testing.T) {
 	}
 }
 
+// fastPushHarness drives debounce() with un-debounced EDS/WDS pushes and a fake pushFn that blocks until released,
+// so the coalescing behavior can be tested without relying on timing.
+type fastPushHarness struct {
+	t          *testing.T
+	updateCh   chan *model.PushRequest
+	stopCh     chan struct{}
+	updateSent *uatomic.Int64
+	done       chan struct{}
+
+	// started receives every request passed to pushFn, per lane.
+	started map[string]chan *model.PushRequest
+	// release unblocks one in-flight push, per lane.
+	release map[string]chan struct{}
+	// inFlight counts concurrent pushes, per lane.
+	inFlight map[string]*atomic.Int32
+}
+
+func laneOf(req *model.PushRequest) string {
+	if model.HasConfigsOfKind(req.ConfigsUpdated, kind.Address) {
+		return "wds"
+	}
+	return "eds"
+}
+
+func newFastPushHarness(t *testing.T) *fastPushHarness {
+	h := &fastPushHarness{
+		t:          t,
+		updateCh:   make(chan *model.PushRequest),
+		stopCh:     make(chan struct{}),
+		updateSent: uatomic.NewInt64(0),
+		done:       make(chan struct{}),
+		started:    map[string]chan *model.PushRequest{},
+		release:    map[string]chan struct{}{},
+		inFlight:   map[string]*atomic.Int32{},
+	}
+	for _, lane := range []string{"eds", "wds"} {
+		h.started[lane] = make(chan *model.PushRequest, 100)
+		h.release[lane] = make(chan struct{})
+		h.inFlight[lane] = &atomic.Int32{}
+	}
+	opts := DebounceOptions{
+		DebounceAfter:     time.Hour,
+		debounceMax:       time.Hour,
+		enableEDSDebounce: false,
+		enableWDSDebounce: false,
+	}
+	fakePush := func(req *model.PushRequest, initializePushContext bool) {
+		if initializePushContext {
+			t.Errorf("unexpected full push: %v", req.ConfigsUpdated)
+			return
+		}
+		lane := laneOf(req)
+		if lane == "eds" && !model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.Endpoints) {
+			t.Errorf("eds push contains non-endpoint configs: %v", req.ConfigsUpdated)
+		}
+		if n := h.inFlight[lane].Add(1); n > 1 {
+			t.Errorf("%d concurrent pushes on lane %s", n, lane)
+		}
+		h.started[lane] <- req
+		<-h.release[lane]
+		h.inFlight[lane].Add(-1)
+	}
+	go func() {
+		debounce(h.updateCh, h.stopCh, opts, fakePush, h.updateSent)
+		close(h.done)
+	}()
+	t.Cleanup(h.stop)
+	return h
+}
+
+func (h *fastPushHarness) send(k kind.Kind, names ...string) {
+	cfgs := sets.New[model.ConfigKey]()
+	for _, n := range names {
+		cfgs.Insert(model.ConfigKey{Kind: k, Name: n})
+	}
+	h.sendConfigs(cfgs)
+}
+
+func (h *fastPushHarness) sendConfigs(cfgs sets.Set[model.ConfigKey]) {
+	h.updateCh <- &model.PushRequest{
+		ConfigsUpdated: cfgs,
+		Reason:         model.NewReasonStats(model.EndpointUpdate),
+	}
+}
+
+// expectPush waits for the next push on lane to start and returns its request.
+func (h *fastPushHarness) expectPush(lane string) *model.PushRequest {
+	h.t.Helper()
+	select {
+	case req := <-h.started[lane]:
+		return req
+	case <-time.After(10 * time.Second):
+		h.t.Fatalf("timed out waiting for %s push", lane)
+		return nil
+	}
+}
+
+// expectNoPush asserts that no push starts on lane within a short wait. Only negative checks use a wait;
+// positive checks never rely on timing.
+func (h *fastPushHarness) expectNoPush(lane string) {
+	h.t.Helper()
+	select {
+	case req := <-h.started[lane]:
+		h.t.Fatalf("unexpected %s push: %v", lane, req.ConfigsUpdated)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func (h *fastPushHarness) releasePush(lane string) {
+	h.t.Helper()
+	select {
+	case h.release[lane] <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		h.t.Fatalf("timed out releasing %s push", lane)
+	}
+}
+
+func (h *fastPushHarness) expectUpdateSent(n int64) {
+	h.t.Helper()
+	retry.UntilSuccessOrFail(h.t, func() error {
+		if got := h.updateSent.Load(); got != n {
+			return fmt.Errorf("updateSent = %d, want %d", got, n)
+		}
+		return nil
+	}, retry.Timeout(10*time.Second), retry.Delay(time.Millisecond))
+}
+
+func (h *fastPushHarness) stop() {
+	select {
+	case <-h.stopCh:
+		return
+	default:
+	}
+	close(h.stopCh)
+	<-h.done
+	// Unblock any in-flight pushes so they can exit.
+	for _, lane := range []string{"eds", "wds"} {
+		close(h.release[lane])
+	}
+}
+
+func configNames(req *model.PushRequest) sets.String {
+	names := sets.New[string]()
+	for c := range req.ConfigsUpdated {
+		names.Insert(c.Name)
+	}
+	return names
+}
+
+func TestDebounceFastLane(t *testing.T) {
+	t.Run("first event pushes immediately", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "a")
+		req := h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("a"))
+		h.releasePush("eds")
+		h.expectUpdateSent(1)
+
+		// Once free, the next event also pushes immediately.
+		h.send(kind.Endpoints, "b")
+		req = h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("b"))
+		h.releasePush("eds")
+		h.expectUpdateSent(2)
+	})
+
+	t.Run("events during push are merged into one push", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "first")
+		h.expectPush("eds")
+
+		const n = 10
+		want := sets.New[string]()
+		for i := 0; i < n; i++ {
+			name := fmt.Sprintf("ep-%d", i)
+			want.Insert(name)
+			h.send(kind.Endpoints, name)
+		}
+		h.expectNoPush("eds")
+		h.expectUpdateSent(0)
+
+		h.releasePush("eds")
+		req := h.expectPush("eds")
+		assert.Equal(t, configNames(req), want)
+		assert.Equal(t, req.Reason[model.EndpointUpdate], n)
+		h.expectUpdateSent(1)
+
+		h.releasePush("eds")
+		h.expectUpdateSent(n + 1)
+		h.expectNoPush("eds")
+	})
+
+	t.Run("lanes are independent", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "ep-1")
+		h.expectPush("eds")
+
+		// A blocked EDS push does not hold back WDS.
+		h.send(kind.Address, "addr-1")
+		req := h.expectPush("wds")
+		assert.Equal(t, configNames(req), sets.New("addr-1"))
+
+		// Pending requests on each lane are not merged with each other.
+		h.send(kind.Endpoints, "ep-2")
+		h.send(kind.Address, "addr-2")
+		// Mixed requests contain an Address, so they go to the WDS lane.
+		h.sendConfigs(sets.New(
+			model.ConfigKey{Kind: kind.Endpoints, Name: "ep-mixed"},
+			model.ConfigKey{Kind: kind.Address, Name: "addr-mixed"},
+		))
+		h.expectNoPush("eds")
+		h.expectNoPush("wds")
+
+		h.releasePush("wds")
+		req = h.expectPush("wds")
+		assert.Equal(t, configNames(req), sets.New("addr-2", "ep-mixed", "addr-mixed"))
+		h.expectNoPush("eds")
+
+		h.releasePush("eds")
+		req = h.expectPush("eds")
+		assert.Equal(t, configNames(req), sets.New("ep-2"))
+		assert.Equal(t, model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.Endpoints), true)
+
+		h.releasePush("eds")
+		h.releasePush("wds")
+		h.expectUpdateSent(5)
+	})
+
+	t.Run("no concurrent pushes within a lane under churn", func(t *testing.T) {
+		h := newFastPushHarness(t)
+		// Release pushes as fast as they start, while events keep arriving. The fake pushFn fails the test if
+		// two pushes on one lane overlap.
+		const n = 200
+		var pushes atomic.Int32
+		quit := make(chan struct{})
+		releaserDone := make(chan struct{})
+		go func() {
+			defer close(releaserDone)
+			for {
+				select {
+				case <-h.started["eds"]:
+					pushes.Add(1)
+					h.release["eds"] <- struct{}{}
+				case <-quit:
+					return
+				}
+			}
+		}()
+		for i := 0; i < n; i++ {
+			h.send(kind.Endpoints, fmt.Sprintf("ep-%d", i))
+		}
+		h.expectUpdateSent(n)
+		if p := pushes.Load(); p < 1 || p > n {
+			t.Fatalf("unexpected push count %d", p)
+		}
+		t.Logf("%d events coalesced into %d pushes", n, pushes.Load())
+		close(quit)
+		<-releaserDone
+	})
+
+	t.Run("shutdown with push in flight", func(t *testing.T) {
+		leak.Check(t)
+		h := newFastPushHarness(t)
+		h.send(kind.Endpoints, "a")
+		h.expectPush("eds")
+		h.send(kind.Address, "b")
+		h.expectPush("wds")
+		// Pending requests are dropped on shutdown.
+		h.send(kind.Endpoints, "c")
+		h.send(kind.Address, "d")
+		// stop closes stopCh, waits for debounce to return, then releases the in-flight pushes. They must be able
+		// to signal completion and exit even though nothing is reading freeCh anymore; leak.Check verifies it.
+		h.stop()
+		h.expectUpdateSent(2)
+	})
+}
+
 func TestShouldDebounce(t *testing.T) {
 	for _, enableEDS := range []bool{true, false} {
 		for _, enableWDS := range []bool{true, false} {
@@ -527,5 +806,281 @@ func BenchmarkPushRequest(b *testing.B) {
 		for p := 0; p < proxies; p++ {
 			recordPushTriggers(req.Reason)
 		}
+	}
+}
+
+// blockingClearCache blocks the first Clear or ClearAll, which pushAndPublish and pushCurrent make under pushMu, to
+// hold a push mid-critical-section.
+type blockingClearCache struct {
+	model.XdsCache
+	blocked atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingClearCache) block() {
+	if c.blocked.CompareAndSwap(false, true) {
+		close(c.entered)
+		<-c.release
+	}
+}
+
+func (c *blockingClearCache) Clear(configs sets.Set[model.ConfigKey]) {
+	c.block()
+	c.XdsCache.Clear(configs)
+}
+
+func (c *blockingClearCache) ClearAll() {
+	c.block()
+	c.XdsCache.ClearAll()
+}
+
+type blockedPush struct {
+	s     *DiscoveryServer
+	oldPC *model.PushContext
+	newPC *model.PushContext
+	conns []*Connection
+	done  chan struct{}
+
+	entered <-chan struct{}
+	release func()
+}
+
+// newBlockedPush returns a server with three registered connections on oldPC. The first cache clear blocks.
+func newBlockedPush(t *testing.T) *blockedPush {
+	t.Helper()
+	env := model.NewEnvironment()
+	oldPC := model.NewPushContext()
+	oldPC.InitDone.Store(true)
+	env.SetPushContext(oldPC)
+	s := NewDiscoveryServer(env, nil, nil)
+	t.Cleanup(s.Shutdown)
+	cache := &blockingClearCache{XdsCache: s.Cache, entered: make(chan struct{}), release: make(chan struct{})}
+	s.Cache = cache
+
+	conns := createProxies(3)
+	for i, c := range conns {
+		c.proxy = &model.Proxy{
+			Metadata:        &model.NodeMetadata{ClusterID: "c1"},
+			IPAddresses:     []string{fmt.Sprintf("10.0.0.%d", i)},
+			LastPushContext: oldPC,
+		}
+		c.MarkInitialized()
+		s.addCon(c)
+	}
+
+	newPC := model.NewPushContext()
+	newPC.InitDone.Store(true)
+	var once sync.Once
+	p := &blockedPush{
+		s: s, oldPC: oldPC, newPC: newPC, conns: conns, done: make(chan struct{}), entered: cache.entered,
+		release: func() { once.Do(func() { close(cache.release) }) },
+	}
+	// Always unblock the push, so a failing test doesn't leak its goroutine.
+	t.Cleanup(p.release)
+	return p
+}
+
+// startBlockedPush starts a full push that publishes newPC and stops inside its critical section, with the
+// connections still on oldPC.
+func startBlockedPush(t *testing.T) *blockedPush {
+	t.Helper()
+	p := newBlockedPush(t)
+	p.blockIn(t, func() {
+		p.s.pushAndPublish(&model.PushRequest{
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.DestinationRule, Name: "dr", Namespace: "default"}),
+		}, p.newPC)
+	})
+	return p
+}
+
+// blockIn runs f, which must stop in its first cache clear, and waits until it has.
+func (p *blockedPush) blockIn(t *testing.T, f func()) {
+	t.Helper()
+	go func() {
+		defer close(p.done)
+		f()
+	}()
+	waitDone(t, p.entered)
+}
+
+// finish lets the blocked push complete.
+func (p *blockedPush) finish(t *testing.T) {
+	t.Helper()
+	p.release()
+	waitDone(t, p.done)
+}
+
+// assertWaits runs f and checks it does not complete, or queue anything, while the blocked push is in its critical
+// section. A miss only weakens the check; it can't cause a false failure. Returns a channel closed when f completes.
+func (p *blockedPush) assertWaits(t *testing.T, name string, f func()) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+		t.Fatalf("%s completed while a push was in its critical section; it must wait for the push to finish", name)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := p.s.pushQueue.Pending(); n != 0 {
+		t.Fatalf("%s: %d connections were queued before the blocked push; queue order must follow push context order", name, n)
+	}
+	return done
+}
+
+func waitDone(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out")
+	}
+}
+
+// Push triggers must not be queued ahead of an in-flight full push, otherwise a proxy still on the old
+// SidecarScope would serve and cache output built from the old DestinationRule.
+func TestPushTriggersWaitForFullPush(t *testing.T) {
+	triggers := map[string]func(s *DiscoveryServer){
+		"EDS push": func(s *DiscoveryServer) {
+			s.Push(&model.PushRequest{
+				ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.Endpoints, Name: "svc", Namespace: "default"}),
+			}, false)
+		},
+		"WDS push": func(s *DiscoveryServer) {
+			s.Push(&model.PushRequest{
+				ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.Address, Name: "addr", Namespace: "default"}),
+			}, false)
+		},
+		"ProxyUpdate":    func(s *DiscoveryServer) { s.ProxyUpdate("c1", "10.0.0.0") },
+		"debug push-all": func(s *DiscoveryServer) { AdsPushAll(s) },
+	}
+	for name, trigger := range triggers {
+		t.Run(name, func(t *testing.T) {
+			p := startBlockedPush(t)
+			done := p.assertWaits(t, name, func() { trigger(p.s) })
+			p.finish(t)
+			waitDone(t, done)
+			for range p.conns {
+				_, req, _ := p.s.pushQueue.Dequeue()
+				if req.Push != p.newPC {
+					t.Fatalf("got push context %p, want the new one %p", req.Push, p.newPC)
+				}
+			}
+		})
+	}
+}
+
+// The reverse interleaving: a forced request that already read the old push context and is stalled before
+// enqueueing must keep a full push from publishing and queueing the new context ahead of it. Otherwise the stalled
+// request could land after it and hand a proxy the old context once the new one is already being processed.
+func TestFullPushWaitsForStalledOldContextPush(t *testing.T) {
+	p := newBlockedPush(t)
+	p.blockIn(t, func() {
+		p.s.Push(&model.PushRequest{Forced: true, Reason: model.NewReasonStats(model.DebugTrigger)}, false)
+	})
+	done := p.assertWaits(t, "full push", func() {
+		p.s.pushAndPublish(&model.PushRequest{
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.DestinationRule, Name: "dr", Namespace: "default"}),
+		}, p.newPC)
+	})
+	if got := p.s.globalPushContext(); got != p.oldPC {
+		t.Fatalf("full push published %p while an old-context push was in flight, want %p", got, p.oldPC)
+	}
+	p.finish(t)
+	waitDone(t, done)
+	// The two requests are merged per connection, in order: the surviving request must carry the new context.
+	for range p.conns {
+		_, req, _ := p.s.pushQueue.Dequeue()
+		if req.Push != p.newPC || !req.Forced {
+			t.Fatalf("got forced=%v push context %p, want forced on the new one %p", req.Forced, req.Push, p.newPC)
+		}
+	}
+}
+
+// A connection registering during a full push must not start on the old context and miss the push.
+func TestRegisterConnectionWaitsForFullPush(t *testing.T) {
+	p := startBlockedPush(t)
+	con := createProxies(1)[0]
+	con.SetID("late")
+	con.proxy = &model.Proxy{
+		Metadata:    &model.NodeMetadata{},
+		IPAddresses: []string{"10.0.0.3"},
+	}
+	done := p.assertWaits(t, "registerConnection", func() { p.s.registerConnection(con) })
+	p.finish(t)
+	waitDone(t, done)
+	if con.proxy.LastPushContext != p.newPC {
+		t.Fatalf("connection started on %p, want the new push context %p", con.proxy.LastPushContext, p.newPC)
+	}
+}
+
+// cacheEntry is a minimal EDS cache entry.
+type cacheEntry struct{ key uint64 }
+
+func (e cacheEntry) Type() string                         { return model.EDSType }
+func (e cacheEntry) Key() any                             { return e.key }
+func (e cacheEntry) DependentConfigs() []model.ConfigHash { return nil }
+func (e cacheEntry) Cacheable() bool                      { return true }
+
+// cacheWritingGenerator tries to write its output to the XDS cache the way real generators do.
+type cacheWritingGenerator struct {
+	cache model.XdsCache
+	entry cacheEntry
+	calls int
+}
+
+func (g *cacheWritingGenerator) Generate(
+	_ *model.Proxy, _ *model.WatchedResource, req *model.PushRequest,
+) (model.Resources, model.XdsLogDetails, error) {
+	g.calls++
+	res := &discovery.Resource{Name: "r"}
+	g.cache.Add(g.entry, req, res)
+	return model.Resources{res}, model.DefaultXdsLogDetails, nil
+}
+
+// Debug config dumps must not write to the shared XDS cache: the proxy may lag the global push context.
+func TestDebugDumpDoesNotWriteCache(t *testing.T) {
+	dumps := map[string]func(s *DiscoveryServer, conn *Connection){
+		"getConfigDumpByResourceType": func(s *DiscoveryServer, conn *Connection) {
+			s.getConfigDumpByResourceType(conn, nil, []string{v3.EndpointType})
+		},
+		"connectionConfigDump": func(s *DiscoveryServer, conn *Connection) {
+			if _, err := s.connectionConfigDump(conn, true); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, dump := range dumps {
+		t.Run(name, func(t *testing.T) {
+			s := NewDiscoveryServer(model.NewEnvironment(), nil, nil)
+			t.Cleanup(s.Shutdown)
+			gen := &cacheWritingGenerator{cache: s.Cache, entry: cacheEntry{key: 1}}
+			s.Generators[v3.EndpointType] = gen
+			conn := createProxies(1)[0]
+			conn.proxy = &model.Proxy{
+				Metadata:         &model.NodeMetadata{},
+				LastPushContext:  model.NewPushContext(),
+				WatchedResources: map[string]*model.WatchedResource{v3.EndpointType: {TypeUrl: v3.EndpointType}},
+			}
+
+			// Control: the generator does write when the request carries a Start.
+			_, _, _ = gen.Generate(conn.proxy, nil, &model.PushRequest{Start: time.Now()})
+			if s.Cache.Get(gen.entry) == nil {
+				t.Fatal("test setup: the generator did not write to the cache for a request with Start")
+			}
+			s.Cache.ClearAll()
+			gen.calls = 0
+
+			dump(s, conn)
+			if gen.calls != 1 {
+				t.Fatalf("the dump called the generator %d times, want 1", gen.calls)
+			}
+			if s.Cache.Get(gen.entry) != nil {
+				t.Fatal("the config dump wrote to the XDS cache")
+			}
+		})
 	}
 }

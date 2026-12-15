@@ -32,7 +32,6 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/serviceentry"
 	"istio.io/istio/pilot/pkg/serviceregistry/kube"
-	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/mesh/labelselector"
@@ -53,7 +52,6 @@ import (
 )
 
 func (a Builder) ServicesCollection(
-	clusterID cluster.ID,
 	services krt.Collection[*v1.Service],
 	serviceEntries krt.Collection[*networkingclient.ServiceEntry],
 	waypoints krt.Collection[Waypoint],
@@ -64,25 +62,13 @@ func (a Builder) ServicesCollection(
 	precompute bool,
 ) krt.Collection[*model.ServiceInfo] {
 	ServicesInfo := krt.NewPointerCollection(services, a.serviceServiceBuilder(waypoints, namespaces, meshConfig, precompute),
-		append(
-			opts.WithName("ServicesInfo"),
-			krt.WithMetadata(krt.Metadata{
-				multicluster.ClusterKRTMetadataKey: clusterID,
-			}),
-		)...)
+		opts.WithName("ServicesInfo")...)
 
 	ServiceEntriesInfo := krt.NewManyCollection(serviceEntries, a.serviceEntryServiceBuilder(waypoints, namespaces, serviceEntryVisibility),
-		append(
-			opts.WithName("ServiceEntriesInfo"),
-			krt.WithMetadata(krt.Metadata{
-				multicluster.ClusterKRTMetadataKey: clusterID,
-			}),
-		)...)
+		opts.WithName("ServiceEntriesInfo")...)
 
 	allTypedServiceInfos := krt.JoinCollection([]krt.Collection[*TypedServiceInfo]{ServicesInfo, ServiceEntriesInfo},
-		append(opts.WithName("AllTypedServiceInfo"), krt.WithMetadata(krt.Metadata{
-			multicluster.ClusterKRTMetadataKey: clusterID,
-		}))...)
+		opts.WithName("AllTypedServiceInfo")...)
 
 	allTypedServiceInfosByHostname := krt.NewIndex(allTypedServiceInfos, "TypedServiceInfosByHostname", func(ts *TypedServiceInfo) []string {
 		return []string{ts.Service.Hostname}
@@ -95,12 +81,7 @@ func (a Builder) ServicesCollection(
 				return nil
 			}
 			return selectWorkloadServices(ios.Objects)
-		}, append(
-			opts.WithName("WorkloadServices"),
-			krt.WithMetadata(krt.Metadata{
-				multicluster.ClusterKRTMetadataKey: clusterID,
-			}),
-		)...,
+		}, opts.WithName("WorkloadServices")...,
 	)
 	return WorkloadServices
 }
@@ -158,8 +139,7 @@ func GlobalNestedWorkloadServicesCollection(
 	localWaypoints krt.Collection[Waypoint],
 	ctrl *multicluster.Controller,
 	localServiceEntries krt.Collection[*networkingclient.ServiceEntry],
-	globalWaypoints krt.Collection[krt.Collection[Waypoint]],
-	waypointsByCluster krt.Index[cluster.ID, krt.Collection[Waypoint]],
+	waypointsByCluster krt.Index[multicluster.ClusterGeneration, krt.Collection[Waypoint]],
 	meshConfig krt.Singleton[MeshConfig],
 	globalNetworks NetworkCollections,
 	domainSuffix string,
@@ -169,7 +149,7 @@ func GlobalNestedWorkloadServicesCollection(
 	LocalServiceInfosWithCluster := krt.MapCollection(
 		localServiceInfos,
 		wrapPointerObjectWithCluster[model.ServiceInfo](localCluster.ID()),
-		opts.WithName("LocalServiceInfosWithCluster")...,
+		append(opts.WithName("LocalServiceInfosWithCluster"), krt.WithMetadata(localCluster.Metadata()))...,
 	)
 
 	checkServiceScope := features.EnableAmbientMultiNetwork
@@ -184,7 +164,7 @@ func GlobalNestedWorkloadServicesCollection(
 				krt.WithStop(cluster.GetStop()),
 			}
 			services := cluster.Services()
-			waypointsPtr := multicluster.FetchClusterCollection(ctx, cluster, globalWaypoints, waypointsByCluster)
+			waypointsPtr := waypointsByCluster.FetchOne(ctx, cluster.Key())
 			if waypointsPtr == nil {
 				log.Warnf("Cluster %s does not have waypoints assigned, skipping", cluster.ID())
 				return nil

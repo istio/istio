@@ -74,7 +74,8 @@ func TestNestedCollectionsRebuiltOnClusterUpdate(t *testing.T) {
 	}
 
 	opts := krt.NewOptionsBuilder(stop, "test", krt.GlobalDebugHandler)
-	local := krt.NewStaticCollection[*v1.Service](nil, nil, opts.WithName("LocalServices")...)
+	local := krt.NewStaticCollection[*v1.Service](nil, nil,
+		append(opts.WithName("LocalServices"), krt.WithMetadata(c.controller.ConfigCluster().Metadata()))...)
 	localCollection := local
 	nested := NestedCollectionFromLocalAndRemote(
 		c.controller,
@@ -164,7 +165,8 @@ func runRotationScenario(t *testing.T, s rotationScenario) {
 	}
 
 	opts := krt.NewOptionsBuilder(stop, "test", krt.GlobalDebugHandler)
-	local := krt.NewStaticCollection[*v1.Service](nil, nil, opts.WithName("LocalServices")...)
+	local := krt.NewStaticCollection[*v1.Service](nil, nil,
+		append(opts.WithName("LocalServices"), krt.WithMetadata(c.controller.ConfigCluster().Metadata()))...)
 	nested := s.buildNested(c.controller, local, opts)
 
 	// A merged view of everything the clusters hold, which is what consumers of these nested collections
@@ -283,6 +285,7 @@ func TestNestedManyCollectionsFromLocalAndRemoteRotation(t *testing.T) {
 						},
 						krt.WithName(fmt.Sprintf("MirrorServices[%s]", cl.ID())),
 						krt.WithStop(cl.GetStop()),
+						krt.WithMetadata(cl.Metadata()),
 						krt.WithDebugging(opts.Debugger()),
 					)
 					return []krt.Collection[*v1.Service]{cl.Services(), mirror}
@@ -297,10 +300,11 @@ func TestNestedManyCollectionsFromLocalAndRemoteRotation(t *testing.T) {
 	})
 }
 
-// TestFetchClusterCollectionAcrossRotation checks that a per-cluster collection depending on another
-// one is never built from the previous generation's collection after a rotation, and that the cluster
-// keeps being served while the new generation's dependency is not available yet.
-func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
+// TestNestedCollectionIndexByClusterAcrossRotation checks that a per-cluster collection depending on
+// another one, looked up through NestedCollectionIndexByCluster, is never built from the previous
+// generation's collection after a rotation, and that the cluster keeps being served while the new
+// generation's dependency is not available yet.
+func TestNestedCollectionIndexByClusterAcrossRotation(t *testing.T) {
 	stop := test.NewStop(t)
 	c := buildTestController(t, true)
 
@@ -313,10 +317,8 @@ func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
 	}
 
 	opts := krt.NewOptionsBuilder(stop, "test", krt.GlobalDebugHandler)
-	local := krt.NewStaticCollection[*v1.Service](nil, nil, append(
-		opts.WithName("LocalServices"),
-		krt.WithMetadata(krt.Metadata{ClusterKRTMetadataKey: cluster.ID("config")}),
-	)...)
+	local := krt.NewStaticCollection[*v1.Service](nil, nil,
+		append(opts.WithName("LocalServices"), krt.WithMetadata(c.controller.ConfigCluster().Metadata()))...)
 	// Holds back the dependency of the rotated generation, so the dependent collection is computed
 	// while only the previous generation's dependency exists.
 	release := krt.NewRecomputeTrigger(true, opts.WithName("Release")...)
@@ -332,7 +334,6 @@ func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
 			return ptr.Of(krt.MapCollection(cl.Services(), func(s *v1.Service) *v1.Service { return s },
 				krt.WithName(fmt.Sprintf("Dependency[%s]", cl.ID())),
 				krt.WithStop(cl.GetStop()),
-				krt.WithMetadata(cl.Metadata()),
 			))
 		},
 		"Dependencies",
@@ -344,7 +345,7 @@ func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
 		c.controller,
 		local,
 		func(ctx krt.HandlerContext, cl ClusterCollections) *krt.Collection[*v1.Service] {
-			dependency := FetchClusterCollection(ctx, cl, dependencies, byCluster)
+			dependency := byCluster.FetchOne(ctx, cl.Key())
 			if dependency == nil {
 				waiting.Inc()
 				return nil
@@ -381,4 +382,57 @@ func TestFetchClusterCollectionAcrossRotation(t *testing.T) {
 	released.Store(true)
 	release.TriggerRecomputation()
 	assert.EventuallyEqual(t, remoteServices, sets.New("later"))
+}
+
+func TestNestedCollectionIndexByClusterRequiresGenerationMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		metadata krt.Metadata
+	}{
+		{name: "missing"},
+		{name: "invalid", metadata: krt.Metadata{clusterGenerationKRTMetadataKey: "c0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := krt.NewStaticCollection[string](nil, nil, krt.WithName("inner"), krt.WithMetadata(tt.metadata))
+			nested := krt.NewStaticCollection(nil, []krt.Collection[string]{inner}, krt.WithName("nested"))
+			defer func() {
+				if recover() == nil {
+					t.Error("expected indexing to panic for missing or invalid cluster generation metadata")
+				}
+			}()
+			NestedCollectionIndexByCluster(nested)
+		})
+	}
+}
+
+// TestNestedCollectionsRequireGenerationMetadata checks that a per-cluster collection is only accepted
+// if it carries the metadata of the cluster generation it is returned for. The cluster store hands out
+// copies of the clusters it holds, so a generation must not depend on which copy it is read from.
+func TestNestedCollectionsRequireGenerationMetadata(t *testing.T) {
+	stop := test.NewStop(t)
+	original := &Cluster{ID: "c0", kubeConfigSha: sha256.Sum256([]byte("initial"))}
+	clusterCopy := *original
+	rotated := &Cluster{ID: "c0", kubeConfigSha: sha256.Sum256([]byte("rotated"))}
+
+	collection := func(name string, opts ...krt.CollectionOption) []krt.Collection[string] {
+		opts = append(opts, krt.WithName(name), krt.WithStop(stop))
+		return []krt.Collection[string]{krt.NewStaticCollection[string](nil, nil, opts...)}
+	}
+	panics := func(c *Cluster, cols []krt.Collection[string]) (panicked bool) {
+		defer func() { panicked = recover() != nil }()
+		assertClusterMetadata(c, "test", cols)
+		return false
+	}
+
+	assert.Equal(t, original.generation(), clusterCopy.generation())
+	assert.Equal(t, original.generation().String(), clusterCopy.generation().String())
+	assert.Equal(t, original.generation() == rotated.generation(), false)
+	assert.Equal(t, original.generation().String() == rotated.generation().String(), false)
+
+	stamped := collection("stamped", krt.WithMetadata(ClusterCollections{cluster: original}.Metadata()))
+	assert.Equal(t, panics(original, stamped), false)
+	assert.Equal(t, panics(&clusterCopy, stamped), false)
+	assert.Equal(t, panics(rotated, stamped), true)
+	assert.Equal(t, panics(original, collection("unstamped")), true)
+	assert.Equal(t, panics(original, collection("id-only", krt.WithMetadata(krt.Metadata{"cluster": original.ID}))), true)
 }

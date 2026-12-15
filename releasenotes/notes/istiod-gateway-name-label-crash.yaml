@@ -11,7 +11,7 @@ releaseNotes:
 
 securityNotes:
   - |
-    __[GHSA-vwc3-94w5-r373](https://github.com/istio/istio/security/advisories/GHSA-vwc3-94w5-r373)__:
+    __[CVE-2026-145372](https://nvd.nist.gov/vuln/detail/CVE-2026-145372)__ / __[GHSA-vwc3-94w5-r373](https://github.com/istio/istio/security/advisories/GHSA-vwc3-94w5-r373)__:
     when Kubernetes Gateway API support was disabled (`PILOT_ENABLE_GATEWAY_API=false`), a user with namespace-scoped
     permissions could cause istiod to panic with a nil pointer dereference, resulting in a persistent, control-plane-wide
     crash loop. Two paths reached the uninitialized Gateway API controller: adding the
