@@ -8,3 +8,10 @@ releaseNotes:
   **Fixed** istiod exiting at startup when an `xds://` source in `meshConfig.configSources` is not reachable.
   istiod now keeps retrying in the background and becomes ready once the source has synced, as it already
   does when the source disconnects while istiod is running.
+upgradeNotes:
+  - title: Unreachable xds:// config sources no longer restart istiod
+    content: |
+      If an `xds://` source in `meshConfig.configSources` cannot be reached when istiod starts, istiod no longer
+      exits and goes into `CrashLoopBackOff`. It keeps running, retries the connection in the background, and stays
+      not ready until the source has synced. If you detect a misconfigured or unavailable config source by alerting
+      on istiod restarts, alert on istiod readiness or available replicas instead.
