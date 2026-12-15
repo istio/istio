@@ -20,11 +20,13 @@ import (
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -132,6 +134,17 @@ func TestExtendedSpiffeIDSANSources(t *testing.T) {
 		cg := NewConfigGenTest(t, TestOptions{ConfigString: extendedSANServiceEntry + extendedSANDestinationRule})
 		vc := istioMutualValidationContext(t, cg.Clusters(cg.SetupProxy(nil)), name)
 		assert.Equal(t, vc.MatchSubjectAltNames, util.StringToExactMatch([]string{"spiffe://cluster.local/ns/default/sa/gen"}))
+		assert.Equal(t, len(vc.MatchTypedSubjectAltNames), 0)
+	})
+	t.Run("Disabled", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableExtendedSpiffeIDs, false)
+		cg := NewConfigGenTest(t, TestOptions{ConfigString: extendedSANServiceEntry})
+		vc := istioMutualValidationContext(t, cg.Clusters(cg.SetupProxy(nil)), name)
+		assert.Equal(t, vc.MatchSubjectAltNames, util.StringToExactMatch([]string{
+			"spiffe://cluster.local/ns/default/sa/gen",
+			"spiffe://cluster.local/ns/pinned/sa/pinned",
+			"spiffe://cluster.local/tenant/t1/ns/pinned/sa/other",
+		}))
 		assert.Equal(t, len(vc.MatchTypedSubjectAltNames), 0)
 	})
 }

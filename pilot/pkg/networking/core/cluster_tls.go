@@ -211,8 +211,9 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 
 // serviceDerivedSANs reports whether the cluster's SANs come from the service rather than from
 // DestinationRule subjectAltNames, which are user pins and always matched exactly.
+// If features.EnableExtendedSpiffeIDs is off, all SANs are matched exactly.
 func serviceDerivedSANs(opts *buildClusterOpts) bool {
-	return len(opts.serviceAccounts) > 0 && len(opts.policy.GetTls().GetSubjectAltNames()) == 0
+	return features.EnableExtendedSpiffeIDs && len(opts.serviceAccounts) > 0 && len(opts.policy.GetTls().GetSubjectAltNames()) == 0
 }
 
 func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSettings, c *clusterWrapper, mutual bool) (*tlsv3.UpstreamTlsContext, error) {

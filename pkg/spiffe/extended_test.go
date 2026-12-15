@@ -163,8 +163,6 @@ func TestSANRegexQuotesValues(t *testing.T) {
 	}
 }
 
-// Values that ParseIdentity accepts but the strict syntax does not, and ns or sa values "ns" or
-// "sa", get only an exact match.
 func TestSANRegexTrustDomainLength(t *testing.T) {
 	td := strings.Repeat("t", 255)
 	re := regexp.MustCompile(SANRegex(td, "a", "b"))
@@ -173,6 +171,8 @@ func TestSANRegexTrustDomainLength(t *testing.T) {
 	}
 }
 
+// Values that ParseIdentity accepts but the strict syntax does not, and ns or sa values "ns" or
+// "sa", get only an exact match.
 func TestSANRegexFallsBackToExact(t *testing.T) {
 	for _, tp := range [][3]string{
 		{"TD", "a", "b"},

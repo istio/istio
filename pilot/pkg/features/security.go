@@ -104,4 +104,11 @@ var (
 		"If enabled, allows multiple CUSTOM authorization providers per workload, "+
 			"enabling different authentication schemes (OAuth, LDAP, API keys) for different API paths. "+
 			"Each provider gets its own filter chain with provider-specific metadata matching.").Get()
+
+	EnableExtendedSpiffeIDs = env.Register(
+		"PILOT_ENABLE_EXTENDED_SPIFFE_IDS",
+		true,
+		"If enabled, sidecars and gateways accept a destination whose SPIFFE ID has extra path segments, "+
+			"such as spiffe://td/tenant/t1/ns/foo/sa/bar, when they expect spiffe://td/ns/foo/sa/bar. "+
+			"If disabled, the SPIFFE ID must match exactly. ztunnel has its own setting, ENABLE_EXTENDED_SPIFFE_IDS.").Get()
 )
