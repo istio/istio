@@ -1383,6 +1383,8 @@ kind: Gateway
 metadata:
   annotations:
     gateway.istio.io/controller-version: "%d"
+  name: gw
+  namespace: default
 `, ControllerVersion)
 }
 
@@ -1391,6 +1393,76 @@ func newTestEnv() *model.Environment {
 	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
 
 	return env
+}
+
+func TestSetGatewayControllerVersionPatchIncludesIdentity(t *testing.T) {
+	var gotPatch []byte
+	var gotSubresources []string
+	d := &DeploymentController{
+		patcher: func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+			assert.Equal(t, g, gvr.KubernetesGateway)
+			assert.Equal(t, name, "shared-gateway")
+			assert.Equal(t, namespace, "istio-system")
+			gotPatch, gotSubresources = data, subresources
+			return nil
+		},
+	}
+	gw := k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared-gateway", Namespace: "istio-system"},
+	}
+	if err := d.setGatewayControllerVersion(gw); err != nil {
+		t.Fatalf("setGatewayControllerVersion failed: %v", err)
+	}
+	assert.Equal(t, []string{"status"}, gotSubresources)
+	var patch k8s.Gateway
+	if err := yaml.Unmarshal(gotPatch, &patch); err != nil {
+		t.Fatalf("patch is not valid JSON/YAML: %v", err)
+	}
+	assert.Equal(t, patch.APIVersion, "gateway.networking.k8s.io/v1")
+	assert.Equal(t, patch.Kind, "Gateway")
+	assert.Equal(t, patch.Name, gw.Name)
+	assert.Equal(t, patch.Namespace, gw.Namespace)
+	assert.Equal(t, patch.Annotations[ControllerVersionAnnotation], fmt.Sprint(ControllerVersion))
+}
+
+func TestGatewayReconcileContinuesWhenVersionWriteFails(t *testing.T) {
+	c := kube.NewFakeClient(&corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+	})
+	tw := revisions.NewTagWatcher(c, "default", "istio-system")
+	env := newTestEnv()
+	d := NewDeploymentController(c, "", env, testInjectionConfig(t, ""), func(fn func()) {}, tw, "", "")
+	deploymentsApplied := atomic.NewInt32(0)
+	servicesApplied := atomic.NewInt32(0)
+	d.patcher = func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+		if g == gvr.KubernetesGateway {
+			return fmt.Errorf("name must be provided")
+		}
+		if g == gvr.Deployment {
+			deploymentsApplied.Inc()
+		}
+		if g == gvr.Service {
+			servicesApplied.Inc()
+		}
+		return nil
+	}
+	stop := test.NewStop(t)
+	gws := clienttest.Wrap(t, d.gateways)
+	env.PushContext().InitDone.Store(true)
+	go tw.Run(stop)
+	go d.Run(stop)
+	c.RunAndWait(stop)
+	kube.WaitForCacheSync("test", stop, d.queue.HasSynced)
+	gws.Create(&k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec: k8s.GatewaySpec{
+			GatewayClassName: k8s.ObjectName(features.GatewayAPIDefaultGatewayClass),
+		},
+	})
+	assert.EventuallyEqual(t, func() bool {
+		return deploymentsApplied.Load() > 0 && servicesApplied.Load() > 0
+	}, true, retry.Timeout(time.Second*10),
+		retry.Message("gateway Deployment and Service were not applied after version annotation write failed"))
 }
 
 func TestApplySafeguards(t *testing.T) {
