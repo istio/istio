@@ -1659,6 +1659,21 @@ func TestAuthorizationL7(t *testing.T) {
         principals: ["cluster.local/ns/{{.Namespace}}/sa/{{.WaypointName}}"]
 `
 			}
+			// ztunnel would deny all traffic for this HTTP-only DENY, so with a waypoint rely on deny-policy-waypoint.
+			selectorDenyPolicy := `
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-policy
+spec:
+  selector:
+    matchLabels:
+      app: "{{ .Destination }}"
+` + denySpec
+			if dst.Config().HasAnyWaypointProxy() {
+				selectorDenyPolicy = ""
+			}
 			waypointName := "none"
 			switch {
 			case dst.Config().HasServiceAddressedWaypointProxy():
@@ -1691,17 +1706,7 @@ spec:
   - kind: Gateway
     group: gateway.networking.k8s.io
     name: {{ .WaypointName }}
-`+policySpec+`
----
-apiVersion: security.istio.io/v1
-kind: AuthorizationPolicy
-metadata:
-  name: deny-policy
-spec:
-  selector:
-    matchLabels:
-      app: "{{ .Destination }}"
-`+denySpec+`
+`+policySpec+selectorDenyPolicy+`
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
