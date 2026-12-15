@@ -447,7 +447,8 @@ func (d *DeploymentController) configureIstioGateway(log *istiolog.Scope, gw gat
 	if overwriteControllerVersion {
 		log.Debugf("write controller version, existing=%v", existingControllerVersion)
 		if err := d.setGatewayControllerVersion(gw); err != nil {
-			return fmt.Errorf("update gateway annotation: %v", err)
+			// Annotation writes through /status are best-effort and must not block gateway reconciliation.
+			log.Warnf("failed to update gateway controller version annotation: %v", err)
 		}
 	} else {
 		log.Debugf("controller version existing=%v, no action needed", existingControllerVersion)
@@ -771,8 +772,9 @@ func fetchParameters(gw *gateway.Gateway) (*types.NamespacedName, error) {
 }
 
 func (d *DeploymentController) setGatewayControllerVersion(gws gateway.Gateway) error {
-	patch := fmt.Sprintf(`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"annotations":{"%s":"%d"}}}`,
-		ControllerVersionAnnotation, ControllerVersion)
+	// Server-side apply requires the object identity in the body, even when patching /status.
+	patch := fmt.Sprintf(`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":%q,"namespace":%q,"annotations":{"%s":"%d"}}}`,
+		gws.GetName(), gws.GetNamespace(), ControllerVersionAnnotation, ControllerVersion)
 
 	log.Debugf("applying %v", patch)
 	// Use status RBAC so we do not require full Gateway write.
