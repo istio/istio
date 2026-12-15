@@ -420,6 +420,16 @@ func (a *ADSC) Run() error {
 	return nil
 }
 
+// RunWithRetry is like Run, but if the stream cannot be created, for example because the server is not
+// reachable yet, it keeps retrying in the background with BackoffPolicy instead of returning the error.
+// HasSynced stays false until the server has answered the initial requests.
+func (a *ADSC) RunWithRetry() {
+	if err := a.Run(); err != nil {
+		adscLog.Warnf("failed to connect to %s, will retry: %v", a.cfg.Address, err)
+		time.AfterFunc(a.cfg.BackoffPolicy.NextBackOff(), a.reconnect)
+	}
+}
+
 // HasSynced returns true if MCP configs have synced
 func (a *ADSC) HasSynced() bool {
 	if a.cfg == nil || len(a.cfg.InitialDiscoveryRequests) == 0 {
@@ -454,7 +464,9 @@ func (a *ADSC) reconnect() {
 
 	err := a.Run()
 	if err != nil {
-		time.AfterFunc(a.cfg.BackoffPolicy.NextBackOff(), a.reconnect)
+		next := a.cfg.BackoffPolicy.NextBackOff()
+		adscLog.Warnf("failed to reconnect to %s, retrying in %v: %v", a.cfg.Address, next, err)
+		time.AfterFunc(next, a.reconnect)
 	}
 }
 
