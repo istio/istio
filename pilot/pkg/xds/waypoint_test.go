@@ -169,6 +169,24 @@ status:
   - ip: 1.1.1.3
   - ip: 2001:20::3
 `
+	// A sidecar-injected pod without HBONE support: accepts only legacy istio mTLS.
+	appPodSidecar = `apiVersion: v1
+kind: Pod
+metadata:
+  name: app-d
+  namespace: default
+  labels:
+    app: app
+    security.istio.io/tlsMode: istio
+spec: {}
+status:
+  conditions:
+  - status: "True"
+    type: Ready
+  podIP: 1.1.1.4
+  podIPs:
+  - ip: 1.1.1.4
+`
 )
 
 func TestWaypointNetworkFilters(t *testing.T) {
@@ -365,6 +383,46 @@ func TestHBONEConnectWaitWaypointEndpoints(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestWaypointLegacyIstioMtls(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			test.SetForTest(t, &features.EnableLegacyIstioMtlsTunnel, enabled)
+			d, proxy := setupWaypointTest(t,
+				waypointGateway, waypointSvc, waypointInstance,
+				appPod, appPodNoMesh, appPodSidecar, appWorkloadEntry, appServiceEntry)
+			name := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "http", "app.com", 80)
+			c := xdstest.ExtractClusters(d.Clusters(proxy))[name]
+			if c == nil {
+				t.Fatal("missing service cluster")
+			}
+			var legacyMatch *clusterv3.Cluster_TransportSocketMatch
+			for _, m := range c.TransportSocketMatches {
+				if m.Name == "tlsMode-"+model.IstioMutualTLSModeLabel {
+					legacyMatch = m
+				}
+			}
+			if !enabled {
+				assert.Equal(t, legacyMatch == nil, true)
+				return
+			}
+			if legacyMatch == nil {
+				t.Fatal("missing legacy istio mTLS transport socket match")
+			}
+			// The sidecar pod's endpoint carries the tlsMode metadata the match keys on.
+			found := false
+			for _, loc := range xdstest.ExtractLocalityLbEndpoints(d.Endpoints(proxy))[name] {
+				for _, ep := range loc.LbEndpoints {
+					md := ep.GetMetadata().GetFilterMetadata()[util.EnvoyTransportSocketMetadataKey].GetFields()
+					if md[model.TLSModeLabelShortname].GetStringValue() == model.IstioMutualTLSModeLabel {
+						found = true
+					}
+				}
+			}
+			assert.Equal(t, found, true)
 		})
 	}
 }
