@@ -486,7 +486,7 @@ func broadcast(ctx context.Context, conns []ZtunnelConnection, r *zdsapi.Workloa
 		} else if ackErr := resp.GetAck().GetError(); ackErr != "" {
 			// Currently, ztunnel only responds with an ack error on unparsable messages
 			// It immediately disconnects afterwards, meaning we can't retry the error.
-			// If that behavior ever changes, this should be updated to actually propegate
+			// If that behavior ever changes, this should be updated to actually propagate
 			// the error back to the caller.
 			log.Errorf("ztunnel responded with an ack error: %s", ackErr)
 		}
