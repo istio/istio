@@ -772,9 +772,8 @@ func fetchParameters(gw *gateway.Gateway) (*types.NamespacedName, error) {
 }
 
 func (d *DeploymentController) setGatewayControllerVersion(gws gateway.Gateway) error {
-	// Server-side apply requires the object identity in the body, even when patching /status.
-	patch := fmt.Sprintf(`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":%q,"namespace":%q,"annotations":{"%s":"%d"}}}`,
-		gws.GetName(), gws.GetNamespace(), ControllerVersionAnnotation, ControllerVersion)
+	patch := fmt.Sprintf(`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"annotations":{"%s":"%d"}}}`,
+		ControllerVersionAnnotation, ControllerVersion)
 
 	log.Debugf("applying %v", patch)
 	// Use status RBAC so we do not require full Gateway write.
