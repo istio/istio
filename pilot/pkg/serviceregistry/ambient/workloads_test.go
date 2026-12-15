@@ -2282,17 +2282,19 @@ func GetMeshConfig(mc *krttest.MockCollection) krt.StaticSingleton[MeshConfig] {
 
 func TestSetTunnelProtocol(t *testing.T) {
 	cases := []struct {
-		name         string
-		labels       map[string]string
-		annotations  map[string]string
-		flags        FeatureFlags
-		wantProtocol workloadapi.TunnelProtocol
+		name            string
+		labels          map[string]string
+		annotations     map[string]string
+		flags           FeatureFlags
+		wantProtocol    workloadapi.TunnelProtocol
+		wantRequireMtls bool
 	}{
 		{
-			name:         "legacy mtls label with flag enabled",
-			labels:       map[string]string{label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel},
-			flags:        FeatureFlags{EnableMtlsTransportProtocol: true},
-			wantProtocol: workloadapi.TunnelProtocol_LEGACY_ISTIO_MTLS,
+			name:            "legacy mtls label with flag enabled",
+			labels:          map[string]string{label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel},
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_LEGACY_ISTIO_MTLS,
+			wantRequireMtls: true,
 		},
 		{
 			name:         "legacy mtls label with flag disabled",
@@ -2305,8 +2307,9 @@ func TestSetTunnelProtocol(t *testing.T) {
 				label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel,
 				model.TunnelLabel:          model.TunnelHTTP,
 			},
-			flags:        FeatureFlags{EnableMtlsTransportProtocol: true},
-			wantProtocol: workloadapi.TunnelProtocol_HBONE,
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_HBONE,
+			wantRequireMtls: true,
 		},
 		{
 			name: "ambient redirection wins over legacy mtls label",
@@ -2316,8 +2319,9 @@ func TestSetTunnelProtocol(t *testing.T) {
 			annotations: map[string]string{
 				annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled,
 			},
-			flags:        FeatureFlags{EnableMtlsTransportProtocol: true},
-			wantProtocol: workloadapi.TunnelProtocol_HBONE,
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_HBONE,
+			wantRequireMtls: true,
 		},
 	}
 	for _, tt := range cases {
@@ -2325,6 +2329,7 @@ func TestSetTunnelProtocol(t *testing.T) {
 			w := &workloadapi.Workload{}
 			setTunnelProtocol(tt.labels, tt.annotations, w, tt.flags)
 			assert.Equal(t, tt.wantProtocol, w.TunnelProtocol)
+			assert.Equal(t, tt.wantRequireMtls, w.RequireMtls)
 		})
 	}
 }

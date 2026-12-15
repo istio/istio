@@ -376,6 +376,9 @@ func (this *Workload) EqualVT(that *Workload) bool {
 	if !(*wrapperspb.UInt32Value)(this.Capacity).EqualVT((*wrapperspb.UInt32Value)(that.Capacity)) {
 		return false
 	}
+	if this.RequireMtls != that.RequireMtls {
+		return false
+	}
 	return string(this.unknownFields) == string(that.unknownFields)
 }
 
@@ -1010,6 +1013,18 @@ func (m *Workload) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RequireMtls {
+		i--
+		if m.RequireMtls {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xe0
 	}
 	if m.Capacity != nil {
 		size, err := (*wrapperspb.UInt32Value)(m.Capacity).MarshalToSizedBufferVTStrict(dAtA[:i])
@@ -1994,6 +2009,9 @@ func (m *Workload) SizeVT() (n int) {
 	if m.Capacity != nil {
 		l = (*wrapperspb.UInt32Value)(m.Capacity).SizeVT()
 		n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
+	}
+	if m.RequireMtls {
+		n += 3
 	}
 	n += len(m.unknownFields)
 	return n
