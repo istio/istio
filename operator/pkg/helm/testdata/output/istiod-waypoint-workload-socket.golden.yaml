@@ -36,6 +36,7 @@ data:
             "cpu": "10m"
           }
         },
+        "enableValuesConfigMap": true,
         "externalIstiod": false,
         "hub": "registry.istio.io/testing",
         "imagePullPolicy": "",
