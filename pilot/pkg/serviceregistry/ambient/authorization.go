@@ -430,7 +430,7 @@ func convertAuthorizationPolicy(
 	}
 
 	scope := security.Scope_WORKLOAD_SELECTOR
-	if pol.GetSelector() == nil {
+	if pol.GetSelector() == nil || len(pol.GetSelector().GetMatchLabels()) == 0 {
 		scope = security.Scope_NAMESPACE
 		// TODO: TDA
 		if rootns == obj.Namespace {
