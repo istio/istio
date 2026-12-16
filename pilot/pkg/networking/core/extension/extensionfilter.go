@@ -177,7 +177,13 @@ func InsertedTrafficExtensionConfigurations(
 			continue
 		}
 		// Only WASM filters use ECDS
-		switch filter.GetWasm().Type {
+		wasm := filter.GetWasm()
+		if wasm == nil {
+			// Other filter types (e.g. dynamicModule) are not supported by ECDS yet.
+			log.Warnf("unknown filter type for TrafficExtension %s", filter.ResourceName)
+			continue
+		}
+		switch wasm.Type {
 		case extensions.PluginType_NETWORK:
 			wasmExtensionConfig := filter.BuildNetworkWasmFilter()
 			if wasmExtensionConfig == nil {
