@@ -499,6 +499,12 @@ func (node *Proxy) SetSidecarScope(ps *PushContext) {
 
 var istioVersionRegexp = regexp.MustCompile(`^([1-9]+)\.([0-9]+)(\.([0-9]+))?`)
 
+// MaxIstioVersionLength bounds the ISTIO_VERSION node metadata value accepted from a client.
+// Real versions are short. The value is client controlled and is held in the proxy metadata for
+// the whole lifetime of the connection, so oversized values are rejected up front to keep istiod
+// memory bounded (the pilot_xds metric label is bounded separately).
+const MaxIstioVersionLength = 256
+
 // IstioVersion encodes the Istio version of the proxy. This is a low key way to
 // do semver style comparisons and generate the appropriate envoy config
 type IstioVersion struct {
@@ -747,6 +753,10 @@ func ParseServiceNodeWithMetadata(nodeID string, metadata *NodeMetadata) (*Proxy
 
 	if len(parts) != 4 {
 		return out, fmt.Errorf("missing parts in the service node %q", nodeID)
+	}
+
+	if len(metadata.IstioVersion) > MaxIstioVersionLength {
+		return out, fmt.Errorf("ISTIO_VERSION in node metadata is longer than %d characters", MaxIstioVersionLength)
 	}
 
 	if !pm.IsApplicationNodeType(NodeType(parts[0])) {
