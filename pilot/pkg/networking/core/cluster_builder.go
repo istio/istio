@@ -315,19 +315,18 @@ func (cb *ClusterBuilder) buildSubsetCluster(
 
 	isPassthrough := subset.GetTrafficPolicy().GetLoadBalancer().GetSimple() == networking.LoadBalancerSettings_PASSTHROUGH
 	clusterType := opts.mutable.cluster.GetType()
-	// A headless HBONE default cluster is STATIC, but the subset starts from ORIGINAL_DST like any headless subset.
-	if isPassthrough || opts.mutable.headlessHBONE {
-		clusterType = cluster.Cluster_ORIGINAL_DST
-	}
-	if !(isPassthrough || clusterType == cluster.Cluster_EDS) {
-		lbEndpoints = endpointBuilder.WithSubset(subset.Name).FromServiceEndpoints()
-	}
-
-	headlessHBONE := clusterType == cluster.Cluster_ORIGINAL_DST && opts.clusterMode == DefaultClusterMode &&
-		cb.useHeadlessHBONE(service, opts.port)
+	// The subsets of a headless HBONE cluster are headless HBONE clusters too.
+	headlessHBONE := opts.mutable.headlessHBONE && opts.clusterMode == DefaultClusterMode
 	if headlessHBONE {
 		clusterType = cluster.Cluster_STATIC
 		lbEndpoints = headlessHBONEEndpoints()
+	} else {
+		if isPassthrough {
+			clusterType = cluster.Cluster_ORIGINAL_DST
+		}
+		if !(isPassthrough || clusterType == cluster.Cluster_EDS) {
+			lbEndpoints = endpointBuilder.WithSubset(subset.Name).FromServiceEndpoints()
+		}
 	}
 
 	subsetCluster := cb.buildCluster(subsetClusterName, clusterType, lbEndpoints, model.TrafficDirectionOutbound, opts.port, service, nil, subset.Name)
@@ -413,7 +412,8 @@ func (cb *ClusterBuilder) applyDestinationRule(mc *clusterWrapper, clusterMode C
 		opts.meshExternal = service.MeshExternal
 		opts.serviceRegistry = service.Attributes.ServiceRegistry
 		opts.serviceMTLSMode = cb.req.Push.BestEffortInferServiceMTLSMode(cb.sidecarScope.AuthnPolicies, destinationRule.GetTrafficPolicy(), service, port)
-		opts.allInstancesHBONE = cb.req.Push.AllInstancesSupportHBONE(service, port)
+		// The headless transport annotation states that every pod accepts HBONE.
+		opts.allInstancesHBONE = mc.headlessHBONE || cb.req.Push.AllInstancesSupportHBONE(service, port)
 	}
 
 	if destRule != nil {
@@ -477,9 +477,9 @@ func (cb *ClusterBuilder) applyMetadataExchange(c *cluster.Cluster) {
 	}
 }
 
-func (cb *ClusterBuilder) maybeApplyBaggageMetadataDiscovery(mc *clusterWrapper) {
-	if cb.sendHbone && (mc.cluster.GetType() == cluster.Cluster_EDS || mc.headlessHBONE) {
-		applyBaggageMetadataDiscovery(mc.cluster)
+func (cb *ClusterBuilder) maybeApplyBaggageMetadataDiscovery(c *clusterWrapper) {
+	if cb.sendHbone && (c.cluster.GetType() == cluster.Cluster_EDS || c.headlessHBONE) {
+		applyBaggageMetadataDiscovery(c.cluster)
 	}
 }
 

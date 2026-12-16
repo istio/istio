@@ -21,7 +21,6 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
-	"istio.io/istio/pkg/util/protomarshal"
 )
 
 const (
@@ -51,34 +50,6 @@ func HBONEConnectWaitEnabled(proxy *model.Proxy) bool {
 // HBONEOriginationAdapterTransportSocket carries the same host/cluster metadata as the
 // internal upstream transport. The adapter itself supplies its raw buffer transport.
 func HBONEOriginationAdapterTransportSocket(metadata []*internalupstream.InternalUpstreamTransport_MetadataValueSource) *core.TransportSocket {
-	return &core.TransportSocket{
-		Name: HBONEOriginationAdapterTransport,
-		ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.TypedStructWithFields(
-			HBONEConnectWaitTransportSocketTypeURL, map[string]any{"passthrough_metadata": adapterPassthroughMetadata(metadata)},
-		)},
-	}
-}
-
-// FullMetadataPassthroughHBONEOriginationAdapterTransportSocketWithInner is
-// FullMetadataPassthroughHBONEOriginationAdapterTransportSocket with an inner transport socket, such as TLS or PROXY
-// protocol, in place of raw buffer. The adapter starts the inner transport only after the CONNECT is accepted.
-func FullMetadataPassthroughHBONEOriginationAdapterTransportSocketWithInner(inner *core.TransportSocket) (*core.TransportSocket, error) {
-	wrapped, err := protomarshal.ToJSONMap(inner)
-	if err != nil {
-		return nil, err
-	}
-	return &core.TransportSocket{
-		Name: HBONEOriginationAdapterTransport,
-		ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.TypedStructWithFields(
-			HBONEConnectWaitTransportSocketTypeURL, map[string]any{
-				"passthrough_metadata": adapterPassthroughMetadata(fullPassthroughMetadata()),
-				"transport_socket":     wrapped,
-			},
-		)},
-	}, nil
-}
-
-func adapterPassthroughMetadata(metadata []*internalupstream.InternalUpstreamTransport_MetadataValueSource) []any {
 	passthrough := make([]any, 0, len(metadata))
 	for _, source := range metadata {
 		kind := "host"
@@ -90,5 +61,10 @@ func adapterPassthroughMetadata(metadata []*internalupstream.InternalUpstreamTra
 			"kind": map[string]any{kind: map[string]any{}},
 		})
 	}
-	return passthrough
+	return &core.TransportSocket{
+		Name: HBONEOriginationAdapterTransport,
+		ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.TypedStructWithFields(
+			HBONEConnectWaitTransportSocketTypeURL, map[string]any{"passthrough_metadata": passthrough},
+		)},
+	}
 }

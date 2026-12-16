@@ -17,7 +17,6 @@ package core
 import (
 	"testing"
 
-	udpa "github.com/cncf/xds/go/udpa/type/v1"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
@@ -150,22 +149,36 @@ func assertHeadlessHBONE(t *testing.T, c *cluster.Cluster) {
 	t.Helper()
 	assert.Equal(t, c.GetType(), cluster.Cluster_STATIC)
 	assert.Equal(t, isHeadlessHBONECluster(c), true)
-	assert.Equal(t, c.GetLbPolicy(), cluster.Cluster_ROUND_ROBIN)
-	assert.Equal(t, c.GetLbConfig() == nil, true)
 	assert.Equal(t, c.GetOutlierDetection() == nil, true)
-	assert.Equal(t, len(c.GetTransportSocketMatches()), 0)
-	assert.Equal(t, c.GetMetadata().GetFilterMetadata()[util.IstioMetadataKey].GetFields()["disable_mx"].GetBoolValue(), true)
+	assert.Equal(t, c.GetTransportSocket() == nil, true)
+	// The shared transport socket match code selects the hbone socket by the endpoint metadata.
+	md := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()[0].GetMetadata()
+	assert.Equal(t, md.GetFilterMetadata()[util.EnvoyTransportSocketMetadataKey].GetFields()[model.TunnelLabelShortName].GetStringValue(),
+		model.TunnelHTTP)
+	assert.Equal(t, c.GetTransportSocketMatches()[0].GetName(), "hbone")
+}
+
+// hboneSocket returns the transport socket of the hbone transport socket match of c.
+func hboneSocket(t *testing.T, c *cluster.Cluster) *core.TransportSocket {
+	t.Helper()
+	return c.GetTransportSocketMatches()[0].GetTransportSocket()
+}
+
+// unwrapInternalUpstream returns the transport socket inside the internal upstream socket ts.
+func unwrapInternalUpstream(t *testing.T, ts *core.TransportSocket) *core.TransportSocket {
+	t.Helper()
+	assert.Equal(t, ts.GetName(), "envoy.transport_sockets.internal_upstream")
+	iu := &internalupstream.InternalUpstreamTransport{}
+	if err := ts.GetTypedConfig().UnmarshalTo(iu); err != nil {
+		t.Fatal(err)
+	}
+	return iu.GetTransportSocket()
 }
 
 // headlessInnerSocket returns the transport socket that the headless HBONE cluster c sends inside the tunnel.
 func headlessInnerSocket(t *testing.T, c *cluster.Cluster) *core.TransportSocket {
 	t.Helper()
-	assert.Equal(t, c.GetTransportSocket().GetName(), "envoy.transport_sockets.internal_upstream")
-	iu := &internalupstream.InternalUpstreamTransport{}
-	if err := c.GetTransportSocket().GetTypedConfig().UnmarshalTo(iu); err != nil {
-		t.Fatal(err)
-	}
-	return iu.GetTransportSocket()
+	return unwrapInternalUpstream(t, hboneSocket(t, c))
 }
 
 func assertInnerRaw(t *testing.T, c *cluster.Cluster) {
@@ -183,20 +196,6 @@ func assertInnerTLS(t *testing.T, ts *core.TransportSocket, sni string) {
 	assert.Equal(t, tlsCtx.GetSni(), sni)
 }
 
-// headlessAdapterConfig returns the CONNECT wait adapter config of the headless HBONE cluster c, and checks that the
-// cluster uses the CONNECT wait pool.
-func headlessAdapterConfig(t *testing.T, c *cluster.Cluster) map[string]any {
-	t.Helper()
-	assert.Equal(t, c.GetTransportSocket().GetName(), util.HBONEOriginationAdapterTransport)
-	assert.Equal(t, c.GetUpstreamConfig().GetName(), util.HBONEConnectWaitPool)
-	ts := &udpa.TypedStruct{}
-	if err := c.GetTransportSocket().GetTypedConfig().UnmarshalTo(ts); err != nil {
-		t.Fatal(err)
-	}
-	assert.Equal(t, ts.GetTypeUrl(), util.HBONEConnectWaitTransportSocketTypeURL)
-	return ts.GetValue().AsMap()
-}
-
 // innerProxyProtocol returns the socket that the PROXY protocol socket ts wraps.
 func innerProxyProtocol(t *testing.T, ts *core.TransportSocket) *core.TransportSocket {
 	t.Helper()
@@ -206,6 +205,11 @@ func innerProxyProtocol(t *testing.T, ts *core.TransportSocket) *core.TransportS
 		t.Fatal(err)
 	}
 	return pp.GetTransportSocket()
+}
+
+func assertDisableMX(t *testing.T, c *cluster.Cluster) {
+	t.Helper()
+	assert.Equal(t, c.GetMetadata().GetFilterMetadata()[util.IstioMetadataKey].GetFields()["disable_mx"].GetBoolValue(), true)
 }
 
 func TestHeadlessHBONECluster(t *testing.T) {
@@ -226,7 +230,9 @@ func TestHeadlessHBONECluster(t *testing.T) {
 	t.Run("annotated Service with only sidecars uses HBONE", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		clusters, _ := buildHeadlessHBONETest(t, sidecars, nil)
-		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
+		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
+		assertHeadlessHBONE(t, c)
+		assertDisableMX(t, c)
 	})
 	t.Run("annotated Service uses HBONE on TCP ports only", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
@@ -332,7 +338,7 @@ func TestHeadlessHBONECluster(t *testing.T) {
 		})
 		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
 		assertHeadlessHBONE(t, c)
-		assert.Equal(t, innerProxyProtocol(t, headlessInnerSocket(t, c)).GetName(), "raw_buffer")
+		assert.Equal(t, unwrapInternalUpstream(t, innerProxyProtocol(t, hboneSocket(t, c))).GetName(), xdsfilters.RawBufferTransportSocket.GetName())
 	})
 	t.Run("DestinationRule tls SIMPLE and PROXY protocol are sent inside the tunnel", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
@@ -345,7 +351,7 @@ func TestHeadlessHBONECluster(t *testing.T) {
 		})
 		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
 		assertHeadlessHBONE(t, c)
-		assertInnerTLS(t, innerProxyProtocol(t, headlessInnerSocket(t, c)), "kafka.example.com")
+		assertInnerTLS(t, unwrapInternalUpstream(t, innerProxyProtocol(t, hboneSocket(t, c))), "kafka.example.com")
 	})
 	connectWait := &model.NodeMetadata{Namespace: "kafka", EnableHBONEConnectWait: true}
 	t.Run("HBONE CONNECT wait: plaintext in the tunnel uses the adapter and pool", func(t *testing.T) {
@@ -353,53 +359,27 @@ func TestHeadlessHBONECluster(t *testing.T) {
 		clusters, _ := buildHeadlessHBONETestWith(t, mixed, nil, true, connectWait)
 		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
 		assertHeadlessHBONE(t, c)
-		cfg := headlessAdapterConfig(t, c)
-		assert.Equal(t, cfg["transport_socket"], nil)
-		assert.Equal(t, c.GetTransportSocket(), util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocket())
+		assert.Equal(t, hboneSocket(t, c), util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocket())
+		assert.Equal(t, c.GetUpstreamConfig().GetName(), util.HBONEConnectWaitPool)
 		// connect_originate must use the CONNECT wait pool too.
 		assert.Equal(t, xdstest.ExtractCluster(ConnectOriginate, clusters).GetUpstreamConfig().GetName(), util.HBONEConnectWaitPool)
 	})
-	// fullPassthrough is the passthrough metadata of the CONNECT wait adapter without an inner transport socket.
-	fullPassthrough := func(t *testing.T) any {
-		ts := &udpa.TypedStruct{}
-		if err := util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocket().GetTypedConfig().UnmarshalTo(ts); err != nil {
-			t.Fatal(err)
-		}
-		return ts.GetValue().AsMap()["passthrough_metadata"]
+	// As on the EDS HBONE path, CONNECT wait does not apply with TLS or PROXY protocol inside the tunnel.
+	for name, policy := range map[string]*networking.TrafficPolicy{
+		"TLS": {Tls: &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE}},
+		"PROXY protocol": {
+			ProxyProtocol: &networking.TrafficPolicy_ProxyProtocol{Version: networking.TrafficPolicy_ProxyProtocol_V2},
+		},
+	} {
+		t.Run("HBONE CONNECT wait: "+name+" in the tunnel does not use the pool", func(t *testing.T) {
+			test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
+			clusters, _ := buildHeadlessHBONETestWith(t, mixed, &networking.DestinationRule{Host: headlessHost, TrafficPolicy: policy},
+				true, connectWait)
+			c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
+			assertHeadlessHBONE(t, c)
+			assert.Equal(t, c.GetUpstreamConfig() == nil, true)
+		})
 	}
-	innerName := func(cfg map[string]any) any {
-		inner, _ := cfg["transport_socket"].(map[string]any)
-		return inner["name"]
-	}
-	t.Run("HBONE CONNECT wait: TLS in the tunnel uses the adapter and pool", func(t *testing.T) {
-		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		clusters, _ := buildHeadlessHBONETestWith(t, mixed, &networking.DestinationRule{
-			Host: headlessHost,
-			TrafficPolicy: &networking.TrafficPolicy{
-				Tls: &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE, Sni: "kafka.example.com"},
-			},
-		}, true, connectWait)
-		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
-		assertHeadlessHBONE(t, c)
-		cfg := headlessAdapterConfig(t, c)
-		assert.Equal(t, cfg["passthrough_metadata"], fullPassthrough(t))
-		assert.Equal(t, innerName(cfg), wellknown.TransportSocketTLS)
-		inner, _ := cfg["transport_socket"].(map[string]any)
-		typed, _ := inner["typedConfig"].(map[string]any)
-		assert.Equal(t, typed["sni"], "kafka.example.com")
-	})
-	t.Run("HBONE CONNECT wait: PROXY protocol in the tunnel uses the adapter and pool", func(t *testing.T) {
-		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
-		clusters, _ := buildHeadlessHBONETestWith(t, mixed, &networking.DestinationRule{
-			Host: headlessHost,
-			TrafficPolicy: &networking.TrafficPolicy{
-				ProxyProtocol: &networking.TrafficPolicy_ProxyProtocol{Version: networking.TrafficPolicy_ProxyProtocol_V2},
-			},
-		}, true, connectWait)
-		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
-		assertHeadlessHBONE(t, c)
-		assert.Equal(t, innerName(headlessAdapterConfig(t, c)), wellknown.TransportSocketPROXY)
-	})
 	t.Run("HBONE CONNECT wait: subsets use the adapter and pool", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		clusters, _ := buildHeadlessHBONETestWith(t, mixed, &networking.DestinationRule{
@@ -413,12 +393,53 @@ func TestHeadlessHBONECluster(t *testing.T) {
 		}, true, connectWait)
 		v1 := xdstest.ExtractCluster("outbound|9091|v1|"+headlessHost, clusters)
 		assertHeadlessHBONE(t, v1)
-		assert.Equal(t, headlessAdapterConfig(t, v1)["transport_socket"], nil)
+		assert.Equal(t, hboneSocket(t, v1), util.FullMetadataPassthroughHBONEOriginationAdapterTransportSocket())
+		assert.Equal(t, v1.GetUpstreamConfig().GetName(), util.HBONEConnectWaitPool)
 		v2 := xdstest.ExtractCluster("outbound|9091|tls|"+headlessHost, clusters)
 		assertHeadlessHBONE(t, v2)
-		assert.Equal(t, innerName(headlessAdapterConfig(t, v2)), wellknown.TransportSocketTLS)
+		assert.Equal(t, v2.GetUpstreamConfig() == nil, true)
 	})
-	t.Run("DestinationRule outlier detection is cleared", func(t *testing.T) {
+	t.Run("DestinationRule load balancer is not applied", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
+		clusters, _ := buildHeadlessHBONETest(t, mixed, &networking.DestinationRule{
+			Host: headlessHost,
+			TrafficPolicy: &networking.TrafficPolicy{
+				LoadBalancer: &networking.LoadBalancerSettings{
+					LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_UseSourceIp{UseSourceIp: true},
+					}},
+					LocalityLbSetting: &networking.LocalityLoadBalancerSetting{
+						Distribute: []*networking.LocalityLoadBalancerSetting_Distribute{{
+							From: "*",
+							To:   map[string]uint32{"region1/*": 100},
+						}},
+					},
+				},
+			},
+		})
+		c := xdstest.ExtractCluster(headlessTCPCluster, clusters)
+		assertHeadlessHBONE(t, c)
+		assert.Equal(t, c.GetLbPolicy() == cluster.Cluster_RING_HASH, false)
+		assert.Equal(t, c.GetCommonLbConfig().GetLocalityWeightedLbConfig() == nil, true)
+	})
+	t.Run("DestinationRule PASSTHROUGH load balancer keeps headless HBONE", func(t *testing.T) {
+		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
+		passthrough := &networking.TrafficPolicy{LoadBalancer: &networking.LoadBalancerSettings{
+			LbPolicy: &networking.LoadBalancerSettings_Simple{Simple: networking.LoadBalancerSettings_PASSTHROUGH},
+		}}
+		clusters, _ := buildHeadlessHBONETest(t, mixed, &networking.DestinationRule{
+			Host:          headlessHost,
+			TrafficPolicy: passthrough,
+			Subsets: []*networking.Subset{
+				{Name: "v1", Labels: map[string]string{"version": "v1"}},
+				{Name: "pt", Labels: map[string]string{"version": "v2"}, TrafficPolicy: passthrough},
+			},
+		})
+		assertHeadlessHBONE(t, xdstest.ExtractCluster(headlessTCPCluster, clusters))
+		assertHeadlessHBONE(t, xdstest.ExtractCluster("outbound|9091|v1|"+headlessHost, clusters))
+		assertHeadlessHBONE(t, xdstest.ExtractCluster("outbound|9091|pt|"+headlessHost, clusters))
+	})
+	t.Run("DestinationRule outlier detection is not applied", func(t *testing.T) {
 		test.SetForTest(t, &features.EnableHeadlessHBONESend, true)
 		clusters, _ := buildHeadlessHBONETest(t, mixed, &networking.DestinationRule{
 			Host: headlessHost,
