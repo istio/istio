@@ -174,8 +174,8 @@ func (b *EndpointBuilder) WithSubset(subset string) *EndpointBuilder {
 
 func (b *EndpointBuilder) populateSubsetInfo() {
 	if b.dir == model.TrafficDirectionInboundVIP {
-		b.subsetName = strings.TrimPrefix(b.subsetName, "http/")
-		b.subsetName = strings.TrimPrefix(b.subsetName, "tcp/")
+		// Waypoint cluster names encode <protocol>[/<subset>]. A bare protocol has no subset.
+		_, b.subsetName, _ = strings.Cut(b.subsetName, "/")
 	}
 	b.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(b.service, b.DestinationRule(), b.port, b.subsetName)
 	b.mtlsChecker = newMtlsChecker(b.push, b.proxy.SidecarScope.AuthnPolicies, b.port, b.destinationRule.GetRule(), b.subsetName)

@@ -2477,6 +2477,69 @@ func TestBuildLocalityLbEndpoints(t *testing.T) {
 	}
 }
 
+func TestWaypointDNSSubsetEndpointHealth(t *testing.T) {
+	test.SetAtomicBoolForTest(t, features.GlobalSendUnhealthyEndpoints, false)
+	test.SetAtomicBoolForTest(t, features.DefaultSendUnhealthyEndpoints, true)
+
+	// A subset named "http" must not affect the default HTTP cluster.
+	const dr = `apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: app
+  namespace: default
+spec:
+  host: app.example.com
+  subsets:
+  - name: http
+    labels:
+      version: v1
+    trafficPolicy:
+      outlierDetection:
+        minHealthPercent: 50`
+
+	for _, resolution := range []model.Resolution{model.DNSLB, model.DNSRoundRobinLB} {
+		t.Run(resolution.String(), func(t *testing.T) {
+			svc := &model.Service{
+				Hostname: "app.example.com", Resolution: resolution,
+				Attributes: model.ServiceAttributes{Namespace: "default"},
+				Ports:      model.PortList{{Name: "auto", Port: 80, Protocol: protocol.Unsupported}},
+			}
+			cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, ConfigString: dr})
+			proxy := cg.SetupProxy(&model.Proxy{Type: model.Waypoint, ConfigNamespace: "default"})
+			push := cg.PushContext()
+			eps := []*model.IstioEndpoint{
+				{Addresses: []string{"bad.example.com"}, EndpointPort: 80, Labels: labels.Instance{"version": "v1"}, HealthStatus: model.UnHealthy},
+				{Addresses: []string{"good.example.com"}, EndpointPort: 80, Labels: labels.Instance{"version": "v1"}, HealthStatus: model.Healthy},
+				{Addresses: []string{"other.example.com"}, EndpointPort: 80, Labels: labels.Instance{"version": "v2"}, HealthStatus: model.Healthy},
+			}
+			if resolution == model.DNSRoundRobinLB {
+				eps = eps[:1] // LOGICAL_DNS only supports a single endpoint.
+			}
+			push.AddServiceInstances(svc, map[int][]*model.IstioEndpoint{80: eps})
+			cb := NewClusterBuilder(proxy, &model.PushRequest{Push: push}, model.NewXdsCache())
+			clusters := xdstest.ExtractClusters(cb.buildWaypointInboundVIP(proxy, map[host.Name]*model.Service{svc.Hostname: svc}, push.Mesh))
+			for _, proto := range []string{"http", "tcp"} {
+				t.Run(proto, func(t *testing.T) {
+					base := clusters[model.BuildSubsetKey(model.TrafficDirectionInboundVIP, proto, svc.Hostname, 80)]
+					_, unhealthy := xdstest.ExtractHealthEndpoints(base.GetLoadAssignment())
+					assert.Equal(t, unhealthy, []string{"bad.example.com:80"})
+
+					subset := clusters[model.BuildSubsetKey(model.TrafficDirectionInboundVIP, proto+"/http", svc.Hostname, 80)]
+					if resolution == model.DNSRoundRobinLB {
+						// DNS clusters with no remaining endpoints are omitted.
+						assert.Equal(t, subset == nil, true)
+						return
+					}
+					assert.Equal(t, subset.GetCommonLbConfig().GetHealthyPanicThreshold(), &xdstype.Percent{Value: 50})
+					healthy, unhealthy := xdstest.ExtractHealthEndpoints(subset.GetLoadAssignment())
+					assert.Equal(t, len(unhealthy), 0)
+					assert.Equal(t, healthy, []string{"good.example.com:80"})
+				})
+			}
+		})
+	}
+}
+
 func drWithLabels(lbls labels.Instance) *model.ConsolidatedDestRule {
 	return model.ConvertConsolidatedDestRule(&config.Config{
 		Meta: config.Meta{},
