@@ -173,12 +173,16 @@ type Server struct {
 	// tests may override via the struct literal.
 	maxAppBodyBytes int
 
-	// appScrapeLogTimes tracks the last failure log per application target.
-	// It is protected by mutex because Prometheus scrapes may overlap.
+	// appScrapeLogTimes tracks the last warning or error per application target.
+	// Its mutex is independent of the probe mutex.
+	appScrapeLogMutex sync.Mutex
 	appScrapeLogTimes map[ScrapeTarget]time.Time
 }
 
-const defaultMaxAppMetricsBodyBytes = 10 * 1024 * 1024 // 10 MiB
+const (
+	defaultMaxAppMetricsBodyBytes = 10 * 1024 * 1024 // 10 MiB
+	appScrapeFailureLogInterval   = 5 * time.Minute
+)
 
 func initializeMonitoring() (prometheus.Gatherer, error) {
 	registry := prometheus.NewRegistry()
@@ -247,6 +251,7 @@ func NewServer(config Options) (*Server, error) {
 		drain:                 config.TriggerDrain,
 		disableDrain:          config.DisableDrain,
 		maxAppBodyBytes:       defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes:     make(map[ScrapeTarget]time.Time),
 	}
 	if LegacyLocalhostProbeDestination.Get() {
 		s.appProbersDestination = "localhost"
@@ -697,13 +702,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			appFormat, appBodies, appBodyFormats = s.scrapeMultipleApps(r)
 		} else {
 			var contentType string
-			if application, appCancel, contentType, err = s.scrape(appMetricsURL(s.prometheus.Port, s.prometheus.Path), r.Header); err != nil {
-				if s.shouldLogAppScrapeFailure(ScrapeTarget{Port: s.prometheus.Port, Path: s.prometheus.Path}, true) {
+			target := ScrapeTarget{Port: s.prometheus.Port, Path: s.prometheus.Path}
+			if application, appCancel, contentType, err = s.scrape(appMetricsURL(target.Port, target.Path), r.Header); err != nil {
+				if s.shouldLogAppScrapeFailure(target, true) {
 					log.Errorf("failed scraping application metrics: %v", err)
+				} else {
+					log.Debugf("failed scraping application metrics: %v", err)
 				}
 				metrics.AppScrapeErrors.Increment()
 			} else {
-				s.shouldLogAppScrapeFailure(ScrapeTarget{Port: s.prometheus.Port, Path: s.prometheus.Path}, false)
+				s.shouldLogAppScrapeFailure(target, false)
 				appFormat = negotiateMetricsFormat(contentType)
 			}
 		}
@@ -1013,19 +1021,13 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 		wg.Add(1)
 		go func(idx int, tgt ScrapeTarget) {
 			defer wg.Done()
-			// fail* dedup the log+counter+return shape across the three failure paths.
-			// Path is %q-quoted to neutralize CWE-117 log injection via newline-containing
-			// annotation values (the path comes from prometheus.istio.io/scrape-targets).
-			failErr := func(format string, args ...any) {
-				if s.shouldLogAppScrapeFailure(tgt, true) {
-					log.Errorf("scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
+			// Warnings and errors intentionally share one rate limit per target.
+			// %q quotes the annotation-derived path to prevent log injection.
+			logFailure := func(logf func(string, ...any), format string, args ...any) {
+				if !s.shouldLogAppScrapeFailure(tgt, true) {
+					logf = log.Debugf
 				}
-				metrics.AppScrapeErrors.Increment()
-			}
-			failWarn := func(format string, args ...any) {
-				if s.shouldLogAppScrapeFailure(tgt, true) {
-					log.Warnf("scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
-				}
+				logf("scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
 				metrics.AppScrapeErrors.Increment()
 			}
 			body, cancel, contentType, err := s.scrape(appMetricsURL(tgt.Port, tgt.Path), r.Header)
@@ -1033,7 +1035,7 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 				defer cancel()
 			}
 			if err != nil {
-				failErr("scrape failed: %v", err)
+				logFailure(log.Errorf, "scrape failed: %v", err)
 				return
 			}
 			defer body.Close()
@@ -1042,11 +1044,11 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 			// (legitimate boundary) from saturation (cap+1 or more bytes consumed).
 			buf := bytes.NewBuffer(make([]byte, 0, 64*1024))
 			if _, readErr := buf.ReadFrom(io.LimitReader(body, int64(s.maxAppBodyBytes)+1)); readErr != nil {
-				failErr("read failed: %v", readErr)
+				logFailure(log.Errorf, "read failed: %v", readErr)
 				return
 			}
 			if buf.Len() > s.maxAppBodyBytes {
-				failWarn("response exceeds %d bytes; dropping target", s.maxAppBodyBytes)
+				logFailure(log.Warnf, "response exceeds %d bytes; dropping target", s.maxAppBodyBytes)
 				return
 			}
 			s.shouldLogAppScrapeFailure(tgt, false)
@@ -1085,23 +1087,18 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 	return format, bodies, bodyFormats
 }
 
-// shouldLogAppScrapeFailure allows the first failure log after recovery, then at most
-// once every five minutes per target. Scraping and failure counters are unaffected.
-// Application probe results are not cached here; lastProbeSuccessful describes
-// Envoy readiness and must not be used to infer application health.
+// shouldLogAppScrapeFailure reports whether a failure should be logged at its
+// original severity rather than at debug. A successful scrape resets the limit.
 func (s *Server) shouldLogAppScrapeFailure(target ScrapeTarget, failed bool) bool {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
+	s.appScrapeLogMutex.Lock()
+	defer s.appScrapeLogMutex.Unlock()
 	if !failed {
 		delete(s.appScrapeLogTimes, target)
 		return false
 	}
 	now := time.Now()
-	if last, ok := s.appScrapeLogTimes[target]; ok && now.Sub(last) < 5*time.Minute {
+	if last, ok := s.appScrapeLogTimes[target]; ok && now.Sub(last) < appScrapeFailureLogInterval {
 		return false
-	}
-	if s.appScrapeLogTimes == nil {
-		s.appScrapeLogTimes = make(map[ScrapeTarget]time.Time)
 	}
 	s.appScrapeLogTimes[target] = now
 	return true

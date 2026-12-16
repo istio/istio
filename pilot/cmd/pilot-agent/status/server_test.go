@@ -370,9 +370,10 @@ my_metric{app="bar"} 0
 				prometheus: &PrometheusScrapeConfiguration{
 					Port: strings.Split(app.URL, ":")[2],
 				},
-				envoyStatsPort: envoyPort,
-				http:           &http.Client{},
-				registry:       TestingRegistry(t),
+				envoyStatsPort:    envoyPort,
+				http:              &http.Client{},
+				registry:          TestingRegistry(t),
+				appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 			}
 			req := &http.Request{}
 			server.handleStats(rec, req)
@@ -591,10 +592,11 @@ func TestContentTypeNegotiation(t *testing.T) {
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: fmt.Sprintf("%d", appPort),
 		},
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		registry:        TestingRegistry(t),
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		registry:          TestingRegistry(t),
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	tests := []struct {
@@ -766,9 +768,10 @@ my_other_metric{} 0
 				prometheus: &PrometheusScrapeConfiguration{
 					Port: strings.Split(app.URL, ":")[2],
 				},
-				registry:       TestingRegistry(t),
-				envoyStatsPort: envoyPort,
-				http:           &http.Client{},
+				registry:          TestingRegistry(t),
+				envoyStatsPort:    envoyPort,
+				http:              &http.Client{},
+				appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 			}
 			req := &http.Request{}
 			req.Header = make(http.Header)
@@ -833,9 +836,10 @@ func TestStatsError(t *testing.T) {
 				prometheus: &PrometheusScrapeConfiguration{
 					Port: strconv.Itoa(tt.app),
 				},
-				registry:       TestingRegistry(t),
-				envoyStatsPort: tt.envoy,
-				http:           &http.Client{},
+				registry:          TestingRegistry(t),
+				envoyStatsPort:    tt.envoy,
+				http:              &http.Client{},
+				appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 			}
 			req := &http.Request{}
 			rec := httptest.NewRecorder()
@@ -923,10 +927,11 @@ func newMultiTargetTestServer(t *testing.T, envoyBody string, specs []targetSpec
 			Path:    targets[0].Path,
 			Targets: targets,
 		},
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		registry:        TestingRegistry(t),
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		registry:          TestingRegistry(t),
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 	return server, httptest.NewRecorder(), &http.Request{}
 }
@@ -1304,8 +1309,9 @@ my_other_metric{} 0
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: strings.Split(app.URL, ":")[2],
 		},
-		envoyStatsPort: envoyPort,
-		http:           &http.Client{},
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 	t.ResetTimer()
 	return server
@@ -2477,6 +2483,7 @@ func TestApplicationScrapeFailureLogging(t *testing.T) {
 	opts := log.DefaultOptions().WithExtension(func(zapcore.Core) (zapcore.Core, func() error, error) {
 		return core, func() error { return nil }, nil
 	})
+	opts.SetDefaultOutputLevel(log.DefaultScopeName, log.DebugLevel)
 	if err := log.Configure(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -2502,15 +2509,17 @@ func TestApplicationScrapeFailureLogging(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := &Server{
-				prometheus:      &PrometheusScrapeConfiguration{Port: port, Path: "/metrics"},
-				config:          Options{NoEnvoy: true},
-				http:            &http.Client{},
-				registry:        TestingRegistry(t),
-				maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+			server, err := NewServer(Options{NoEnvoy: true, PrometheusRegistry: TestingRegistry(t)})
+			if err != nil {
+				t.Fatal(err)
 			}
-			for i := 0; i < tc.targets; i++ {
-				server.prometheus.Targets = append(server.prometheus.Targets, ScrapeTarget{Port: port, Path: fmt.Sprintf("/metrics/%d", i)})
+			server.prometheus = &PrometheusScrapeConfiguration{Port: port, Path: "/metrics"}
+			logMessage := "failed scraping application metrics:"
+			if tc.targets > 1 {
+				logMessage = "scrape failed:"
+				for i := 0; i < tc.targets; i++ {
+					server.prometheus.Targets = append(server.prometheus.Targets, ScrapeTarget{Port: port, Path: fmt.Sprintf("/metrics/%d", i)})
+				}
 			}
 			scrape := func() {
 				t.Helper()
@@ -2521,19 +2530,22 @@ func TestApplicationScrapeFailureLogging(t *testing.T) {
 					t.Error("successful application metrics missing")
 				}
 			}
-			errorLogs := func() int { return logs.FilterLevelExact(zapcore.ErrorLevel).Len() }
+			failureLogs := func(level zapcore.Level) int {
+				return logs.FilterMessageSnippet(logMessage).FilterLevelExact(level).Len()
+			}
 			before := appScrapeErrorCount(t, server.registry)
 			scrape()
-			assert.Equal(t, errorLogs(), tc.targets)
+			assert.Equal(t, failureLogs(zapcore.ErrorLevel), tc.targets)
+			assert.Equal(t, failureLogs(zapcore.DebugLevel), 0)
 			scrape()
-			if got := errorLogs(); got != tc.targets {
-				t.Errorf("persistent application scrape failure logged repeatedly: got %d error logs, want %d", got, tc.targets)
-			}
+			assert.Equal(t, failureLogs(zapcore.ErrorLevel), tc.targets)
+			assert.Equal(t, failureLogs(zapcore.DebugLevel), tc.targets)
 			failing.Store(false)
 			scrape()
 			failing.Store(true)
 			scrape()
-			assert.Equal(t, errorLogs(), 2*tc.targets)
+			assert.Equal(t, failureLogs(zapcore.ErrorLevel), 2*tc.targets)
+			assert.Equal(t, failureLogs(zapcore.DebugLevel), tc.targets)
 			assert.Equal(t, calls.Load(), int32(4*tc.targets))
 			assert.Equal(t, appScrapeErrorCount(t, server.registry)-before, float64(3*tc.targets))
 		})
