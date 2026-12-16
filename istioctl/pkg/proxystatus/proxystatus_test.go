@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/rest/fake"
@@ -187,23 +188,27 @@ func TestProxyStatusPodRevision(t *testing.T) {
 				Namespace:      "default",
 				IstioNamespace: "istio-system",
 			})
-			// The pod has to be created through the client of the revision selected by the flag, as that is the one
-			// used to look up the pod.
-			client, err := ctx.CLIClientWithRevision(c.flagRevision)
-			assert.NoError(t, err)
-			_, err = client.Kube().CoreV1().Pods("default").Create(context.TODO(), &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "sidecar-pod",
-					Namespace: "default",
-					Annotations: map[string]string{
-						annotation.SidecarStatus.Name: fmt.Sprintf(`{"revision":%q}`, c.podRevision),
+			// The fake context keeps one client per revision, each with its own object store. The command may look the
+			// pod up with any of these revisions, so the pod has to exist in all of them.
+			for _, rev := range []string{"", "default", c.flagRevision, c.podRevision} {
+				client, err := ctx.CLIClientWithRevision(rev)
+				assert.NoError(t, err)
+				_, err = client.Kube().CoreV1().Pods("default").Create(context.TODO(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "sidecar-pod",
+						Namespace: "default",
+						Annotations: map[string]string{
+							annotation.SidecarStatus.Name: fmt.Sprintf(`{"revision":%q}`, c.podRevision),
+						},
 					},
-				},
-				Status: corev1.PodStatus{
-					Phase: corev1.PodRunning,
-				},
-			}, metav1.CreateOptions{})
-			assert.NoError(t, err)
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+					},
+				}, metav1.CreateOptions{})
+				if !apierrors.IsAlreadyExists(err) {
+					assert.NoError(t, err)
+				}
+			}
 
 			var out bytes.Buffer
 			cmd := XdsStatusCommand(ctx)
