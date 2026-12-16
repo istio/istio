@@ -933,3 +933,11 @@ func TestNameTableGatewayMultiAddressServiceEntry(t *testing.T) {
 		t.Errorf("gateway name table differs from sidecar name table (-gateway +sidecar):\n%s", diff)
 	}
 }
+
+func nameTableKeys(nt *dnsProto.NameTable) []string {
+	keys := make([]string, 0, len(nt.Table))
+	for k := range nt.Table {
+		keys = append(keys, k)
+	}
+	return keys
+}
