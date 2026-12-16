@@ -31,6 +31,7 @@ import (
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/schema/kind"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
@@ -81,20 +82,25 @@ func TestProxyUpdateByIP(t *testing.T) {
 	s.ProxyUpdate("cluster-a", secondaryIP)
 	assert.Equal(t, s.pushQueue.Pending(), 0)
 
-	assertPush := func(clusterID cluster.ID, want *Connection) {
+	assertPush := func(clusterID cluster.ID, want ...*Connection) {
 		t.Helper()
 		s.ProxyUpdate(clusterID, primaryIP)
-		assert.Equal(t, s.pushQueue.Pending(), 1)
-		got, _, _ := s.pushQueue.Dequeue()
-		assert.Equal(t, got.ID(), want.ID())
-		s.pushQueue.MarkDone(got)
+		assert.Equal(t, s.pushQueue.Pending(), len(want))
+		got := sets.New[string]()
+		for range want {
+			con, _, _ := s.pushQueue.Dequeue()
+			got.Insert(con.ID())
+			s.pushQueue.MarkDone(con)
+		}
+		assert.Equal(t, got, sets.New(slices.Map(want, (*Connection).ID)...))
 	}
-	assertPush("cluster-a", first)
+	// Connections that are still initializing are pushed too, so a change that lands after they computed
+	// their initial state is not lost.
+	assertPush("cluster-a", first, reconnect)
 	assertPush("cluster-b", otherCluster)
 
 	s.removeCon(first)
-	s.ProxyUpdate("cluster-a", primaryIP)
-	assert.Equal(t, s.pushQueue.Pending(), 0)
+	assertPush("cluster-a", reconnect)
 	reconnect.MarkInitialized()
 	assertPush("cluster-a", reconnect)
 
