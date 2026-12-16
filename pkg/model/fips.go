@@ -70,8 +70,8 @@ var MeshSignatureAlgorithms = []string{
 }
 
 // ApplyMeshSignatureAlgorithms lets a mesh mTLS context sign with and accept ML-DSA.
-// It does nothing under the FIPS policies: FIPS Envoy builds reject ML-DSA certificates and use their own
-// algorithm policy, so every caller (listeners, clusters, bootstrap exporters) leaves the list unset.
+// It does nothing under the FIPS policies: fips-140-2 pins TLS 1.2, where ML-DSA is unavailable, and
+// fips-140-3 applies Envoy's FIPS_202205 policy, which sets its own list.
 // This should be called before EnforceCompliance.
 func ApplyMeshSignatureAlgorithms(ctx *tls.CommonTlsContext) {
 	if common_features.CompliancePolicy == common_features.FIPS_140_2 ||
@@ -79,7 +79,7 @@ func ApplyMeshSignatureAlgorithms(ctx *tls.CommonTlsContext) {
 		return
 	}
 
-	if ctx.TlsParams == nil {
+	if ctx.GetTlsParams() == nil {
 		ctx.TlsParams = &tls.TlsParameters{}
 	}
 
@@ -147,7 +147,7 @@ func EnforceCompliance(ctx *tls.CommonTlsContext) {
 		}
 		// Default (unset) is P-256
 		ctx.TlsParams.EcdhCurves = nil
-		// FIPS Envoy builds reject ML-DSA certificates and use their own algorithm policy.
+		// TLS 1.2 only, so ML-DSA is unavailable.
 		ctx.TlsParams.SignatureAlgorithms = nil
 		return
 	case common_features.FIPS_140_3:
@@ -160,7 +160,7 @@ func EnforceCompliance(ctx *tls.CommonTlsContext) {
 		// - For TLS 1.3, only AES-GCM
 		// - P-256 or P-384 for key agreement
 		ctx.TlsParams.CompliancePolicies = []tls.TlsParameters_CompliancePolicy{tls.TlsParameters_FIPS_202205}
-		// FIPS Envoy builds reject ML-DSA certificates and use their own algorithm policy.
+		// FIPS_202205 sets its own signature algorithm list.
 		ctx.TlsParams.SignatureAlgorithms = nil
 		return
 	case common_features.PQC:

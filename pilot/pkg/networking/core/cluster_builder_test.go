@@ -57,7 +57,6 @@ import (
 	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
-	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/network"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/test"
@@ -4155,7 +4154,6 @@ func TestInsecureSkipVerify(t *testing.T) {
 						// if not specified, envoy use TLSv1_2 as default for client.
 						TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
 						TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
-						SignatureAlgorithms:       pm.MeshSignatureAlgorithms,
 					},
 					TlsCertificateSdsSecretConfigs: []*tls.SdsSecretConfig{
 						{

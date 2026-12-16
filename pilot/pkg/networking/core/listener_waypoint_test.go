@@ -225,10 +225,24 @@ func TestWaypointXFCCClientIdentityFilterConfig(t *testing.T) {
 }
 
 func TestBuildCommonConnectTLSContextSignatureAlgorithms(t *testing.T) {
-	cg := NewConfigGenTest(t, TestOptions{})
-	proxy := cg.SetupProxy(&model.Proxy{Type: model.Waypoint})
-	ctx := buildCommonConnectTLSContext(proxy, cg.PushContext())
-	if !slices.Contains(ctx.GetTlsParams().GetSignatureAlgorithms(), "mldsa65") {
-		t.Errorf("waypoint tunnel TLS must carry mldsa65, got %v", ctx.GetTlsParams().GetSignatureAlgorithms())
+	cases := []struct {
+		name    string
+		version *model.IstioVersion
+		mldsa   bool
+	}{
+		{name: "1.31.2 proxy", version: &model.IstioVersion{Major: 1, Minor: 31, Patch: 2}, mldsa: true},
+		{name: "1.31.1 proxy", version: &model.IstioVersion{Major: 1, Minor: 31, Patch: 1}, mldsa: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := NewConfigGenTest(t, TestOptions{})
+			proxy := cg.SetupProxy(&model.Proxy{Type: model.Waypoint, IstioVersion: tc.version})
+			ctx := buildCommonConnectTLSContext(proxy, cg.PushContext())
+			algs := ctx.GetTlsParams().GetSignatureAlgorithms()
+			if got := slices.Contains(algs, "mldsa65"); got != tc.mldsa {
+				t.Errorf("mldsa65 in waypoint tunnel TLS = %v, want %v (%v)", got, tc.mldsa, algs)
+			}
+		})
 	}
 }

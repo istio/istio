@@ -1401,7 +1401,7 @@ func buildCommonConnectTLSContext(proxy *model.Proxy, push *model.PushContext) *
 		TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
 		TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_3,
 	}
-	security.ApplyMeshSignatureAlgorithms(ctx)
+	security.ApplyMeshSignatureAlgorithms(ctx, proxy.IstioVersion)
 	// Compliance for Envoy tunnel TLS contexts.
 	security.EnforceCompliance(ctx)
 	return ctx

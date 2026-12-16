@@ -394,7 +394,18 @@ func EnforceGoCompliance(ctx *gotls.Config) {
 	pm.EnforceGoCompliance(ctx)
 }
 
-func ApplyMeshSignatureAlgorithms(ctx *tls.CommonTlsContext) {
+// MinMLDSAProxyVersion is the first proxy version whose BoringSSL knows the ML-DSA signature algorithm
+// names. Older proxies NACK a TLS context that lists them.
+var MinMLDSAProxyVersion = &model.IstioVersion{Major: 1, Minor: 31, Patch: 2}
+
+// ApplyMeshSignatureAlgorithms sets the mesh signature algorithms on a TLS context istiod sends to a proxy.
+// Proxies older than MinMLDSAProxyVersion keep Envoy's defaults. A nil version is treated as the latest,
+// matching ParseIstioVersion.
+func ApplyMeshSignatureAlgorithms(ctx *tls.CommonTlsContext, version *model.IstioVersion) {
+	if version != nil && version.Compare(MinMLDSAProxyVersion) < 0 {
+		return
+	}
+
 	pm.ApplyMeshSignatureAlgorithms(ctx)
 }
 
