@@ -139,7 +139,8 @@ func (options *CertOptions) generateKey() (crypto.Signer, error) {
 	}
 
 	if options.RSAKeySize < MinimumRsaKeySize {
-		return nil, fmt.Errorf("requested key size does not meet the minimum required size of %d (requested: %d)", MinimumRsaKeySize, options.RSAKeySize)
+		return nil, fmt.Errorf("requested key size does not meet the minimum required size of %d (requested: %d)",
+			MinimumRsaKeySize, options.RSAKeySize)
 	}
 
 	priv, err := rsa.GenerateKey(rand.Reader, options.RSAKeySize)
@@ -212,7 +213,7 @@ func GenRootCertFromExistingKey(options CertOptions) (pemCert []byte, pemKey []b
 	}
 	template, err := genCertTemplateFromOptions(options, publicKey(caPrivateKey))
 	if err != nil {
-		return nil, nil, fmt.Errorf("cert generation fails at cert template creation (%v)", err)
+		return nil, nil, fmt.Errorf("cert generation fails at cert template creation (%w)", err)
 	}
 
 	certBytes, err := x509.CreateCertificate(rand.Reader, template, template, publicKey(caPrivateKey), caPrivateKey)

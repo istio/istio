@@ -61,27 +61,41 @@ func ParseKeyAlgorithm(s string) (KeyAlgorithm, error) {
 	return "", fmt.Errorf("unsupported key algorithm %q, valid values are %s", s, strings.Join(valid, ", "))
 }
 
+const (
+	rsa2048Bits = 2048
+	rsa3072Bits = 3072
+	rsa4096Bits = 4096
+)
+
 // GenerateKey generates a new private key of the algorithm.
 func (a KeyAlgorithm) GenerateKey() (crypto.Signer, error) {
+	var key crypto.Signer
+	var err error
 	switch a {
 	case KeyAlgorithmRSA2048:
-		return rsa.GenerateKey(rand.Reader, 2048)
+		key, err = rsa.GenerateKey(rand.Reader, rsa2048Bits)
 	case KeyAlgorithmRSA3072:
-		return rsa.GenerateKey(rand.Reader, 3072)
+		key, err = rsa.GenerateKey(rand.Reader, rsa3072Bits)
 	case KeyAlgorithmRSA4096:
-		return rsa.GenerateKey(rand.Reader, 4096)
+		key, err = rsa.GenerateKey(rand.Reader, rsa4096Bits)
 	case KeyAlgorithmECDSAP256:
-		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	case KeyAlgorithmECDSAP384:
-		return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		key, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	case KeyAlgorithmMLDSA44:
-		return mldsa.GenerateKey(mldsa.MLDSA44())
+		key, err = mldsa.GenerateKey(mldsa.MLDSA44())
 	case KeyAlgorithmMLDSA65:
-		return mldsa.GenerateKey(mldsa.MLDSA65())
+		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
 	case KeyAlgorithmMLDSA87:
-		return mldsa.GenerateKey(mldsa.MLDSA87())
+		key, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	default:
 		_, err := ParseKeyAlgorithm(string(a))
 		return nil, err
 	}
+
+	if err != nil {
+		return nil, fmt.Errorf("generate %s key: %w", a, err)
+	}
+
+	return key, nil
 }

@@ -85,7 +85,7 @@ type basicConstraints struct {
 	MaxPathLen int  `asn1:"optional,default:-1"`
 }
 
-// TestK8sSignKeyUsages verifies that the requested key usages follow the CSR key type: ML-DSA keys cannot encipher keys.
+// TestK8sSignKeyUsages checks that key usages follow the CSR key type: ML-DSA keys cannot encipher keys.
 func TestK8sSignKeyUsages(t *testing.T) {
 	cases := map[string]struct {
 		algorithm    pkiutil.KeyAlgorithm
@@ -116,8 +116,14 @@ func TestK8sSignKeyUsages(t *testing.T) {
 				t.Fatalf("createFakeK8sRA: %v", err)
 			}
 
-			subjectID := spiffe.Identity{TrustDomain: "cluster.local", Namespace: "default", ServiceAccount: "bookinfo-productpage"}.String()
-			if _, err := r.Sign(csrPEM, ca.CertOpts{SubjectIDs: []string{subjectID}, TTL: 60 * time.Second}); err != nil {
+			subjectID := spiffe.Identity{
+				TrustDomain:    "cluster.local",
+				Namespace:      "default",
+				ServiceAccount: "bookinfo-productpage",
+			}.String()
+			opts := ca.CertOpts{SubjectIDs: []string{subjectID}, TTL: 60 * time.Second}
+
+			if _, err := r.Sign(csrPEM, opts); err != nil {
 				t.Fatalf("Sign: %v", err)
 			}
 

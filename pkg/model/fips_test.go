@@ -28,7 +28,7 @@ import (
 func TestApplyMeshSignatureAlgorithms(t *testing.T) {
 	ctx := &tls.CommonTlsContext{}
 	ApplyMeshSignatureAlgorithms(ctx)
-	assert.Equal(t, ctx.TlsParams.SignatureAlgorithms, MeshSignatureAlgorithms)
+	assert.Equal(t, ctx.GetTlsParams().GetSignatureAlgorithms(), MeshSignatureAlgorithms)
 
 	// The applied list is a copy, so callers cannot mutate the shared default.
 	ctx.TlsParams.SignatureAlgorithms[0] = "changed"
@@ -36,8 +36,8 @@ func TestApplyMeshSignatureAlgorithms(t *testing.T) {
 
 	existing := &tls.CommonTlsContext{TlsParams: &tls.TlsParameters{CipherSuites: []string{"c"}}}
 	ApplyMeshSignatureAlgorithms(existing)
-	assert.Equal(t, existing.TlsParams.CipherSuites, []string{"c"})
-	assert.Equal(t, slices.Contains(existing.TlsParams.SignatureAlgorithms, "mldsa65"), true)
+	assert.Equal(t, existing.GetTlsParams().GetCipherSuites(), []string{"c"})
+	assert.Equal(t, slices.Contains(existing.GetTlsParams().GetSignatureAlgorithms(), "mldsa65"), true)
 }
 
 func TestEnforceComplianceSignatureAlgorithms(t *testing.T) {
@@ -57,7 +57,7 @@ func TestEnforceComplianceSignatureAlgorithms(t *testing.T) {
 			ctx := &tls.CommonTlsContext{}
 			ApplyMeshSignatureAlgorithms(ctx)
 			EnforceCompliance(ctx)
-			assert.Equal(t, ctx.TlsParams.SignatureAlgorithms, tc.want)
+			assert.Equal(t, ctx.GetTlsParams().GetSignatureAlgorithms(), tc.want)
 		})
 	}
 }
@@ -68,9 +68,7 @@ func TestApplyMeshSignatureAlgorithmsFIPS(t *testing.T) {
 			test.SetForTest(t, &common_features.CompliancePolicy, policy)
 			ctx := &tls.CommonTlsContext{}
 			ApplyMeshSignatureAlgorithms(ctx)
-			if ctx.TlsParams != nil {
-				assert.Equal(t, len(ctx.TlsParams.SignatureAlgorithms), 0)
-			}
+			assert.Equal(t, len(ctx.GetTlsParams().GetSignatureAlgorithms()), 0)
 		})
 	}
 }

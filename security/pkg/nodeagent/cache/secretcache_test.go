@@ -1563,7 +1563,11 @@ func TestWorkloadAgentGenerateSecretKeyAlgorithm(t *testing.T) {
 		options security.Options
 		wantML  bool
 	}{
-		{name: "ml-dsa-65", options: security.Options{WorkloadKeyAlgorithm: "ML_DSA_65", Pkcs8Keys: true}, wantML: true},
+		{
+			name:    "ml-dsa-65",
+			options: security.Options{WorkloadKeyAlgorithm: "ML_DSA_65", Pkcs8Keys: true},
+			wantML:  true,
+		},
 		{name: "empty keeps legacy", options: security.Options{WorkloadRSAKeySize: 2048}},
 	}
 

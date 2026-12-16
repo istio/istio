@@ -135,8 +135,16 @@ func TestGenCSRLegacyOptions(t *testing.T) {
 		"default RSA":      {options: CertOptions{RSAKeySize: 2048}, pubAlg: x509.RSA, rsaBits: 2048},
 		"unusual RSA size": {options: CertOptions{RSAKeySize: 2560}, pubAlg: x509.RSA, rsaBits: 2560},
 		"ECDSA no curve":   {options: CertOptions{ECSigAlg: EcdsaSigAlg}, pubAlg: x509.ECDSA, curve: elliptic.P256()},
-		"ECDSA P256":       {options: CertOptions{ECSigAlg: EcdsaSigAlg, ECCCurve: P256Curve}, pubAlg: x509.ECDSA, curve: elliptic.P256()},
-		"ECDSA P384":       {options: CertOptions{ECSigAlg: EcdsaSigAlg, ECCCurve: P384Curve}, pubAlg: x509.ECDSA, curve: elliptic.P384()},
+		"ECDSA P256": {
+			options: CertOptions{ECSigAlg: EcdsaSigAlg, ECCCurve: P256Curve},
+			pubAlg:  x509.ECDSA,
+			curve:   elliptic.P256(),
+		},
+		"ECDSA P384": {
+			options: CertOptions{ECSigAlg: EcdsaSigAlg, ECCCurve: P384Curve},
+			pubAlg:  x509.ECDSA,
+			curve:   elliptic.P384(),
+		},
 	}
 
 	for name, tc := range cases {
@@ -233,13 +241,14 @@ func TestSignMLDSACSR(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			csrPem, _, err := GenCSR(CertOptions{Host: "spiffe://cluster.local/ns/default/sa/foo", KeyAlgorithm: KeyAlgorithmMLDSA65})
+			const host = "spiffe://cluster.local/ns/default/sa/foo"
+			csrPem, _, err := GenCSR(CertOptions{Host: host, KeyAlgorithm: KeyAlgorithmMLDSA65})
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			csr := parseCSRPem(t, csrPem)
-			certDER, err := GenCertFromCSR(csr, caCert, csr.PublicKey, caKey, []string{"spiffe://cluster.local/ns/default/sa/foo"}, time.Hour, false)
+			certDER, err := GenCertFromCSR(csr, caCert, csr.PublicKey, caKey, []string{host}, time.Hour, false)
 			if err != nil {
 				t.Fatalf("GenCertFromCSR: %v", err)
 			}
@@ -259,7 +268,9 @@ func TestSignMLDSACSR(t *testing.T) {
 
 			pool := x509.NewCertPool()
 			pool.AddCert(caCert)
-			if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+			opts := x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
+
+			if _, err := leaf.Verify(opts); err != nil {
 				t.Errorf("leaf does not verify against the CA: %v", err)
 			}
 		})
@@ -292,7 +303,8 @@ func TestLeafKeyUsage(t *testing.T) {
 		}
 
 		if fromCSR.KeyUsage != tc.want || fromOpts.KeyUsage != tc.want {
-			t.Errorf("%s: key usage from CSR %v, from options %v, want %v", name, fromCSR.KeyUsage, fromOpts.KeyUsage, tc.want)
+			t.Errorf("%s: key usage from CSR %v, from options %v, want %v",
+				name, fromCSR.KeyUsage, fromOpts.KeyUsage, tc.want)
 		}
 	}
 }
