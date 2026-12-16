@@ -47,6 +47,7 @@ import (
 	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/config/visibility"
@@ -2667,6 +2668,90 @@ func TestIncrementalSidecarScopeUpdate(t *testing.T) {
 	assert.Equal(t, push5.getSidecarScope(proxyC, nil).Name, defaultSidecar)
 	assert.Equal(t, push5.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
 	assert.Equal(t, push5.getSidecarScope(gateway, nil) == scopeGW, true)
+
+	// Creating the first selectorless root Sidecar overrides cached defaultSidecarsByNamespace entries.
+	_, err = store.Create(sc(rootNS, "root-default", nil, "./*"))
+	assert.NoError(t, err)
+	push6 := NewPushContext()
+	push6.InitContext(env, push5, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}),
+	})
+	assert.Equal(t, push6.sidecarIndex.meshRootSidecarConfig != nil, true)
+	assert.Equal(t, push6.getSidecarScope(proxyC, nil).Name, "root-default")
+	assert.Equal(t, push6.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
+	assert.Equal(t, push6.getSidecarScope(gateway, nil) == scopeGW, true)
+}
+
+func BenchmarkInitContextSidecarUpdate(b *testing.B) {
+	for _, numNS := range []int{100, 500} {
+		b.Run(fmt.Sprintf("namespaces=%d", numNS), func(b *testing.B) {
+			stop := test.NewStop(b)
+			store := NewFakeStore()
+			env := NewEnvironment()
+			env.ConfigStore = store
+			services := make([]*Service, 0, numNS*5)
+			proxies := make([]*Proxy, 0, numNS)
+			for i := range numNS {
+				ns := fmt.Sprintf("ns-%d", i)
+				proxies = append(proxies, &Proxy{Type: SidecarProxy, ConfigNamespace: ns})
+				for j := range 5 {
+					services = append(services, &Service{
+						Hostname: host.Name(fmt.Sprintf("svc-%d.%s.svc.cluster.local", j, ns)),
+						Attributes: ServiceAttributes{
+							Name:      fmt.Sprintf("svc-%d", j),
+							Namespace: ns,
+						},
+						Ports: PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+					})
+				}
+				_, err := store.Create(config.Config{
+					Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: "default"},
+					Spec: &networking.Sidecar{
+						Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}},
+					},
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			env.ServiceDiscovery = &localServiceDiscovery{services: services}
+			env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+			env.Init()
+			env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+			go store.Run(stop)
+			go env.VirtualServiceController.Run(stop)
+			kube.WaitForCacheSync("bench", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+
+			basePush := NewPushContext()
+			basePush.InitContext(env, nil, nil)
+			for _, p := range proxies {
+				basePush.getSidecarScope(p, nil)
+			}
+
+			req := &PushRequest{
+				ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-0", Name: "default"}),
+			}
+
+			b.Run("InitContext", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					ps := NewPushContext()
+					ps.InitContext(env, basePush, req)
+				}
+			})
+
+			b.Run("InitContext+ResolveScopes", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					ps := NewPushContext()
+					ps.InitContext(env, basePush, req)
+					for _, p := range proxies {
+						ps.getSidecarScope(p, nil)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestSidecarScope(t *testing.T) {

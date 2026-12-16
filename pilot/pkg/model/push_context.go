@@ -2131,6 +2131,7 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 		for i, sidecarConfig := range sidecarConfigs {
 			if !changed.Contains(sidecarConfig.NamespacedName()) {
 				if prev, ok := prevByName[sidecarConfig.Name]; ok {
+					// Reused scopes intentionally keep their old Version, matching pushes that share the full index.
 					scopes[i] = prev
 					continue
 				}
@@ -2149,6 +2150,8 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 	}
 
 	oldPushContext.sidecarIndex.derivedSidecarMutex.RLock()
+	// Safe to clone unconditionally: doGetSidecarScope prefers meshRootSidecarsByNamespace whenever a root
+	// config exists, and cached defaults stay valid if the root default is removed since services did not change.
 	if len(oldPushContext.sidecarIndex.defaultSidecarsByNamespace) > 0 {
 		ps.sidecarIndex.defaultSidecarsByNamespace = maps.Clone(oldPushContext.sidecarIndex.defaultSidecarsByNamespace)
 	}
