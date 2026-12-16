@@ -447,7 +447,8 @@ func (d *DeploymentController) configureIstioGateway(log *istiolog.Scope, gw gat
 	if overwriteControllerVersion {
 		log.Debugf("write controller version, existing=%v", existingControllerVersion)
 		if err := d.setGatewayControllerVersion(gw); err != nil {
-			return fmt.Errorf("update gateway annotation: %v", err)
+			// Annotation writes through /status are best-effort and must not block gateway reconciliation.
+			log.Warnf("failed to update gateway controller version annotation: %v", err)
 		}
 	} else {
 		log.Debugf("controller version existing=%v, no action needed", existingControllerVersion)
