@@ -1210,7 +1210,8 @@ func fetchPeerAuthentications(
 	// itself in the root namespace, these are already covered by the fetch above.
 	if rootNamespace := meshCfg.GetRootNamespace(); ns != rootNamespace {
 		rootAuths := peerAuthsByNs.Fetch(ctx, rootNamespace, krt.FilterGeneric(func(a any) bool {
-			return a.(*securityclient.PeerAuthentication).Spec.Selector == nil
+			// An empty selector is mesh-wide, same as no selector
+			return len(a.(*securityclient.PeerAuthentication).Spec.GetSelector().GetMatchLabels()) == 0
 		}))
 		auths = append(auths, rootAuths...)
 	}
