@@ -35,6 +35,10 @@ import (
 )
 
 func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, retErr error) {
+	cgroupPath, err := config.NormalizeKubeletCgroupPath(args.KubeletCgroup)
+	if err != nil {
+		return nil, err
+	}
 	var probeRoutes *routing.HostProbeRoutes
 	probeRoutesRequired, err := routing.HostProbeRoutesRequired(args.CNIAgentRunDir, EnableHostProbeLocalRoute)
 	if err != nil {
@@ -64,7 +68,7 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 		EnableIPv6:             args.EnableIPv6,
 		HostProbeSNATAddress:   HostProbeSNATIP,
 		HostProbeV6SNATAddress: HostProbeSNATIPV6,
-		KubeletCgroup:          args.KubeletCgroup,
+		KubeletCgroup:          cgroupPath,
 	}
 
 	podCfg := &config.AmbientConfig{
@@ -115,6 +119,10 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 		}
 	}
 
+	if cgroupPath != "" && useNftables {
+		return nil, fmt.Errorf("kubelet cgroup matching is not yet supported with native nftables")
+	}
+
 	log.Infof("creating host addressSet manager in the node netns")
 	setManager, err := createHostNetworkAddrSetManager(useNftables, hostCfg.EnableIPv6)
 	if err != nil {
@@ -139,7 +147,19 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 		return nil, fmt.Errorf("error creating traffic managers: %w", err)
 	}
 
+	var cgroupReconciler *kubeletCgroupReconciler
+	if cgroupPath != "" {
+		cgroupReconciler, err = newKubeletCgroupReconciler(util.HostCgroupRoot(), cgroupPath,
+			hostTrafficManager.CreateHostRulesForHealthChecks)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	err = backoff.Retry(func() error {
+		if cgroupReconciler != nil {
+			return cgroupReconciler.Reconcile()
+		}
 		if !useNftables {
 			// The nftables implementation will automatically flush any pre-existing chains when programming
 			// the rules, so we skip the DeleteHostRules for nftables backend.
@@ -171,6 +191,7 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 		hostTrafficManager: hostTrafficManager,
 		hostAddrSet:        setManager,
 		hostProbeRoutes:    probeRoutes,
+		cgroupReconciler:   cgroupReconciler,
 	}, nil
 }
 

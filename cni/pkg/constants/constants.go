@@ -88,7 +88,7 @@ const (
 	ReadinessPort                      = "8000"
 	ServiceAccountPath                 = "/var/run/secrets/kubernetes.io/serviceaccount"
 	SelfNetNSPath                      = "/proc/self/ns/net"
-	SelfCgroupNSPath                      = "/proc/self/ns/cgroup"
+	SelfCgroupNSPath                   = "/proc/self/ns/cgroup"
 	DefaultIstioOwnedCNIConfigFilename = "02-istio-cni.conflist"
 	IstioOwnedPreviousConfigFilename   = ".istio-owned-previous"
 )
@@ -104,7 +104,7 @@ var (
 	// even during test development. At runtime, it is overridden when the ALLOW_SWITCH_TO_HOST_NS
 	// environment variable is set to true (see CNI daemonset), which updates it to "/host/proc/1/ns/net" to align with the actual
 	// host network namespace.
-	HostNetNSPath = SelfNetNSPath
+	HostNetNSPath    = SelfNetNSPath
 	HostCgroupNSPath = SelfCgroupNSPath
 )
 

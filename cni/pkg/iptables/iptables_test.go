@@ -141,3 +141,30 @@ func constructTestConfig() *config.AmbientConfig {
 		HostProbeV6SNATAddress: probeSNATipv6,
 	}
 }
+
+func TestKubeletCgroupForcesHostRuleRefresh(t *testing.T) {
+	for _, ipv6 := range []bool{false, true} {
+		t.Run(ipstr(ipv6), func(t *testing.T) {
+			cfg := constructTestConfig()
+			cfg.EnableIPv6 = ipv6
+			cfg.KubeletCgroup = "system.slice/kubelet.service"
+			deps := &dep.DependenciesStub{}
+			host, _, err := NewIptablesConfigurator(cfg, cfg, deps, deps, EmptyNlDeps())
+			assert.NoError(t, err)
+			assert.NoError(t, host.CreateHostRulesForHealthChecks())
+			first := append([]string(nil), deps.ExecutedStdin...)
+			deps.ExecutedStdin = nil
+			assert.NoError(t, host.CreateHostRulesForHealthChecks())
+			// Both calls must re-install the match, even with identical rule text.
+			assert.Equal(t, deps.ExecutedStdin, first)
+			rules := strings.Join(first, "\n")
+			families := 1
+			if ipv6 {
+				families++
+			}
+			assert.Equal(t, strings.Count(rules, "-F "+ChainHostPostrouting), families)
+			assert.Equal(t, strings.Count(rules, "-m cgroup --path system.slice/kubelet.service"), families)
+			assert.Equal(t, strings.Contains(rules, "-F POSTROUTING"), false)
+		})
+	}
+}

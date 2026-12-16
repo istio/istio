@@ -18,7 +18,9 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path"
 	"strings"
+	"unicode"
 
 	"istio.io/istio/cni/pkg/constants"
 	cfg "istio.io/istio/tools/common/config"
@@ -71,7 +73,9 @@ type AmbientConfig struct {
 	Reconcile              bool       `json:"RECONCILE"`
 	CleanupOnly            bool       `json:"CLEANUP_ONLY"`
 	ForceApply             bool       `json:"FORCE_APPLY"`
-	KubeletCgroup          string     `json:"KUBELET_CGROUP"`
+	// KubeletCgroup is empty or validated by NormalizeKubeletCgroupPath before
+	// construction, relative to the host cgroup v2 hierarchy.
+	KubeletCgroup string `json:"KUBELET_CGROUP"`
 }
 
 // GetConfig converts AmbientConfig to tools common config format
@@ -175,8 +179,8 @@ type InstallConfig struct {
 	// Choose which iptables binary to use (legacy or nft)
 	ForceIptablesBinary string
 
-	// Cgroup that kubelet runs in, used to identify health check traffic. If left unset, all host network traffic is considered
-	// health check traffic and will bypass the proxy.
+	// Host cgroup v2 subtree whose sockets may bypass ambient capture for
+	// health probes. Empty preserves the backend's default probe matching.
 	KubeletCgroup string
 }
 
@@ -286,4 +290,28 @@ func (c RepairConfig) String() string {
 	b.WriteString("NativeNftables: " + fmt.Sprint(c.NativeNftables) + "\n")
 	b.WriteString("ForceIptablesBinary: " + fmt.Sprint(c.ForceIptablesBinary) + "\n")
 	return b.String()
+}
+
+// NormalizeKubeletCgroupPath validates a cgroup v2 path relative to the host
+// hierarchy. A leading slash is accepted, but the hierarchy root is never a
+// valid kubelet identity. Whitespace and quoting are not supported in rule paths.
+func NormalizeKubeletCgroupPath(value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(value, "\\\"'") || strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return "", fmt.Errorf("invalid kubelet cgroup path %q", value)
+	}
+	for _, component := range strings.Split(value, "/") {
+		if component == ".." {
+			return "", fmt.Errorf("kubelet cgroup path must not contain '..': %q", value)
+		}
+	}
+	normalized := strings.TrimPrefix(path.Clean(value), "/")
+	if normalized == "" || normalized == "." {
+		return "", fmt.Errorf("kubelet cgroup must not be the hierarchy root")
+	}
+	return normalized, nil
 }

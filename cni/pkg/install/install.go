@@ -469,7 +469,7 @@ func checkValidCNIConfig(cfg *config.InstallConfig, cniConfigFilepath string) er
 			}
 			if len(cfg.CNIConfName) == 0 {
 				// We found the primary CNI config file (or the highest priority config file).
-				// SetCgroup the filename to the CNIConfName if it isn't set
+				// Set the filename to the CNIConfName if it isn't set
 				cfg.CNIConfName = firstCNIConfigFilename
 			}
 			return fmt.Errorf("istio owned CNI config does not exist or is not the highest priority. Got %s instead", firstCNIConfigFilename)

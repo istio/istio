@@ -24,3 +24,8 @@ var errNotImplemented = errors.New("not implemented on this OS platform")
 func RunAsHost(f func() error) error {
 	return errNotImplemented
 }
+
+// RunAsHostWithCgroup is only supported on Linux.
+func RunAsHostWithCgroup(f func() error) error {
+	return errNotImplemented
+}
