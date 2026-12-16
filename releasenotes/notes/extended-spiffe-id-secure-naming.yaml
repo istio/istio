@@ -1,0 +1,20 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+issue:
+  - 43105
+releaseNotes:
+  - |
+    **Added** support for SPIFFE IDs with extra path segments, such as
+    `spiffe://cluster.local/tenant-1/ns/payments/sa/api`, in sidecars, gateways and ztunnel. They are matched on
+    their trust domain, namespace and service account. To require exact SPIFFE IDs again, set
+    `PILOT_ENABLE_EXTENDED_SPIFFE_IDS=false` on istiod and `ENABLE_EXTENDED_SPIFFE_IDS=false` on ztunnel.
+upgradeNotes:
+  - title: Expected SPIFFE IDs also accept extended IDs
+    content: |
+      With extended SPIFFE IDs enabled (the default), an expected SPIFFE ID of the form
+      `spiffe://<trust-domain>/ns/<namespace>/sa/<service-account>`, including one listed in a ServiceEntry
+      `subjectAltNames`, also accepts the same ID with extra path segments. To require an exact ID, list it in a
+      DestinationRule `subjectAltNames`. If an EnvoyFilter sets subject alternative name matchers on these clusters,
+      `match_subject_alt_names` is now ignored, and `match_typed_subject_alt_names` is combined with Istio's own
+      matchers, so a certificate that passes either is accepted.
