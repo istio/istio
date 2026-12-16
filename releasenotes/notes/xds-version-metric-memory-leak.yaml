@@ -1,0 +1,22 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** unbounded memory growth in istiod caused by the `ISTIO_VERSION` value that xDS clients
+    report in node metadata. istiod now rejects xDS connections whose `ISTIO_VERSION` is longer than
+    256 characters, the `version` label of the `pilot_xds` metric is limited to plausible version
+    strings (other values are reported as `unknown`), and versions with no connected clients are no
+    longer tracked.
+
+securityNotes:
+  - |
+    __[GHSA-9437-hqf7-89h4](https://github.com/istio/istio/security/advisories/GHSA-9437-hqf7-89h4)__:
+    istiod kept every `ISTIO_VERSION` value reported by an xDS client in memory, even after the client
+    disconnected. A client could send very large, unique values on repeated connections until istiod ran
+    out of memory. The request requires no credentials on port 15010 (or any workload identity on port
+    15012), and repeating it kept the control plane down, disrupting configuration distribution,
+    certificate issuance, and the injection/validation webhooks mesh-wide.
+    - CVSS Score: 8.6 [AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator?vector=AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H&version=3.1)
+
+    **Credit**: This vulnerability was discovered and reported by Micah Nagel (https://github.com/mjnagel).

@@ -17,6 +17,7 @@ package model_test
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,32 @@ func TestServiceNode(t *testing.T) {
 		if !reflect.DeepEqual(in, node.in) {
 			t.Errorf("ParseServiceNode(%q) => Got %#v, want %#v", node.out, in, node.in)
 		}
+	}
+}
+
+func TestParseServiceNodeWithMetadataIstioVersionLength(t *testing.T) {
+	const nodeID = "sidecar~10.1.1.1~pod.default~default.svc.cluster.local"
+	cases := []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{name: "empty", version: ""},
+		{name: "release", version: "1.32.1"},
+		{name: "at limit", version: strings.Repeat("1", model.MaxIstioVersionLength)},
+		{name: "over limit", version: strings.Repeat("1", model.MaxIstioVersionLength+1), wantErr: true},
+		{name: "huge", version: strings.Repeat("A", 3<<20), wantErr: true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := model.ParseServiceNodeWithMetadata(nodeID, &model.NodeMetadata{IstioVersion: tt.version})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseServiceNodeWithMetadata() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil && len(err.Error()) > 200 {
+				t.Fatalf("error message should not echo the version, got %d bytes", len(err.Error()))
+			}
+		})
 	}
 }
 
