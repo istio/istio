@@ -359,11 +359,11 @@ func (esc *endpointSliceController) updateEndpointCacheForSlice(hostName host.Na
 
 // updateEndpointCacheForPod rebuilds only slices whose endpoint metadata may depend on pod.
 // Preserve cached endpoints in other slices to avoid rebuilding metadata unrelated to this pod.
-func (esc *endpointSliceController) updateEndpointCacheForPod(svc *model.Service, pod *corev1.Pod) {
+func (esc *endpointSliceController) updateEndpointCacheForPod(name, namespace string, hostName host.Name, pod *corev1.Pod) {
 	refs := newPodRefs(pod)
-	for _, slice := range esc.slices.List(svc.Attributes.Namespace, endpointSliceSelectorForService(svc.Attributes.Name)) {
+	for _, slice := range esc.slices.List(namespace, endpointSliceSelectorForService(name)) {
 		if endpointSliceContainsPods(slice, refs) {
-			esc.updateEndpointCacheForSlice(svc.Hostname, slice)
+			esc.updateEndpointCacheForSlice(hostName, slice)
 		}
 	}
 }
