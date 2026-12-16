@@ -854,33 +854,35 @@ func validateTrustDomainConfig(config *meshconfig.MeshConfig) (errs error) {
 	return errs
 }
 
-func ValidateMeshTLSConfig(mesh *meshconfig.MeshConfig) (errs error) {
+func ValidateMeshTLSConfig(mesh *meshconfig.MeshConfig) (v Validation) {
 	if meshMTLS := mesh.MeshMTLS; meshMTLS != nil {
-		for _, curve := range meshMTLS.EcdhCurves {
-			if curve == "" || !security.IsValidECDHCurve(curve) {
-				errs = multierror.Append(errs, fmt.Errorf("meshMTLS: unrecognized ECDH curve %q", curve))
-			}
-		}
+		v = AppendValidation(v, validateECDHCurves(meshMTLS.EcdhCurves))
 		for _, algorithm := range meshMTLS.SignatureAlgorithms {
 			if !security.ValidSignatureAlgorithms.Contains(algorithm) {
-				errs = multierror.Append(errs, fmt.Errorf("meshMTLS: unrecognized signature algorithm %q", algorithm))
+				v = AppendValidation(v, fmt.Errorf("meshMTLS: unrecognized signature algorithm %q", algorithm))
 			}
 		}
 	}
-	return errs
+	return v
 }
 
-func ValidateMeshTLSDefaults(mesh *meshconfig.MeshConfig) (v Validation) {
+func ValidateMeshTLSDefaults(mesh *meshconfig.MeshConfig) Validation {
+	return validateECDHCurves(mesh.GetTlsDefaults().GetEcdhCurves())
+}
+
+func validateECDHCurves(curves []string) (v Validation) {
 	unrecognizedECDHCurves := sets.New[string]()
-	validECDHCurves := sets.New[string]()
+	seenECDHCurves := sets.New[string]()
 	duplicateECDHCurves := sets.New[string]()
-	if tlsDefaults := mesh.TlsDefaults; tlsDefaults != nil {
-		for _, cs := range tlsDefaults.EcdhCurves {
-			if !security.IsValidECDHCurve(cs) {
-				unrecognizedECDHCurves.Insert(cs)
-			} else if validECDHCurves.InsertContains(cs) {
-				duplicateECDHCurves.Insert(cs)
-			}
+	for _, curve := range curves {
+		if curve == "" {
+			continue
+		}
+		if !security.IsValidECDHCurve(curve) {
+			unrecognizedECDHCurves.Insert(curve)
+		}
+		if seenECDHCurves.InsertContains(curve) {
+			duplicateECDHCurves.Insert(curve)
 		}
 	}
 

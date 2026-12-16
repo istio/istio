@@ -8,4 +8,6 @@ releaseNotes:
     **Fixed** `meshConfig.meshMTLS.ecdhCurves` and `signatureAlgorithms` configuration
     for inbound and outbound Envoy mesh mTLS. The configured lists preserve preference
     order and replace the proxy defaults. These settings are not applied by ztunnel;
-    mesh configuration validation reports this limitation.
+    mesh configuration validation reports this limitation. Curve validation warns
+    about unknown and duplicate names and skips empty entries; unknown signature
+    algorithms remain validation errors.
