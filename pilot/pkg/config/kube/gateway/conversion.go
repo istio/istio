@@ -2764,8 +2764,9 @@ func namespacesFromSelector(ctx krt.HandlerContext, localNamespace string, names
 	}
 
 	if lr.Namespaces.Selector == nil {
-		// Should never happen, invalid config
-		return []string{"*"}
+		// Invalid config: the Gateway API mandates a selector when From is "Selector". Match no
+		// namespace at all, rather than exposing the listener to every namespace in the cluster.
+		return nil
 	}
 
 	// gateway-api has selectors, but Istio Gateway just has a list of names. We will run the selector

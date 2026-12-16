@@ -2384,3 +2384,61 @@ func TestInferencePoolExtraConfigs(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildHostnameMatch(t *testing.T) {
+	namespaces := krt.NewStaticCollection(nil, []*corev1.Namespace{
+		{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "allowed", Labels: map[string]string{"shared-gateway-access": "true"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "attacker"}},
+	})
+	cases := []struct {
+		name     string
+		listener k8s.Listener
+		want     []string
+	}{
+		{
+			name:     "unset defaults to same namespace",
+			listener: k8s.Listener{Hostname: ptr.Of(k8s.Hostname("example.com"))},
+			want:     []string{"default/example.com"},
+		},
+		{
+			name: "from all",
+			listener: k8s.Listener{
+				Hostname: ptr.Of(k8s.Hostname("example.com")),
+				AllowedRoutes: &k8s.AllowedRoutes{Namespaces: &k8s.RouteNamespaces{
+					From: ptr.Of(k8s.NamespacesFromAll),
+				}},
+			},
+			want: []string{"*/example.com"},
+		},
+		{
+			name: "from selector",
+			listener: k8s.Listener{
+				Hostname: ptr.Of(k8s.Hostname("example.com")),
+				AllowedRoutes: &k8s.AllowedRoutes{Namespaces: &k8s.RouteNamespaces{
+					From: ptr.Of(k8s.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"shared-gateway-access": "true"},
+					},
+				}},
+			},
+			want: []string{"allowed/example.com"},
+		},
+		{
+			name: "from selector with no selector matches no namespace",
+			listener: k8s.Listener{
+				Hostname: ptr.Of(k8s.Hostname("example.com")),
+				AllowedRoutes: &k8s.AllowedRoutes{Namespaces: &k8s.RouteNamespaces{
+					From: ptr.Of(k8s.NamespacesFromSelector),
+				}},
+			},
+			want: []string{"~/example.com"},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildHostnameMatch(krt.TestingDummyContext{}, "default", namespaces, tt.listener)
+			assert.Equal(t, got, tt.want)
+		})
+	}
+}

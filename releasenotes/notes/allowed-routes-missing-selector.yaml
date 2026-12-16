@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** a Gateway listener with `allowedRoutes.namespaces.from: Selector` and no `selector` accepting routes
+    from every namespace. The Gateway API requires a selector in that case but the CRD schema does not enforce it,
+    so a shared Gateway whose selector was dropped let any namespace attach an `HTTPRoute` and claim the hostnames
+    that listener serves. Such a listener now accepts no routes, which is already the behavior when the selector
+    fails to parse and when a `ListenerSet` has the same gap in `allowedListeners`.
