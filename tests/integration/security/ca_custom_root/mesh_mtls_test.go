@@ -19,7 +19,6 @@ package cacustomroot
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,14 +27,16 @@ import (
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/echo/common/scheme"
 	"istio.io/istio/pkg/test/framework"
 	"istio.io/istio/pkg/test/framework/components/echo"
 	"istio.io/istio/pkg/test/framework/components/echo/check"
+	"istio.io/istio/pkg/test/framework/components/echo/match"
 )
 
 func TestMeshMTLSParameters(t *testing.T) {
-	framework.NewTest(t).RequiresSingleCluster().Run(func(ctx framework.TestContext) {
+	framework.NewTest(t).Run(func(ctx framework.TestContext) {
 		ns := apps.EchoNamespace.Namespace.Name()
 		ctx.ConfigIstio().YAML(ns, fmt.Sprintf(`
 apiVersion: security.istio.io/v1
@@ -61,11 +62,11 @@ spec:
         maxRequestsPerConnection: 1
     tls:
       mode: ISTIO_MUTUAL
-`, server[0].Config().ClusterLocalFQDN())).ApplyOrFail(ctx)
+`, server.ClusterLocalFQDN())).ApplyOrFail(ctx)
 
 		// The suite uses RSA workload keys. The naked client presents a certificate
 		// from the trusted custom CA, allowing its key exchange group to be controlled.
-		credentials := serverNakedFoo[0].Config().TLSSettings
+		credentials := serverNakedFoo.Config().TLSSettings
 		for _, tc := range []struct {
 			name       string
 			curves     []string
@@ -100,38 +101,41 @@ meshMTLS:
   ecdhCurves: [%s]
   signatureAlgorithms: [%s]
 `, strings.Join(tc.curves, ", "), strings.Join(tc.signatures, ", ")))
-				waitForMeshTLSParameters(t, client[0], server[0], tc.curves, tc.signatures)
+				waitForMeshTLSParameters(t, client, server, tc.curves, tc.signatures)
 
 				sidecarCheck := check.OK()
 				if !tc.sidecarOK {
 					sidecarCheck = check.And(check.Status(http.StatusServiceUnavailable), check.BodyContains("upstream connect error"))
 				}
-				client[0].CallOrFail(t, echo.CallOptions{
-					To: server, Port: echo.Port{Name: httpMTLS},
-					Count: 1, NewConnectionPerRequest: true, Check: sidecarCheck,
-				})
-
 				directCheck := check.OK()
 				if !tc.directOK {
 					directCheck = check.TLSHandshakeFailure()
 				}
-				apps.Naked[0].CallOrFail(t, echo.CallOptions{
-					To: server, Port: echo.Port{Name: httpMTLS}, Scheme: scheme.HTTPS,
-					Count: 1, NewConnectionPerRequest: true, Check: directCheck,
-					TLS: echo.TLS{
-						Cert: credentials.ClientCert, Key: credentials.Key,
-						InsecureSkipVerify: true,
-						Alpn:               []string{"istio", "http/1.1"},
-						MinVersion:         "1.3",
-						CurvePreferences:   []string{"P-256"},
-					},
-				})
+				for _, c := range t.Clusters() {
+					sidecar := match.Cluster(c).FirstOrFail(t, client)
+					naked := match.Cluster(c).FirstOrFail(t, apps.Naked)
+					sidecar.CallOrFail(t, echo.CallOptions{
+						To: server, Port: echo.Port{Name: httpMTLS},
+						Count: 1, NewConnectionPerRequest: true, Check: sidecarCheck,
+					})
+					naked.CallOrFail(t, echo.CallOptions{
+						To: server, Port: echo.Port{Name: httpMTLS}, Scheme: scheme.HTTPS,
+						Count: 1, NewConnectionPerRequest: true, Check: directCheck,
+						TLS: echo.TLS{
+							Cert: credentials.ClientCert, Key: credentials.Key,
+							InsecureSkipVerify: true,
+							Alpn:               []string{"istio", "http/1.1"},
+							MinVersion:         "1.3",
+							CurvePreferences:   []string{"P-256"},
+						},
+					})
+				}
 			})
 		}
 	})
 }
 
-func waitForMeshTLSParameters(t framework.TestContext, from, to echo.Instance, curves, signatures []string) {
+func waitForMeshTLSParameters(t framework.TestContext, from, to echo.Instances, curves, signatures []string) {
 	t.Helper()
 	matches := func(ctx *tls.CommonTlsContext) bool {
 		params := ctx.GetTlsParams()
