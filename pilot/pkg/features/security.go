@@ -42,6 +42,13 @@ var (
 		"If enabled, pilot will authorize XDS clients, to ensure they are acting only as namespaces they have permissions for.",
 	).Get()
 
+	EnableSDSClusterCheck = env.Register(
+		"PILOT_ENABLE_SDS_CLUSTER_CHECK",
+		true,
+		"If enabled, pilot will not serve secrets resolved in a cluster other than the config cluster to proxies "+
+			"whose credential does not identify a cluster (certificate, XFCC or OIDC authenticated).",
+	).Get()
+
 	// TODO: Move this to proper API.
 	trustedGatewayCIDR = env.Register(
 		"TRUSTED_GATEWAY_CIDR",
