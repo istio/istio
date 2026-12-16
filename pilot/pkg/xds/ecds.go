@@ -169,6 +169,9 @@ func referencedSecrets(proxy *model.Proxy, push *model.PushContext, watched sets
 			if watched.Contains(ef.ResourceName) && ef.GetWasm() != nil && ef.GetWasm().ImagePullSecret != "" {
 				referencedSecrets.Insert(ef.GetWasm().ImagePullSecret)
 			}
+			if watched.Contains(ef.ResourceName) && ef.GetDynamicModule() != nil && ef.GetDynamicModule().ImagePullSecret != "" {
+				referencedSecrets.Insert(ef.GetDynamicModule().ImagePullSecret)
+			}
 		}
 	}
 

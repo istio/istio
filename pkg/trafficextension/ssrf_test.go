@@ -112,7 +112,7 @@ func TestWasmFetchBlocksRedirectToBlockedHost(t *testing.T) {
 	fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := fetcher.Fetch(ctx, redirector.URL, false); err == nil {
+	if _, err := fetcher.Fetch(ctx, redirector.URL, false, features.MaxWasmBinarySizeBytes); err == nil {
 		t.Fatal("expected fetch following a redirect to a blocked host to fail, got nil error")
 	}
 }
