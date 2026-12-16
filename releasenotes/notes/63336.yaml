@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: telemetry
+
+releaseNotes:
+- |
+  **Improved** Citadel CA counters now start at zero, so Prometheus `rate` and `increase` functions count the first certificate request handled by each istiod pod.
