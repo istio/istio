@@ -1503,6 +1503,65 @@ func TestConvertAuthorizationPolicyNilEntries(t *testing.T) {
 	}
 }
 
+func TestConvertAuthorizationPolicyScope(t *testing.T) {
+	testCases := []struct {
+		name      string
+		namespace string
+		selector  *apiv1beta1.WorkloadSelector
+		want      security.Scope
+	}{
+		{
+			name:      "nil selector",
+			namespace: "ns",
+			selector:  nil,
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty selector",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{},
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty match labels",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{}},
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty selector in root namespace",
+			namespace: rootns,
+			selector:  &apiv1beta1.WorkloadSelector{},
+			want:      security.Scope_GLOBAL,
+		},
+		{
+			name:      "match labels",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{"app": "a"}},
+			want:      security.Scope_WORKLOAD_SELECTOR,
+		},
+		{
+			name:      "match labels in root namespace",
+			namespace: rootns,
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{"app": "a"}},
+			want:      security.Scope_WORKLOAD_SELECTOR,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, gotStatus := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), &securityclient.AuthorizationPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: tc.namespace},
+				Spec: v1beta1.AuthorizationPolicy{
+					Selector: tc.selector,
+					Action:   v1beta1.AuthorizationPolicy_DENY,
+				},
+			})
+			assert.Equal(t, gotStatus, nil)
+			assert.Equal(t, got.Scope, tc.want)
+		})
+	}
+}
+
 func TestConvertAuthorizationPolicyTrustDomains(t *testing.T) {
 	prefix := func(v string) *security.StringMatch {
 		return &security.StringMatch{MatchType: &security.StringMatch_Prefix{Prefix: v}}
