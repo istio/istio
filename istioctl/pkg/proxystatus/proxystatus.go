@@ -146,14 +146,19 @@ Retrieves last sent and last acknowledged xDS sync from Istiod to each Envoy in 
 				if err != nil {
 					return err
 				}
-				annotations := klabels.Set(pod.ObjectMeta.Annotations)
-				revision := describe.GetRevisionFromPodAnnotation(annotations)
-				if opts.Revision != revision {
-					fmt.Printf("Pod %s.%s is running in revision %s, the --revision flag %s will be ignored \n", podName, ns, revision, opts.Revision)
-				}
-				kubeClient, err = ctx.CLIClientWithRevision(revision)
-				if err != nil {
-					return err
+				// A proxy is always connected to the control plane revision that injected it, so the revision of the
+				// pod takes precedence over the --revision flag.
+				revision := describe.GetRevisionFromPodAnnotation(klabels.Set(pod.ObjectMeta.Annotations))
+				if revision != "" {
+					if c.Flags().Changed("revision") && opts.Revision != revision {
+						_, _ = fmt.Fprintf(c.ErrOrStderr(),
+							"Pod %s/%s is injected by control plane revision %q, ignoring --revision %q\n",
+							ns, podName, revision, opts.Revision)
+					}
+					kubeClient, err = ctx.CLIClientWithRevision(revision)
+					if err != nil {
+						return err
+					}
 				}
 
 				if ambient.IsZtunnelPod(kubeClient, podName, ns) {

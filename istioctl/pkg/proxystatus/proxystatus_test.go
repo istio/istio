@@ -32,6 +32,7 @@ import (
 	cmdtesting "k8s.io/kubectl/pkg/cmd/testing"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 
+	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/istioctl/pkg/cli"
 	"istio.io/istio/istioctl/pkg/clioptions"
@@ -144,6 +145,84 @@ func TestProxyStatus(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			verifyExecTestOutput(t, XdsStatusCommand(ctx), c)
+		})
+	}
+}
+
+func TestProxyStatusPodRevision(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		// revision passed to the --revision flag
+		flagRevision string
+		// revision the pod was injected with
+		podRevision string
+		wantWarning bool
+	}{
+		{
+			name:        "revision flag unset",
+			args:        []string{"sidecar-pod"},
+			podRevision: "canary",
+			wantWarning: false,
+		},
+		{
+			name:         "revision flag matches pod revision",
+			args:         []string{"sidecar-pod", "--revision", "canary"},
+			flagRevision: "canary",
+			podRevision:  "canary",
+			wantWarning:  false,
+		},
+		{
+			name:         "revision flag differs from pod revision",
+			args:         []string{"sidecar-pod", "--revision", "default"},
+			flagRevision: "default",
+			podRevision:  "canary",
+			wantWarning:  true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := cli.NewFakeContext(&cli.NewFakeContextOption{
+				Namespace:      "default",
+				IstioNamespace: "istio-system",
+			})
+			// The pod has to be created through the client of the revision selected by the flag, as that is the one
+			// used to look up the pod.
+			client, err := ctx.CLIClientWithRevision(c.flagRevision)
+			assert.NoError(t, err)
+			_, err = client.Kube().CoreV1().Pods("default").Create(context.TODO(), &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "sidecar-pod",
+					Namespace: "default",
+					Annotations: map[string]string{
+						annotation.SidecarStatus.Name: fmt.Sprintf(`{"revision":%q}`, c.podRevision),
+					},
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+				},
+			}, metav1.CreateOptions{})
+			assert.NoError(t, err)
+
+			var out bytes.Buffer
+			cmd := XdsStatusCommand(ctx)
+			cmd.SetArgs(c.args)
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			// The fake client cannot talk to the sidecar, so the command is expected to fail after the revision
+			// handling, which is the part under test.
+			_ = cmd.Execute()
+
+			output := out.String()
+			wantWarningMsg := `Pod default/sidecar-pod is injected by control plane revision "canary", ignoring --revision "default"`
+			if !strings.Contains(output, "could not contact sidecar") {
+				t.Fatalf("expected the command to reach the sidecar, got output %q", output)
+			}
+			if gotWarning := strings.Contains(output, wantWarningMsg); gotWarning != c.wantWarning {
+				t.Fatalf("wantWarning=%v, got output %q", c.wantWarning, output)
+			}
 		})
 	}
 }
