@@ -7,7 +7,5 @@ releaseNotes:
     **Fixed** istiod serving another cluster's `kubernetes://` secrets over SDS to proxies whose credential does not identify a cluster, such as certificate-authenticated proxies claiming a different `CLUSTER_ID`.
 securityNotes:
   - |
-    __[GHSA-XXXX-XXXX-XXXX](https://github.com/istio/istio/security/advisories/GHSA-XXXX-XXXX-XXXX)__: In multicluster installations, a certificate, XFCC or OIDC authenticated proxy could claim another cluster's `CLUSTER_ID` and receive that cluster's `kubernetes://` secrets over SDS, bypassing the fix for GHSA-gf6w-6mxv-5fj4.
+    __[GHSA-5fmr-m6jq-h632](https://github.com/istio/istio/security/advisories/GHSA-5fmr-m6jq-h632)__: In multicluster installations, a certificate, XFCC or OIDC authenticated proxy could claim another cluster's `CLUSTER_ID` and receive that cluster's `kubernetes://` secrets over SDS, bypassing the fix for GHSA-gf6w-6mxv-5fj4.
     - CVSS Score: 6.3 [AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:N/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:N/A:N)
-
-    **Credit**: This vulnerability was discovered and reported by Muhammad Umer and `baeseungwon1010` (TODO: confirm second reporter's preferred name).
