@@ -946,8 +946,10 @@ func TestValidateJWKSFormat(t *testing.T) {
 }
 
 func TestJwksBlockedIP(t *testing.T) {
-	// default behavior: link-local and known cloud metadata are blocked; loopback, private, and
-	// public are allowed (private/loopback are opt-in via BLOCKED_CIDRS_IN_JWKS_URIS).
+	// default behavior: link-local, known cloud metadata, and loopback are blocked; private and
+	// public are allowed (private is opt-in via BLOCKED_CIDRS_IN_JWKS_URIS).
+	// TestMain disables the loopback block for the mock-server tests, so restore the default here.
+	pkgtest.SetForTest(t, &features.BlockLoopbackInJWKSURIs, true)
 	cases := []struct {
 		name    string
 		ip      string
@@ -957,7 +959,8 @@ func TestJwksBlockedIP(t *testing.T) {
 		{"link-local v6", "fe80::1", true},
 		{"alibaba metadata cgnat", "100.100.100.200", true},
 		{"aws imds v6", "fd00:ec2::254", true},
-		{"loopback allowed by default", "127.0.0.1", false},
+		{"loopback blocked by default", "127.0.0.1", true},
+		{"loopback v6 blocked by default", "::1", true},
 		{"private allowed by default", "10.0.0.1", false},
 		{"public allowed", "8.8.8.8", false},
 	}
@@ -975,6 +978,14 @@ func TestJwksBlockedIP(t *testing.T) {
 		pkgtest.SetForTest(t, &features.BlockedCIDRsInJWKURIs, []*net.IPNet{cidr})
 		if err := jwksBlockedIP(net.ParseIP("192.168.1.5")); err == nil {
 			t.Errorf("jwksBlockedIP(192.168.1.5) should be blocked by configured CIDR")
+		}
+	})
+
+	// the loopback block can be disabled by operators.
+	t.Run("loopback allowed when block disabled", func(t *testing.T) {
+		pkgtest.SetForTest(t, &features.BlockLoopbackInJWKSURIs, false)
+		if err := jwksBlockedIP(net.ParseIP("127.0.0.1")); err != nil {
+			t.Errorf("jwksBlockedIP(127.0.0.1) with BLOCK_LOOPBACK_IN_JWKS_URIS=false: %v", err)
 		}
 	})
 }
