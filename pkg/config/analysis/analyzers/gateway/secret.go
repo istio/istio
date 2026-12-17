@@ -16,12 +16,14 @@ package gateway
 
 import (
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/credentials/kube"
+	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pilot/pkg/xds"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/analysis"
@@ -82,7 +84,17 @@ func (a *SecretAnalyzer) Analyze(ctx analysis.Context) {
 				continue
 			}
 
-			secret := ctx.Find(gvk.Secret, resource.NewShortOrFullName(gwNs, cn))
+			var secret *resource.Instance
+			gatewayNamespace := gwNs
+			if strings.HasPrefix(cn, credentials.KubernetesGatewaySecretType+"://") {
+				// Gateway API credential names carry the Secret namespace, so the selected Pod namespace does not apply.
+				if sr, err := credentials.ParseResourceName(cn, "", "", ""); err == nil {
+					gatewayNamespace = r.Metadata.FullName.Namespace
+					secret = ctx.Find(gvk.Secret, resource.NewFullName(resource.Namespace(sr.Namespace), resource.LocalName(sr.Name)))
+				}
+			} else {
+				secret = ctx.Find(gvk.Secret, resource.NewShortOrFullName(gwNs, cn))
+			}
 			if secret == nil {
 				m := msg.NewReferencedResourceNotFound(r, "credentialName", cn)
 
@@ -94,7 +106,7 @@ func (a *SecretAnalyzer) Analyze(ctx analysis.Context) {
 				continue
 			}
 			if !isValidSecret(secret) {
-				m := msg.NewInvalidGatewayCredential(r, r.Metadata.FullName.Name.String(), gwNs.String())
+				m := msg.NewInvalidGatewayCredential(r, r.Metadata.FullName.Name.String(), gatewayNamespace.String())
 
 				if line, ok := util.ErrorLine(r, fmt.Sprintf(util.CredentialName, i)); ok {
 					m.Line = line
