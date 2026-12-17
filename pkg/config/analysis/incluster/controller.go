@@ -54,6 +54,8 @@ func NewController(stop <-chan struct{}, rwConfigStore model.ConfigStoreControll
 	ia.AddSource(rwConfigStore)
 
 	// Filter out configs watched by rwConfigStore so we don't watch multiple times
+	all = all.Remove(rwConfigStore.Schemas().All()...)
+	webhooks := all.Intersect(kuberesource.WebhookSchemas())
 	store := crdclient.NewForSchemas(kubeClient,
 		crdclient.Option{
 			Revision:     revision,
@@ -61,9 +63,18 @@ func NewController(stop <-chan struct{}, rwConfigStore model.ConfigStoreControll
 			Identifier:   "analysis-controller",
 			FiltersByGVK: ia.GetFiltersByGVK(),
 		},
-		all.Remove(rwConfigStore.Schemas().All()...))
-
+		all.Remove(webhooks.All()...))
 	ia.AddSource(store)
+
+	// Webhooks of every revision, so the webhook analyzer sees a default revision or tag owned by another revision.
+	webhookStore := crdclient.NewForSchemas(kubeClient,
+		crdclient.Option{
+			DomainSuffix: domainSuffix,
+			Identifier:   "analysis-controller-webhooks",
+			FiltersByGVK: ia.GetFiltersByGVK(),
+		},
+		webhooks)
+	ia.AddSource(webhookStore)
 	kubeClient.RunAndWait(stop)
 	err := ia.Init(stop)
 	if err != nil {

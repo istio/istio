@@ -51,6 +51,9 @@ func (a *Analyzer) Metadata() analysis.Metadata {
 	if !a.SkipServiceCheck {
 		meta.Inputs = append(meta.Inputs, gvk.Service)
 	}
+	if a.CheckDefaultRevision {
+		meta.Inputs = append(meta.Inputs, gvk.ValidatingWebhookConfiguration)
+	}
 	return meta
 }
 
@@ -92,7 +95,7 @@ func (a *Analyzer) Analyze(context analysis.Context) {
 		return true
 	})
 
-	if a.CheckDefaultRevision && len(resources) > 0 && !hasDefaultInjector(webhooks) {
+	if a.CheckDefaultRevision && len(resources) > 0 && !hasDefaultInjector(webhooks) && !hasDefaultValidator(context) {
 		// No resource is at fault for a missing default injector, so the message names none.
 		context.Report(gvk.MutatingWebhookConfiguration, msg.NewNoDefaultRevision(nil))
 	}
@@ -166,6 +169,17 @@ func hasDefaultInjector(webhooks map[string][]v1.MutatingWebhook) bool {
 		}
 	}
 	return false
+}
+
+// hasDefaultValidator reports whether the base chart's defaultRevision webhook exists. Like the tag watcher, istiod
+// treats the revision it names as the default revision.
+func hasDefaultValidator(context analysis.Context) bool {
+	found := false
+	context.ForEach(gvk.ValidatingWebhookConfiguration, func(r *resource.Instance) bool {
+		found = r.Metadata.FullName.Name == "istiod-default-validator"
+		return !found
+	})
+	return found
 }
 
 func isIstioWebhook(wh *v1.MutatingWebhookConfiguration) bool {

@@ -361,7 +361,7 @@ func (sa *IstiodAnalyzer) AddRunningKubeSourceWithRevision(c kubelib.Client, rev
 
 	// Webhooks are read for every revision, so the webhook analyzer can find the default revision or tag even when
 	// another revision is analyzed.
-	revisionless := kuberesource.DefaultExcludedSchemas().Add(collections.MutatingWebhookConfiguration)
+	revisionless := kuberesource.DefaultExcludedSchemas().Union(kuberesource.WebhookSchemas())
 
 	// TODO: are either of these string constants intended to vary?
 	// We gets Istio CRD resources with a specific revision.

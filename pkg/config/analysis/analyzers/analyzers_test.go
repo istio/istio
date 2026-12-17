@@ -831,6 +831,15 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		name: "webhook default revision from validator",
+		inputFiles: []string{
+			"testdata/webhook-no-default-revision.yaml",
+			"testdata/webhook-default-validator.yaml",
+		},
+		analyzer: &webhook.Analyzer{CheckDefaultRevision: true},
+		expected: []message{},
+	},
+	{
 		name: "webhook default tag",
 		inputFiles: []string{
 			"testdata/webhook-default-tag.yaml",
