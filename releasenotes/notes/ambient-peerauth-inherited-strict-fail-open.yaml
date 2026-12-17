@@ -4,12 +4,10 @@ area: security
 issue: []
 releaseNotes:
   - |
-    **Fixed** an mTLS fail-open in ambient mode where a workload could lose `STRICT`
-    enforcement on all ports. When a workload `PeerAuthentication` with an unset
-    top-level mode declared a `PERMISSIVE` or `DISABLE` port under a mesh-wide
-    `STRICT` policy, and the namespace had a `PeerAuthentication` with an unset mode
-    or the mesh-wide policy was written with an empty `selector: {}`, the workload
-    referenced a merged policy that was never generated and the static `STRICT`
-    policy was dropped, so plaintext traffic was accepted on every port.
-    A mesh-wide or namespace-wide `PeerAuthentication` written with an empty
-    `selector: {}` is now treated the same as one with no selector.
+    **Fixed** an mTLS fail-open in ambient mode where a workload could lose `STRICT` enforcement on all ports. When a workload `PeerAuthentication` with an unset top-level mode declared a `PERMISSIVE` or `DISABLE` port under a mesh-wide `STRICT` policy, and the namespace had a `PeerAuthentication` with an unset mode or the mesh-wide policy was written with an empty `selector: {}`, the workload referenced a merged policy that was never generated and the static `STRICT` policy was dropped, so plaintext traffic was accepted on every port. A mesh-wide or namespace-wide `PeerAuthentication` written with an empty `selector: {}` is now treated the same as one with no selector.
+securityNotes:
+  - |
+    __[GHSA-6v6w-3mxm-pq9g](https://github.com/istio/istio/security/advisories/GHSA-6v6w-3mxm-pq9g)__: In ambient mode, a `PeerAuthentication` or `AuthorizationPolicy` written with an empty `selector: {}` was silently not enforced, so traffic those policies should have blocked was accepted (fail open).
+    - CVSS Score: 6.8 [AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:N)
+
+    **Credit**: This vulnerability was discovered and reported by Hüseyin Tunay Çelik (`Tunaycel`).
