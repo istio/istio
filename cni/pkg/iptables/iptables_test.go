@@ -67,7 +67,16 @@ func TestIPv6NotAvailable(t *testing.T) {
 }
 
 func TestIptablesHostRules(t *testing.T) {
-	cases := GetCommonHostTestCases()
+	cases := append(GetCommonHostTestCases(), struct {
+		name   string
+		config func(cfg *config.AmbientConfig)
+	}{
+		name: "hostprobe_kubelet_cgroup",
+		config: func(cfg *config.AmbientConfig) {
+			cfg.RedirectDNS = true
+			cfg.KubeletCgroup = "system.slice/kubelet.service"
+		},
+	})
 
 	for _, tt := range cases {
 		for _, ipv6 := range []bool{false, true} {

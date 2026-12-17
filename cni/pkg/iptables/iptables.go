@@ -601,14 +601,18 @@ func (cfg *IptablesConfigurator) CreateHostRulesForHealthChecks() error {
 	log.Info("configuring host-level iptables rules (healthchecks, etc)")
 	builder := cfg.AppendHostRules()
 	runAsHost := util.RunAsHost
+	execute := cfg.executeCommands
 	if cfg.cfg.KubeletCgroup != "" {
+		// Cgroup matches must be refreshed even when the rule text is unchanged,
+		// so bypass executeCommands' state check and always replace our chain.
 		runAsHost = util.RunAsHostWithCgroup
+		execute = cfg.executeHostCommands
 	}
 
 	log.Info("Adding host netnamespace iptables rules")
 
 	return runAsHost(func() error {
-		if err := cfg.executeHostCommands(log.WithLabels("component", "host"), builder); err != nil {
+		if err := execute(log.WithLabels("component", "host"), builder); err != nil {
 			log.Errorf("failed to add host netnamespace iptables rules: %v", err)
 			return err
 		}
