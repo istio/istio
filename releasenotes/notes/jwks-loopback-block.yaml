@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+releaseNotes:
+  - |
+    **Fixed** istiod fetching `RequestAuthentication` `jwksUri` targets that resolve to a loopback
+    address. istiod fetches JWKS server-side, so a loopback `jwksUri` could reach endpoints on the
+    istiod pod that trust localhost callers, such as istiod's own debug endpoints. Loopback
+    addresses are now blocked at the dial level by default; set `BLOCK_LOOPBACK_IN_JWKS_URIS=false`
+    to restore the previous behavior. Private ranges remain reachable and can be blocked with
+    `BLOCKED_CIDRS_IN_JWKS_URIS`.
+
+    **Credit**: This issue was reported by Kai Martin (`kg3n`).
