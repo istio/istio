@@ -152,7 +152,8 @@ func parseAndValidateDebugRequest(proxy *model.Proxy, w *model.WatchedResource, 
 	}
 	debugType := u.Path
 	identity := proxy.VerifiedIdentity
-	if features.EnableDebugEndpointAuth && identity.Namespace != dg.SystemNamespace && !features.DebugEndpointAuthAllowedNamespaces.Contains(identity.Namespace) {
+	allowed := features.EnableDebugEndpointAuth && features.DebugEndpointAuthAllowedNamespaces.Contains(identity.Namespace)
+	if identity.Namespace != dg.SystemNamespace && !allowed {
 		if _, ok := activeNamespaceDebuggers[debugType]; !ok {
 			return "", status.Errorf(codes.PermissionDenied, "the debug info is not available for current identity: %q", identity)
 		}
