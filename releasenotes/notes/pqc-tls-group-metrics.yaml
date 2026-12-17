@@ -1,0 +1,17 @@
+apiVersion: release-notes/v2
+kind: feature
+area: telemetry
+issue:
+  - 63300
+releaseNotes:
+  - |
+    **Added** the `pilot_tls_connections` metric, with `tls_group`, `tls_version` and `resumed` labels,
+    for live istio-agent and ztunnel xDS and CA connections to istiod.
+  - |
+    **Added** the `connection_tls_group` label (e.g. `X25519MLKEM768`) to Istio standard metrics from Envoy
+    (sidecars, gateways and waypoints) and ztunnel.
+  - |
+    **Added** the `upstream_tls_group` label to waypoint metrics for TLS origination (e.g. egress).
+  - |
+    **Added** the listener `ssl.curves.<group>` Envoy stats to the default stats of ingress and egress
+    gateway pods and ambient east-west gateway pods.

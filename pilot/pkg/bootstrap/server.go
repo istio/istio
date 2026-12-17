@@ -79,6 +79,7 @@ import (
 	"istio.io/istio/pkg/network"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/tlsinfo"
 	"istio.io/istio/pkg/util/sets"
 	xdspkg "istio.io/istio/pkg/xds"
 	"istio.io/istio/security/pkg/pki/ca"
@@ -845,7 +846,7 @@ func (s *Server) newSecureGrpcServer(args *PilotArgs, trustDomain string) (*grpc
 		grpcprom.UnaryServerInterceptor,
 	}
 	opts := istiogrpc.ServerOptions(args.KeepaliveOptions, xdspkg.RecordRecvSize, interceptors...)
-	opts = append(opts, grpc.Creds(tlsCreds))
+	opts = append(opts, grpc.Creds(tlsCreds), grpc.StatsHandler(tlsinfo.GRPCStatsHandler()))
 
 	secureGrpcServer := grpc.NewServer(opts...)
 	s.XDSServer.Register(secureGrpcServer)

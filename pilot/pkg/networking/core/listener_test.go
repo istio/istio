@@ -401,36 +401,49 @@ func TestBuildListener_FactoryKey(t *testing.T) {
 	test.SetForTest(t, &features.EnableHBONESend, true)
 	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
 	test.SetForTest(t, &features.EnableAmbientWaypointMultiNetwork, true)
-	cg := NewConfigGenTest(t, TestOptions{})
 
-	waypoint := cg.SetupProxy(&model.Proxy{
-		Type:            model.Waypoint,
-		ConfigNamespace: "not-default",
-		Labels: map[string]string{
-			label.GatewayManaged.Name: constants.ManagedGatewayMeshControllerLabel,
-		},
-	})
-	expectedCounts := map[string]int{
-		"connect_terminate":       3,
-		"inner_connect_originate": 1,
+	// io.istio.tls_group is only set for proxies that support %DOWNSTREAM_TLS_GROUP% (1.31+)
+	cases := []struct {
+		version          string
+		connectTerminate int
+	}{
+		{version: "1.30.0", connectTerminate: 3},
+		{version: "1.31.0", connectTerminate: 4},
 	}
-	listeners := cg.Listeners(waypoint)
+	for _, tt := range cases {
+		t.Run(tt.version, func(t *testing.T) {
+			cg := NewConfigGenTest(t, TestOptions{})
+			waypoint := cg.SetupProxy(&model.Proxy{
+				Type:            model.Waypoint,
+				ConfigNamespace: "not-default",
+				Labels: map[string]string{
+					label.GatewayManaged.Name: constants.ManagedGatewayMeshControllerLabel,
+				},
+				Metadata: &model.NodeMetadata{IstioVersion: tt.version},
+			})
+			expectedCounts := map[string]int{
+				"connect_terminate":       tt.connectTerminate,
+				"inner_connect_originate": 1,
+			}
+			listeners := cg.Listeners(waypoint)
 
-	if len(listeners) == 0 {
-		t.Fatal("missing listeners")
-	}
-	names := sets.String{}
-	for _, l := range listeners {
-		names.Insert(l.Name)
-		count := expectedCounts[l.Name]
-		text := l.String()
-		assert.Equal(t, strings.Count(text, `factory_key:"istio.hashable_string"`), count)
-	}
+			if len(listeners) == 0 {
+				t.Fatal("missing listeners")
+			}
+			names := sets.String{}
+			for _, l := range listeners {
+				names.Insert(l.Name)
+				count := expectedCounts[l.Name]
+				text := l.String()
+				assert.Equal(t, strings.Count(text, `factory_key:"istio.hashable_string"`), count)
+			}
 
-	for k := range expectedCounts {
-		if !names.Contains(k) {
-			t.Errorf("no listener for count, %s", k)
-		}
+			for k := range expectedCounts {
+				if !names.Contains(k) {
+					t.Errorf("no listener for count, %s", k)
+				}
+			}
+		})
 	}
 }
 

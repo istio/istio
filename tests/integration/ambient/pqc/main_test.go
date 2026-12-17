@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/api/label"
+	"istio.io/istio/istioctl/pkg/util"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/http/headers"
 	echot "istio.io/istio/pkg/test/echo"
@@ -43,6 +44,7 @@ import (
 	"istio.io/istio/pkg/test/framework/resource"
 	"istio.io/istio/pkg/test/framework/resource/config/apply"
 	"istio.io/istio/pkg/test/util/file"
+	pqcutil "istio.io/istio/tests/integration/security/pqc/util"
 	ingressutil "istio.io/istio/tests/integration/security/sds_ingress/util"
 	"istio.io/istio/tests/integration/security/util/cert"
 )
@@ -424,6 +426,12 @@ spec:
 							return nil
 						}),
 					),
+				})
+
+				// downstream HBONE group and upstream TLS origination group on the same series
+				t.NewSubTest("waypoint metrics carry the TLS groups").Run(func(t framework.TestContext) {
+					pqcutil.WaitForStats(t, egressNamespace.Name(), "gateway.networking.k8s.io/gateway-name=egress-gateway",
+						util.DefaultProxyAdminPort, "stats/prometheus", waypointRequests.Match)
 				})
 			})
 		})

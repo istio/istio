@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"istio.io/api/annotation"
+	"istio.io/api/label"
 	meshAPI "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/util/network"
@@ -69,6 +70,10 @@ const (
 
 	// required for metrics based on stat_prefix in virtual service.
 	requiredEnvoyStatsMatcherInclusionRegexes = `vhost\..*\.route\..*`
+
+	// required on gateways for the TLS key exchange group of downstream (e.g. external client) connections.
+	// Listener scoped only: cluster scoped ssl stats are too numerous.
+	gatewayEnvoyStatsMatcherInclusionRegexes = `listener\..*\.ssl\.curves\..*`
 
 	// Prefixes of V2 metrics.
 	// "reporter" prefix is for istio standard metrics.
@@ -243,7 +248,7 @@ func substituteValues(patterns []string, varName string, values []string) []stri
 	return ret
 }
 
-func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
+func getStatsOptions(meta *model.BootstrapNodeMetadata, gateway bool) []option.Instance {
 	nodeIPs := meta.InstanceIPs
 	config := meta.ProxyConfig
 
@@ -296,6 +301,10 @@ func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
 	if meta.ExitOnZeroActiveConnections {
 		inclusionSuffixes = requiredEnvoyStatsMatcherInclusionSuffixes
 	}
+	inclusionRegexes := requiredEnvoyStatsMatcherInclusionRegexes
+	if gateway {
+		inclusionRegexes += "," + gatewayEnvoyStatsMatcherInclusionRegexes
+	}
 
 	var buckets []option.HistogramBucket
 	if bucketsAnno, ok := meta.Annotations[annotation.SidecarStatsHistogramBuckets.Name]; ok {
@@ -318,7 +327,7 @@ func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
 			requiredEnvoyStatsMatcherInclusionPrefixes, proxyConfigPrefixes)),
 		option.EnvoyStatsMatcherInclusionSuffix(parseOption(suffixAnno,
 			inclusionSuffixes, proxyConfigSuffixes)),
-		option.EnvoyStatsMatcherInclusionRegexp(parseOption(RegexAnno, requiredEnvoyStatsMatcherInclusionRegexes, proxyConfigRegexps)),
+		option.EnvoyStatsMatcherInclusionRegexp(parseOption(RegexAnno, inclusionRegexes, proxyConfigRegexps)),
 		option.EnvoyExtraStatTags(extraStatTags),
 		option.EnvoyHistogramBuckets(buckets),
 	}
@@ -348,6 +357,16 @@ func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
 	return options
 }
 
+// isGatewayNode reports if the proxy is a gateway: a router, or a managed ambient east-west gateway (which runs as a
+// waypoint)
+func isGatewayNode(node *model.Node) bool {
+	if strings.HasPrefix(node.ID, "router~") {
+		return true
+	}
+	return strings.HasPrefix(node.ID, "waypoint~") &&
+		node.Metadata.Labels[label.GatewayManaged.Name] == constants.ManagedGatewayEastWestControllerLabel
+}
+
 func lightstepAccessTokenFile(config string) string {
 	return path.Join(config, lightstepAccessTokenBase)
 }
@@ -356,7 +375,7 @@ func getNodeMetadataOptions(node *model.Node, policy string) []option.Instance {
 	// Add locality options.
 	opts := getLocalityOptions(node.Locality)
 
-	opts = append(opts, getStatsOptions(node.Metadata)...)
+	opts = append(opts, getStatsOptions(node.Metadata, isGatewayNode(node))...)
 
 	opts = append(opts,
 		option.NodeMetadata(node.Metadata, node.RawMetadata),

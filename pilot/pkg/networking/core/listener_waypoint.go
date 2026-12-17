@@ -287,7 +287,11 @@ func (lb *ListenerBuilder) buildHCMConnectTerminateChain(routes []*route.Route) 
 		// If we put them as a network filter, we get poor logs and cannot return an error at the CONNECT level
 		filters = authzBuilder.BuildTCPRulesAsHTTPFilter()
 	}
-	filters = append(filters, xdsfilters.GenerateWaypointDownstreamMetadataFilter(), xdsfilters.ConnectAuthorityFilter)
+	connectAuthority := xdsfilters.ConnectAuthorityFilter
+	if tlsGroupSupported(lb.node) {
+		connectAuthority = xdsfilters.ConnectAuthorityFilterWithTLSGroup
+	}
+	filters = append(filters, xdsfilters.GenerateWaypointDownstreamMetadataFilter(), connectAuthority)
 
 	// This filter checks whether the request went through a waypoint already and thefore whether L7 policies have
 	// been applied already. We put that information into filter state for later use when we decide whether to
@@ -1437,4 +1441,13 @@ func (lb *ListenerBuilder) globalServiceVIPs(svc *model.Service) []string {
 		addresses = netutil.FilterAddressesByIPFamily(addresses, lb.node.SupportsIPv4(), lb.node.SupportsIPv6())
 	}
 	return addresses
+}
+
+// tlsGroupSupported reports if the proxy supports %DOWNSTREAM_TLS_GROUP% (Envoy 1.39, Istio 1.31). Older Envoys
+// reject the operator, so a missing or unparseable version (which parses to MaxIstioVersion) is not supported.
+func tlsGroupSupported(proxy *model.Proxy) bool {
+	if proxy == nil || proxy.IstioVersion == nil || *proxy.IstioVersion == *model.MaxIstioVersion {
+		return false
+	}
+	return proxy.VersionGreaterOrEqual(&model.IstioVersion{Major: 1, Minor: 31})
 }

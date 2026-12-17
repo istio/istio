@@ -42,6 +42,8 @@ import (
 	previoushost "github.com/envoyproxy/go-control-plane/envoy/extensions/retry/host/previous_hosts/v3"
 	resourcedetectors "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
 	rawbuffer "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -80,6 +82,11 @@ const (
 	// Authority Key is another filter state key where we store :authority. Because this is not a
 	// well-known filter state key, we can store non-IP address :authorities in here
 	AuthorityFilterStateKey = "io.istio.connect_authority"
+
+	// TLSGroupFilterStateKey is a filter state key where we store the TLS key exchange group of the outer HBONE
+	// connection, so the istio_stats filter on the internal listener can report it as the connection_tls_group
+	// label (e.g. X25519MLKEM768).
+	TLSGroupFilterStateKey = "io.istio.tls_group"
 
 	// RequestSourceFilterStateKey is a filter state key where we store the value of x-istio-source header
 	// for incoming HBONE connections. This header when set to waypoint indicates that request has been processed
@@ -417,6 +424,15 @@ var (
 					sharedFilterStateValue("io.istio.peer_principal", "istio.hashable_string", "%DOWNSTREAM_PEER_URI_SAN%"),
 				},
 			}),
+		},
+	}
+
+	// ConnectAuthorityFilterWithTLSGroup is ConnectAuthorityFilter that also stores the TLS key exchange group of the
+	// HBONE connection. Only for proxies that support %DOWNSTREAM_TLS_GROUP% (Istio 1.31+).
+	ConnectAuthorityFilterWithTLSGroup = &hcm.HttpFilter{
+		Name: ConnectAuthorityFilter.Name,
+		ConfigType: &hcm.HttpFilter_TypedConfig{
+			TypedConfig: protoconv.MessageToAny(withTLSGroup(ConnectAuthorityFilter.GetTypedConfig())),
 		},
 	}
 
@@ -811,4 +827,18 @@ func sharedFilterStateValue(key, factoryKey, format string) *sfsvalue.FilterStat
 		},
 		SharedWithUpstream: sfsvalue.FilterStateValue_ONCE,
 	}
+}
+
+// withTLSGroup returns a copy of an HTTP set_filter_state config with the TLS group value appended
+func withTLSGroup(config *anypb.Any) proto.Message {
+	value := sharedFilterStateValue(TLSGroupFilterStateKey, "istio.hashable_string", "%DOWNSTREAM_TLS_GROUP%")
+	// leave the key unset when there is no group (instead of "-") so istio_stats falls back to unknown
+	value.SkipIfEmpty = true
+	value.GetFormatString().OmitEmptyValues = true
+	cfg := &sfs.Config{}
+	if err := config.UnmarshalTo(cfg); err != nil {
+		panic(err)
+	}
+	cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, value)
+	return cfg
 }
