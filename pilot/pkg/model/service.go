@@ -451,7 +451,7 @@ type WorkloadInstance struct {
 func (instance *WorkloadInstance) ResourceName() string {
 	name := instance.Kind.String() + "/" + instance.Namespace + "/" + instance.Name
 	// Different clusters can have workloads with the same kind, namespace and name.
-	if instance.Endpoint != nil && instance.Endpoint.Locality.ClusterID != "" {
+	if instance.Kind == PodKind && instance.Endpoint != nil && instance.Endpoint.Locality.ClusterID != "" {
 		name += "/" + instance.Endpoint.Locality.ClusterID.String()
 	}
 	return name
