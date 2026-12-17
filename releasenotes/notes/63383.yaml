@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+
+issue:
+  - 63383
+
+releaseNotes:
+  - |
+    **Added** experimental support for combining workload, namespace and mesh
+    `Sidecar` settings. Workloads can inherit shared settings and add their own
+    service imports. To enable this feature, set `PILOT_SIDECAR_MERGE_STRATEGY=Merge`
+    on istiod. By default, Istio continues to select a single `Sidecar`.

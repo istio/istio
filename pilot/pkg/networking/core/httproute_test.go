@@ -28,6 +28,7 @@ import (
 	cookiev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/cookie/v3"
 	headerv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/header/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/type/http/v3"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/apimachinery/pkg/types"
@@ -3031,5 +3032,108 @@ spec:
 				}
 			})
 		}
+	}
+}
+
+func TestMergedSidecarRoutes(t *testing.T) {
+	test.SetForTest(t, &features.SidecarMergeStrategy, "Merge")
+	opts := TestOptions{
+		Services: []*model.Service{
+			buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "reviews", 80),
+			buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 80),
+			buildHTTPService("payments.example.com", visibility.Public, "10.0.0.3", "payments", 80),
+			buildHTTPService("blocked.example.com", visibility.Public, "10.0.0.5", "payments", 80),
+			buildHTTPService("other.example.com", visibility.Public, "10.0.0.4", "other", 80),
+		},
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: mesh
+  namespace: istio-system
+spec:
+  egress:
+    - hosts:
+        - "./*"
+        - "~payments/blocked.example.com"
+  outboundTrafficPolicy:
+    mode: ALLOW_ANY
+    egressProxy:
+      host: mesh-proxy.istio-system.svc.cluster.local
+      subset: v1
+      port:
+        number: 8080
+---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: namespace
+  namespace: reviews
+spec:
+  egress:
+    - hosts:
+        - "shared/*"
+  outboundTrafficPolicy:
+    mode: REGISTRY_ONLY
+---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: workload
+  namespace: reviews
+spec:
+  workloadSelector:
+    labels:
+      app: reviews
+  egress:
+    - hosts:
+        - "payments/payments.example.com"
+        - "payments/blocked.example.com"
+  outboundTrafficPolicy:
+    mode: ALLOW_ANY
+{{if .}}    egressProxy:
+      host: workload-proxy.reviews.svc.cluster.local
+      port:
+        number: 9090
+{{end}}`,
+	}
+	for _, tt := range []struct {
+		name        string
+		override    bool
+		wantCluster string
+	}{
+		{"explicit workload proxy", true, "outbound|9090||workload-proxy.reviews.svc.cluster.local"},
+		{"inherit mesh proxy across registry only namespace", false, "outbound|8080|v1|mesh-proxy.istio-system.svc.cluster.local"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts.ConfigTemplateInput = tt.override
+			cg := NewConfigGenTest(t, opts)
+			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": "reviews"}})
+			vo := xdstest.ExtractListener(model.VirtualOutboundListenerName, cg.Listeners(proxy))
+			chain := xdstest.ExtractFilterChain(model.VirtualOutboundCatchAllTCPFilterChainName, vo)
+			require.Equal(t, tt.wantCluster, xdstest.ExtractTCPProxy(t, chain).GetCluster())
+
+			var httpCluster string
+			routes := sets.New[string]()
+			for _, rc := range cg.Routes(proxy) {
+				if rc.Name == "80" {
+					xdstest.ValidateRouteConfiguration(t, rc)
+					for _, vh := range rc.VirtualHosts {
+						routes.Insert(vh.Name)
+						if len(vh.Domains) == 1 && vh.Domains[0] == "*" {
+							httpCluster = vh.Routes[0].GetRoute().GetCluster()
+						}
+					}
+				}
+			}
+			require.Equal(t, tt.wantCluster, httpCluster)
+			// The mesh "./*" resolves in reviews, and its exclusion wins over the workload import.
+			for _, name := range []string{"app", "shared", "payments", "other", "blocked"} {
+				want := name != "other" && name != "blocked"
+				hostname := name + ".example.com"
+				require.Equal(t, want, routes.Contains(hostname+":80"), hostname)
+				require.Equal(t, want, proxy.SidecarScope.GetService(host.Name(hostname)) != nil, hostname)
+			}
+		})
 	}
 }

@@ -157,8 +157,10 @@ type SidecarScope struct {
 	// This is the namespace where the sidecar takes effect,
 	// maybe different from the ns where sidecar resides if sidecar is in root ns.
 	Namespace string
-	// The cr itself. Can be nil if we are constructing the default
-	// sidecar scope
+	// Keep the source selector separate from the effective merged configuration.
+	workloadSelector labels.Instance
+
+	// Sidecar is nil for the built-in default scope.
 	Sidecar *networking.Sidecar
 
 	// Version this sidecar was computed for
@@ -374,6 +376,7 @@ func convertToSidecarScope(ps *PushContext, sidecarConfig *config.Config, config
 	if sidecarConfig != nil {
 		sidecar = sidecarConfig.Spec.(*networking.Sidecar)
 		out.Sidecar = sidecar
+		out.workloadSelector = sidecar.GetWorkloadSelector().GetLabels()
 		out.Name = sidecarConfig.Name
 		out.AddConfigDependencies(ConfigKey{
 			Kind:      kind.Sidecar,
