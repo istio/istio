@@ -446,10 +446,12 @@ status:
       reason: ResolvedRefs
       status: "True"
       type: ResolvedRefs
-    name: passthrough
+    name: terminate
     supportedKinds:
     - group: gateway.networking.k8s.io
-      kind: TLSRoute
+      kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway

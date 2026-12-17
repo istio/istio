@@ -224,14 +224,17 @@ spec:
     type: Hostname
   gatewayClassName: istio
   listeners:
-  - name: passthrough
+  - name: terminate
+    hostname: "sigalg.example"
     port: 34000
-    protocol: TLS
+    protocol: HTTPS
     allowedRoutes:
       namespaces:
         from: All
     tls:
-      mode: Passthrough
+      mode: Terminate
+      certificateRefs:
+      - name: my-cert-http
       options:
         gateway.istio.io/tls-signature-algorithms: "ecdsa_secp521r1_sha512, bad, ecdsa_secp256r1_sha256"
 ---
