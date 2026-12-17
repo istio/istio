@@ -166,7 +166,7 @@ func NewAgwController(
 		cluster:        options.ClusterID,
 		revision:       options.Revision,
 		istioNamespace: options.SystemNamespace,
-		status:         &status.StatusCollections{},
+		status:         status.NewStatusCollections(tw, stop),
 		tagWatcher:     krt.NewRecomputeProtected(tw, false, opts.WithName("tagWatcher")...),
 		waitForCRD:     waitForCRD,
 		gatewayContext: krt.NewRecomputeProtected(atomic.NewPointer[gatewaycommon.GatewayContext](nil), false, opts.WithName("gatewayContext")...),
@@ -262,7 +262,7 @@ func (c *Controller) buildResourceCollections(opts krt.OptionsBuilder) {
 	}, opts.WithName("AgentgatewayGatewayClasses")...)
 
 	gatewayClassStatus, gatewayClasses := gatewaycommon.GatewayClassesCollection(agwGatewayClasses, opts)
-	status.RegisterStatus(c.status, gatewayClassStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, gatewayClassStatus, GetStatus)
 
 	referenceGrants := gatewaycommon.BuildReferenceGrants(gatewaycommon.ReferenceGrantsCollection(c.inputs.ReferenceGrants, opts))
 	gatewayListenerConflicts := gatewaycommon.GatewayListenerConflictCollection(
@@ -334,15 +334,15 @@ func (c *Controller) buildResourceCollections(opts krt.OptionsBuilder) {
 		DomainSuffix:       c.domainSuffix,
 	}
 	backendTLSStatus, backendTLSPolicies := BackendTLSPolicyCollection(backendTLSInputs, opts)
-	status.RegisterStatus(c.status, backendTLSStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, backendTLSStatus, GetStatus)
 
 	agwResources, routeAttachments := c.buildAgwResources(gateways, referenceGrants, inferencePolicies, backendTLSPolicies, waypointBindings, opts)
 
 	gatewayFinalStatus := c.buildFinalGatewayStatus(gatewayInitialStatus, routeAttachments, opts)
-	status.RegisterStatus(c.status, gatewayFinalStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, gatewayFinalStatus, GetStatus)
 
 	listenerSetFinalStatus := c.buildFinalListenerSetStatus(gateways, listenerSetIntialStatus, routeAttachments, opts)
-	status.RegisterStatus(c.status, listenerSetFinalStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, listenerSetFinalStatus, GetStatus)
 
 	httpRoutesByInferencePool := krt.NewIndex(c.inputs.HTTPRoutes, "inferencepool-route", indexHTTPRouteByInferencePool)
 	inferencePoolStatus, _ := InferencePoolCollection(
@@ -354,7 +354,7 @@ func (c *Controller) buildResourceCollections(opts krt.OptionsBuilder) {
 		opts,
 	)
 	if features.EnableGatewayAPIInferenceExtension {
-		status.RegisterStatus(c.status, inferencePoolStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+		status.RegisterStatus(c.status, inferencePoolStatus, GetStatus)
 	}
 
 	// TODO(jaellio): Source addresses from the ambientindex so the agentgateway proxies get the same
@@ -774,7 +774,6 @@ func (c *Controller) buildAgwResources(
 		c.inputs.TCPRoutes,
 		c.inputs.TLSRoutes,
 		routeInputs,
-		c.tagWatcher,
 		opts,
 	)
 
