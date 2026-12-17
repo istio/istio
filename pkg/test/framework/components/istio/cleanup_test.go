@@ -31,8 +31,10 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/framework/components/cluster"
 	"istio.io/istio/pkg/test/framework/resource"
+	"istio.io/istio/pkg/test/util/assert"
 )
 
 // dumpTestCluster is a fake primary cluster. It has no kubeconfig file and no port forwarding, so
@@ -42,9 +44,16 @@ type dumpTestCluster struct {
 	cluster.Topology
 	// logDelay is how long a container log download takes.
 	logDelay time.Duration
+	// listDelay is how long a pod listing takes.
+	listDelay time.Duration
 }
 
 func (c *dumpTestCluster) String() string { return c.Topology.String() }
+
+func (c *dumpTestCluster) PodsForSelector(ctx context.Context, namespace string, selectors ...string) (*corev1.PodList, error) {
+	time.Sleep(c.listDelay)
+	return c.CLIClient.PodsForSelector(ctx, namespace, selectors...)
+}
 
 func (c *dumpTestCluster) PodLogs(ctx context.Context, name, namespace, container string, previous bool) (string, error) {
 	time.Sleep(c.logDelay)
@@ -143,6 +152,49 @@ func TestDumpWritesStateBeforeReturning(t *testing.T) {
 				if len(files) != 1 {
 					t.Errorf("expected %s of %s to be written when Dump returns, found %v", name, tt.want, files)
 				}
+			}
+		})
+	}
+}
+
+func TestDumpWaitIsBounded(t *testing.T) {
+	cases := []struct {
+		name    string
+		timeout time.Duration
+		// listDelay is how long the pod listings take.
+		listDelay time.Duration
+		// minTook is the least time Dump must take.
+		minTook time.Duration
+	}{
+		// A dump that finishes is not waited for any longer.
+		{name: "dump finishes", timeout: time.Hour},
+		// A pod listing that does not return while the test runs is waited for until the timeout.
+		{name: "pod listing hangs", timeout: 500 * time.Millisecond, listDelay: time.Hour, minTook: 500 * time.Millisecond},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &dumpTimeout, tt.timeout)
+			all := cluster.Map{}
+			c := &dumpTestCluster{
+				CLIClient: kube.NewFakeClient(&corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "istiod", Namespace: "istio-system"},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "discovery"}}},
+				}),
+				Topology:  cluster.NewTopology(cluster.Config{Name: "cluster-0", PrimaryClusterName: "cluster-0", ConfigClusterName: "cluster-0"}, all),
+				listDelay: tt.listDelay,
+			}
+			all["cluster-0"] = c
+			ctx := &dumpTestContext{dir: t.TempDir(), clusters: cluster.Clusters{c}}
+			i := &istioImpl{cfg: Config{SystemNamespace: "istio-system"}}
+
+			took := make(chan time.Duration, 1)
+			go func() {
+				start := time.Now()
+				i.Dump(ctx)
+				took <- time.Since(start)
+			}()
+			if d := assert.ChannelHasItem(t, took); d < tt.minTook {
+				t.Fatalf("Dump returned after %v, before its %v timeout", d, tt.timeout)
 			}
 		})
 	}
