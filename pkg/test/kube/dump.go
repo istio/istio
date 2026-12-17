@@ -110,16 +110,16 @@ func DumpWebhooks(ctx resource.Context, workDir string) {
 		mwhs, err := c.Kube().AdmissionregistrationV1().MutatingWebhookConfigurations().List(context.TODO(), metav1.ListOptions{})
 		if err != nil {
 			scopes.Framework.Warnf("Error getting mutating webhook configurations for cluster %s: %v", c.Name(), err)
-			continue
-		}
-		for _, mwh := range mwhs.Items {
-			errG.Go(func() error {
-				out, err := yaml.Marshal(mwh)
-				if err != nil {
-					return err
-				}
-				return os.WriteFile(outputPath(workDir, c, mwh.Name, "mutatingwebhook.yaml"), out, os.ModePerm)
-			})
+		} else {
+			for _, mwh := range mwhs.Items {
+				errG.Go(func() error {
+					out, err := yaml.Marshal(mwh)
+					if err != nil {
+						return err
+					}
+					return os.WriteFile(outputPath(workDir, c, mwh.Name, "mutatingwebhook.yaml"), out, os.ModePerm)
+				})
+			}
 		}
 		vwhs, err := c.Kube().AdmissionregistrationV1().ValidatingWebhookConfigurations().List(context.TODO(), metav1.ListOptions{})
 		if err != nil {

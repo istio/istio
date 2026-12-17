@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,7 +40,7 @@ type dumpTestCluster struct {
 
 func (c *dumpTestCluster) String() string { return c.Topology.String() }
 
-// dumpTestContext implements the parts of resource.Context that DumpDeployments uses.
+// dumpTestContext implements the parts of resource.Context that DumpDeployments and DumpWebhooks use.
 type dumpTestContext struct {
 	resource.Context
 	clusters cluster.Clusters
@@ -85,5 +86,29 @@ func TestDumpDeploymentsListingFailure(t *testing.T) {
 				t.Fatalf("expected the deployment of %s to be written when DumpDeployments returns: %v", tt.want, err)
 			}
 		})
+	}
+}
+
+func TestDumpWebhooksMutatingListingFailure(t *testing.T) {
+	all := cluster.Map{}
+	client := kube.NewFakeClient(
+		&admissionv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "istio-sidecar-injector"}},
+		&admissionv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "istio-validator"}},
+	)
+	client.Kube().(*fake.Clientset).PrependReactor("list", "mutatingwebhookconfigurations",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("connection refused")
+		})
+	c := &dumpTestCluster{
+		CLIClient: client,
+		Topology:  cluster.NewTopology(cluster.Config{Name: "cluster-0", PrimaryClusterName: "cluster-0", ConfigClusterName: "cluster-0"}, all),
+	}
+	all["cluster-0"] = c
+	dir := t.TempDir()
+
+	DumpWebhooks(&dumpTestContext{clusters: cluster.Clusters{c}}, dir)
+
+	if _, err := os.Stat(filepath.Join(dir, "primary-0", "istio-validator_validatingwebhook.yaml")); err != nil {
+		t.Fatalf("expected the validating webhook to be written when only the mutating webhook listing fails: %v", err)
 	}
 }
