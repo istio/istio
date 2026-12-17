@@ -37,6 +37,17 @@ MOUNT_DEST="${MOUNT_DEST:-/work}"
 read -ra DOCKER_RUN_OPTIONS <<< "${DOCKER_RUN_OPTIONS:-}"
 
 [[ -t 0 ]] && DOCKER_RUN_OPTIONS+=("-it")
+
+DOCKER_SOCKET_HOST="${DOCKER_SOCKET_HOST:-unix:///var/run/docker.sock}"
+
+# On macOS, the Docker socket's group is often in a VM rather than the host's /etc/group.
+if [[ ${UID} -ne 0 && -z "${DOCKER_GID}" && "${LOCAL_OS}" == Darwin && "${DOCKER_SOCKET_HOST}" == unix://* ]]; then
+    # shellcheck disable=SC2086
+    DOCKER_GID=$("${CONTAINER_CLI}" run --rm --entrypoint stat \
+        ${DOCKER_SOCKET_MOUNT:--v /var/run/docker.sock:/var/run/docker.sock} \
+        "${IMG}" -c %g "${DOCKER_SOCKET_HOST#unix://}")
+fi
+
 [[ ${UID} -ne 0 ]] && DOCKER_RUN_OPTIONS+=(-u "${UID}:${DOCKER_GID}")
 
 selinux_relabel() {
@@ -91,7 +102,7 @@ selinux_relabel() {
     --cap-add=SYS_ADMIN \
     $(if selinuxenabled 2>/dev/null; then printf -- "--tmpfs /tmp"; fi) \
     $(selinux_relabel ${DOCKER_SOCKET_MOUNT:--v /var/run/docker.sock:/var/run/docker.sock}) \
-    -e DOCKER_HOST=${DOCKER_SOCKET_HOST:-unix:///var/run/docker.sock} \
+    -e "DOCKER_HOST=${DOCKER_SOCKET_HOST}" \
     $CONTAINER_OPTIONS \
     --env-file <(env | grep -v ${ENV_BLOCKLIST}) \
     -e IN_BUILD_CONTAINER=1 \
