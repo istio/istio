@@ -451,6 +451,22 @@ func TestDebugProxyNamespaceRestriction(t *testing.T) {
 	}
 }
 
+func TestDebugProxyNamespaceRestrictionAllowlist(t *testing.T) {
+	test.SetForTest(t, &features.EnableDebugEndpointAuth, true)
+	test.SetForTest(t, &features.DebugEndpointAuthAllowedNamespaces, sets.New("allowed-ns"))
+	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{})
+	ads := s.ConnectADS().WithID("sidecar~10.0.0.1~test.production~production.svc.cluster.local")
+	ads.RequestResponseAck(t, &discovery.DiscoveryRequest{TypeUrl: v3.ClusterType})
+
+	for callerNS, want := range map[string]int{"allowed-ns": 200, "staging": 404} {
+		req, _ := http.NewRequest(http.MethodGet, "/debug/config_dump?proxyID=test.production", nil)
+		req = req.WithContext(context.WithValue(req.Context(), xds.CallerNamespaceKey{}, callerNS))
+		rr := httptest.NewRecorder()
+		http.HandlerFunc(s.Discovery.ConfigDump).ServeHTTP(rr, req)
+		assert.Equal(t, rr.Code, want, "caller namespace "+callerNS)
+	}
+}
+
 func TestConfigDumpExactProxyID(t *testing.T) {
 	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{})
 	s.ConnectADS().WithID("sidecar~10.0.0.1~bar-7d9f8b-x2k9q.default~default.svc.cluster.local").
