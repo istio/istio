@@ -51,49 +51,37 @@ func TestPluggedInCACRL(t *testing.T) {
 			client.CallOrFail(t, opts)
 			t.Logf("initial mTLS call succeeded")
 
-			// Revoke the intermediate certificate in each primary cluster where istiod runs and watches the cacerts secret
-			for _, c := range t.AllClusters().Primaries() {
-				certBundle.RevokeOwnIntermediate(t, c)
-				// wait for the CRL ConfigMap to be updated
-				util.WaitForCRLUpdate(
-					t,
-					[]string{
-						clientNS.Name(),
-						serverNS.Name(),
-					},
-					certBundle.Bundle(c),
-					client,
-					server,
-				)
+			// Revoke every primary's intermediate certificate in each primary cluster where istiod runs and watches the
+			// cacerts secret, so calls fail whichever cluster serves them
+			primaries := t.AllClusters().Primaries()
+			var bundles []*util.IABundle
+			for _, c := range primaries {
+				certBundle.RevokeIntermediates(t, c, primaries...)
+				bundles = append(bundles, certBundle.Bundle(c))
 			}
+			// wait for the CRL ConfigMap to be updated
+			util.WaitForCRLUpdate(t, []string{clientNS.Name(), serverNS.Name()}, bundles, apps.All.Instances()...)
 
 			// after CRL update, the call should fail
 			opts.Check = check.Error()
 			t.Logf("testing mTLS call after CRL update, expecting failure")
 			retry.UntilSuccessOrFail(t, func() error {
-				client.CallOrFail(t, opts)
-				return nil
+				_, err := client.Call(opts)
+				return err
 			})
 
 			// removing CRL
+			bundles = bundles[:0]
 			for _, c := range t.AllClusters().Primaries() {
 				certBundle.RemoveCRL(t, c)
-				// wait for the CRL ConfigMap to be updated
-				util.WaitForCRLUpdate(
-					t,
-					[]string{
-						clientNS.Name(),
-						serverNS.Name(),
-					},
-					certBundle.Bundle(c),
-					client,
-					server,
-				)
+				bundles = append(bundles, certBundle.Bundle(c))
 			}
+			// wait for the CRL ConfigMap to be updated
+			util.WaitForCRLUpdate(t, []string{clientNS.Name(), serverNS.Name()}, bundles, apps.All.Instances()...)
 			opts.Check = nil
 			retry.UntilSuccessOrFail(t, func() error {
-				client.CallOrFail(t, opts)
-				return nil
+				_, err := client.Call(opts)
+				return err
 			})
 		})
 }

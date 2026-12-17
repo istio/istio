@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io/fs"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -28,6 +29,7 @@ import (
 
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/iptables"
+	"istio.io/istio/pkg/slices"
 )
 
 //go:embed testdata/cgroupns
@@ -38,6 +40,8 @@ type fakeZtunnel struct {
 	addedPods   atomic.Int32
 	addError    error
 	delError    error
+	drainedMu   sync.Mutex
+	drainedPods []string
 }
 
 func (f *fakeZtunnel) Run(ctx context.Context) {
@@ -46,6 +50,19 @@ func (f *fakeZtunnel) Run(ctx context.Context) {
 func (f *fakeZtunnel) PodDeleted(ctx context.Context, uid string) error {
 	f.deletedPods.Add(1)
 	return f.delError
+}
+
+func (f *fakeZtunnel) PodDraining(ctx context.Context, uid string) error {
+	f.drainedMu.Lock()
+	defer f.drainedMu.Unlock()
+	f.drainedPods = append(f.drainedPods, uid)
+	return nil
+}
+
+func (f *fakeZtunnel) drained() []string {
+	f.drainedMu.Lock()
+	defer f.drainedMu.Unlock()
+	return slices.Clone(f.drainedPods)
 }
 
 func (f *fakeZtunnel) PodAdded(ctx context.Context, pod *corev1.Pod, netns Netns) error {
@@ -223,6 +240,25 @@ func (r *fakeIptablesDeps) AddLoopbackRoutes(cfg *config.AmbientConfig) error {
 func (r *fakeIptablesDeps) DelLoopbackRoutes(cfg *config.AmbientConfig) error {
 	r.DelLoopbackRoutesCnt.Add(1)
 	return nil
+}
+
+type fakePodNetnsFinder struct {
+	inodes map[types.UID]uint64
+	opened []*fakeNs
+}
+
+func (f *fakePodNetnsFinder) FindNetnsForPods(pods map[types.UID]*corev1.Pod) (PodToNetns, error) {
+	res := make(PodToNetns)
+	for uid, pod := range pods {
+		inode, found := f.inodes[uid]
+		if !found {
+			continue
+		}
+		netns := newFakeNsInode(uintptr(inode), inode)
+		f.opened = append(f.opened, netns)
+		res[string(uid)] = WorkloadInfo{Workload: podToWorkload(pod), Netns: netns}
+	}
+	return res, nil
 }
 
 type NoOpPodNetnsProcFinder struct{}

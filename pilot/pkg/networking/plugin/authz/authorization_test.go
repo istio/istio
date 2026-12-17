@@ -35,20 +35,32 @@ import (
 	"istio.io/istio/pilot/pkg/networking"
 	"istio.io/istio/pilot/pkg/security/authz/builder"
 	"istio.io/istio/pilot/pkg/security/trustdomain"
+	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/wellknown"
 )
 
-// testHTTPRouteName is the HTTPRoute every policy in this file targets; cases vary the origin
-// looked up against it rather than the target itself.
+// testHTTPRouteName is the target of HTTPRoute policies in this file.
 const testHTTPRouteName = "route-a"
 
 func httpRoutePolicy(t *testing.T, name, ns string, action authpb.AuthorizationPolicy_Action) config.Config {
+	t.Helper()
+	return testAuthorizationPolicy(t, name, ns, action, &selectorpb.PolicyTargetReference{
+		Group: gvk.HTTPRoute.Group,
+		Kind:  gvk.HTTPRoute.Kind,
+		Name:  testHTTPRouteName,
+	})
+}
+
+func testAuthorizationPolicy(t *testing.T, name, ns string, action authpb.AuthorizationPolicy_Action,
+	target *selectorpb.PolicyTargetReference,
+) config.Config {
 	t.Helper()
 	return config.Config{
 		Meta: config.Meta{
@@ -57,12 +69,8 @@ func httpRoutePolicy(t *testing.T, name, ns string, action authpb.AuthorizationP
 			Namespace:        ns,
 		},
 		Spec: &authpb.AuthorizationPolicy{
-			Action: action,
-			TargetRef: &selectorpb.PolicyTargetReference{
-				Group: gvk.HTTPRoute.Group,
-				Kind:  gvk.HTTPRoute.Kind,
-				Name:  testHTTPRouteName,
-			},
+			Action:    action,
+			TargetRef: target,
 			Rules: []*authpb.Rule{
 				{
 					From: []*authpb.Rule_From{
@@ -76,17 +84,21 @@ func httpRoutePolicy(t *testing.T, name, ns string, action authpb.AuthorizationP
 
 func newTestPerRouteBuilder(t *testing.T, configs ...config.Config) *PerRouteBuilder {
 	t.Helper()
+	return NewPerRouteBuilder(newTestAuthzPush(t, configs...), &model.Proxy{Type: model.Router})
+}
+
+func newTestAuthzPush(t *testing.T, configs ...config.Config) *model.PushContext {
+	t.Helper()
 	store := memory.Make(collections.Pilot, false, test.NewStop(t))
 	for _, c := range configs {
 		if _, err := store.Create(c); err != nil {
 			t.Fatalf("failed to create config: %v", err)
 		}
 	}
-	push := &model.PushContext{
+	return &model.PushContext{
 		Mesh:          &meshconfig.MeshConfig{TrustDomain: "cluster.local"},
 		AuthzPolicies: model.GetAuthorizationPolicies(&model.Environment{ConfigStore: store}),
 	}
-	return NewPerRouteBuilder(push, &model.Proxy{Type: model.Router})
 }
 
 func TestPerRouteBuilderBuild(t *testing.T) {
@@ -295,12 +307,28 @@ func TestPartitionRouteOverridableRBACFilters(t *testing.T) {
 			wantWorkload: ordinaryFilters,
 		},
 		{
-			name:         "waypoint preserves workload filters",
-			enabled:      true,
+			name:         "flag off preserves waypoint filters",
 			proxy:        &model.Proxy{Type: model.Waypoint},
 			class:        networking.ListenerClassSidecarInbound,
 			built:        ordinaryFilters,
 			wantWorkload: ordinaryFilters,
+		},
+		{
+			name:                 "waypoint reuses allow and preserves audit and deny",
+			enabled:              true,
+			proxy:                &model.Proxy{Type: model.Waypoint},
+			class:                networking.ListenerClassSidecarInbound,
+			built:                namedFilters,
+			wantWorkload:         workloadFilters,
+			wantRouteOverridable: []string{builder.RBACFilterNameAllow, builder.RBACFilterNameRouteDeny},
+			wantReusedAllow:      true,
+		},
+		{
+			name:                 "waypoint without workload policies gets empty anchors",
+			enabled:              true,
+			proxy:                &model.Proxy{Type: model.Waypoint},
+			class:                networking.ListenerClassSidecarInbound,
+			wantRouteOverridable: []string{builder.RBACFilterNameRouteDeny, builder.RBACFilterNameAllow},
 		},
 		{
 			name:    "outbound gets no additional filters",
@@ -437,25 +465,114 @@ func TestRouteOverrideRelationshipToWorkloadFilters(t *testing.T) {
 	}
 }
 
-// The rename is what makes the workload ALLOW filter addressable from a route, so it must not
-// reach proxies that have no per-route support. Sidecars and waypoints keep every RBAC filter on
-// the well-known name.
-func TestAllowFilterRenameIsScopedToGateways(t *testing.T) {
-	test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, true)
+// Only application chains that consume route overrides should use the named ALLOW filter.
+func TestAllowFilterRenameScope(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		proxyType   model.NodeType
+		enabled     bool
+		termination bool
+		wantName    string
+	}{
+		{"gateway enabled", model.Router, true, false, builder.RBACFilterNameAllow},
+		{"gateway disabled", model.Router, false, false, wellknown.HTTPRoleBasedAccessControl},
+		{"waypoint enabled", model.Waypoint, true, false, builder.RBACFilterNameAllow},
+		{"waypoint disabled", model.Waypoint, false, false, wellknown.HTTPRoleBasedAccessControl},
+		{"HBONE termination", model.Waypoint, true, true, wellknown.HTTPRoleBasedAccessControl},
+		{"sidecar", model.SidecarProxy, true, false, wellknown.HTTPRoleBasedAccessControl},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, tc.enabled)
+			proxy := &model.Proxy{
+				Type: tc.proxyType, ConfigNamespace: "foo",
+			}
+			var target *selectorpb.PolicyTargetReference
+			if tc.proxyType != model.SidecarProxy {
+				proxy.Labels = map[string]string{"gateway.networking.k8s.io/gateway-name": "gateway"}
+				target = &selectorpb.PolicyTargetReference{
+					Group: gvk.KubernetesGateway.Group, Kind: gvk.KubernetesGateway.Kind, Name: "gateway",
+				}
+			}
+			push := newTestAuthzPush(t, testAuthorizationPolicy(t, "allow", "foo", authpb.AuthorizationPolicy_ALLOW, target))
+			var filters []*hcm.HttpFilter
+			if tc.termination {
+				filters = NewWaypointTerminationBuilder(Local, push, proxy).BuildTCPRulesAsHTTPFilter()
+			} else {
+				filters = NewBuilder(Local, push, proxy, tc.proxyType == model.Waypoint).BuildHTTP(networking.ListenerClassSidecarInbound)
+			}
+			assert.Equal(t, len(filters), 1)
+			assert.Equal(t, filters[0].Name, tc.wantName)
+			assert.Equal(t, len(httpRBAC(t, filters[0]).GetRules().GetPolicies()), 1)
+		})
+	}
+}
 
-	policies := model.AuthorizationPoliciesResult{
-		Deny:  []model.AuthorizationPolicy{workloadPolicy("deny", "foo", authpb.AuthorizationPolicy_DENY)},
-		Allow: []model.AuthorizationPolicy{workloadPolicy("allow", "foo", authpb.AuthorizationPolicy_ALLOW)},
+func TestPerRouteBuilderForService(t *testing.T) {
+	test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, true)
+	configs := []config.Config{
+		httpRoutePolicy(t, "route-allow", "foo", authpb.AuthorizationPolicy_ALLOW),
+		httpRoutePolicy(t, "route-deny", "foo", authpb.AuthorizationPolicy_DENY),
 	}
-	wb := builder.New(trustdomain.NewBundle("cluster.local", nil), nil, policies, builder.Option{})
-	if wb == nil {
-		t.Fatal("expected a workload builder")
+	for _, target := range []struct {
+		name string
+		gvk  config.GroupVersionKind
+	}{
+		{"service-a", gvk.Service},
+		{"service-b", gvk.Service},
+		{"external", gvk.ServiceEntry},
+		{"waypoint", gvk.KubernetesGateway},
+	} {
+		configs = append(configs, testAuthorizationPolicy(t, target.name+"-allow", "foo", authpb.AuthorizationPolicy_ALLOW,
+			&selectorpb.PolicyTargetReference{Group: target.gvk.Group, Kind: target.gvk.Kind, Name: target.name}))
 	}
-	for _, f := range wb.BuildHTTP() {
-		if f.Name != wellknown.HTTPRoleBasedAccessControl {
-			t.Errorf("filter is named %q, want %q; the rename must be scoped to proxies that "+
-				"consume per-route authz config", f.Name, wellknown.HTTPRoleBasedAccessControl)
-		}
+	push := newTestAuthzPush(t, configs...)
+	proxy := &model.Proxy{
+		Type: model.Waypoint, ConfigNamespace: "foo",
+		Labels: map[string]string{"gateway.networking.k8s.io/gateway-name": "waypoint"},
+	}
+	origin := types.NamespacedName{Name: testHTTPRouteName, Namespace: "foo"}
+	for _, tc := range []struct {
+		name     string
+		registry provider.ID
+	}{
+		{"service-a", provider.Kubernetes},
+		{"service-b", provider.Kubernetes},
+		{"external", provider.External},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &model.Service{Attributes: model.ServiceAttributes{
+				Name: tc.name, Namespace: "foo", ServiceRegistry: tc.registry,
+			}}
+			p := NewPerRouteBuilderForService(push, proxy, svc)
+			baseline := NewBuilderForService(Local, push, proxy, true, svc).BuildHTTP(networking.ListenerClassSidecarInbound)
+			assert.Equal(t, len(baseline), 1)
+			baselineRules := httpRBAC(t, baseline[0]).GetRules()
+			wantNames := []string{
+				"ns[foo]-policy[" + tc.name + "-allow]-rule[0]",
+				"ns[foo]-policy[route-allow]-rule[0]",
+				"ns[foo]-policy[waypoint-allow]-rule[0]",
+			}
+			sort.Strings(wantNames)
+			for range 2 {
+				got := p.Build(origin)
+				allow := perRouteRBAC(t, got, builder.RBACFilterNameAllow)
+				assert.Equal(t, policyNames(allow), wantNames)
+				for key, rule := range baselineRules.Policies {
+					assert.Equal(t, allow.Policies[key], rule, "baseline policy must survive the route override")
+				}
+				assert.Equal(t, policyNames(perRouteRBAC(t, got, builder.RBACFilterNameRouteDeny)),
+					[]string{"ns[foo]-policy[route-deny]-rule[0]"})
+				principals := allow.Policies["ns[foo]-policy[route-allow]-rule[0]"].GetPrincipals()
+				assert.Equal(t, len(principals), 1)
+				and := principals[0].GetAndIds().GetIds()
+				assert.Equal(t, len(and), 1)
+				or := and[0].GetOrIds().GetIds()
+				assert.Equal(t, len(or), 1)
+				assert.Equal(t, or[0].GetFilterState().GetKey(), "io.istio.peer_principal",
+					"route policy must match the HBONE identity")
+			}
+			assert.Equal(t, len(p.Build(types.NamespacedName{Name: "untargeted", Namespace: "foo"})), 0)
+		})
 	}
 }
 

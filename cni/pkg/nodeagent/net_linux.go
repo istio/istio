@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/istio/cni/pkg/trafficmanager"
+	"istio.io/istio/cni/pkg/util"
 	"istio.io/istio/pkg/slices"
 )
 
@@ -59,6 +60,17 @@ func (s *NetServer) ConstructInitialSnapshot(existingAmbientPods []*corev1.Pod) 
 		consErr = append(consErr, err)
 	}
 
+	// Pods that were already terminating when this agent started never see an update that sets
+	// their deletion timestamp, so record them as draining here. No ztunnel is connected yet, so
+	// nothing is sent; each one gets them right after its snapshot.
+	for _, pod := range existingAmbientPods {
+		if pod.DeletionTimestamp != nil {
+			if err := s.DrainPodInMesh(context.Background(), pod); err != nil {
+				log.WithLabels("ns", pod.Namespace, "name", pod.Name).Warnf("failed to record terminating pod as draining: %v", err)
+			}
+		}
+	}
+
 	if s.trafficManager.ReconcileModeEnabled() {
 		log.Info("inpod reconcile mode enabled")
 		for _, pod := range existingAmbientPods {
@@ -72,6 +84,37 @@ func (s *NetServer) ConstructInitialSnapshot(existingAmbientPods []*corev1.Pod) 
 		}
 	}
 	return errors.Join(consErr...)
+}
+
+// ReconcileEnrollment re-enrolls every pod that no longer runs in the network namespace this agent
+// enrolled it in. Such a pod keeps its UID, so neither the informer nor the CNI plugin reports it,
+// while its redirection rules and its ztunnel proxy stay behind in a network namespace that is gone -
+// the pod itself is then silently outside the mesh for the rest of its life.
+func (s *NetServer) ReconcileEnrollment(ctx context.Context, ambientPods []*corev1.Pod) error {
+	podsByUID := slices.GroupUnique(ambientPods, (*corev1.Pod).GetUID)
+	running, err := s.podNs.FindNetnsForPods(podsByUID)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for uid, found := range running {
+		enrolled := s.currentPodSnapshot.Get(uid)
+		sameNetns := enrolled != nil && enrolled.Inode() == found.Netns.Inode()
+		found.Netns.Close()
+		if sameNetns {
+			continue
+		}
+
+		pod := podsByUID[types.UID(uid)]
+		log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
+		log.Warn("pod is no longer in the network namespace it was enrolled in, re-enrolling it")
+		s.currentPodSnapshot.Take(uid)
+		if err := s.AddPodToMesh(ctx, pod, util.GetPodIPsIfPresent(pod), ""); err != nil {
+			errs = append(errs, &reEnrollError{pod: pod, inner: err})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Start starts the ztunnel connection listen server.
@@ -190,6 +233,10 @@ func (s *NetServer) RemovePodFromMesh(ctx context.Context, pod *corev1.Pod, isDe
 		return err
 	}
 	return nil
+}
+
+func (s *NetServer) DrainPodInMesh(ctx context.Context, pod *corev1.Pod) error {
+	return s.ztunnelServer.PodDraining(ctx, string(pod.UID))
 }
 
 func newNetServer(ztunnelServer ZtunnelServer, podNsMap *podNetnsCache, trafficManager trafficmanager.TrafficRuleManager, podNs PodNetnsFinder) *NetServer {

@@ -167,22 +167,25 @@ func translateBackendTLSPolicy(
 				Namespace: btls.Namespace,
 				Hostname:  serviceHostname,
 			}
-			// Handle named port sectionName
-			if sn := target.SectionName; sn != nil {
-				_, convErr := strconv.Atoi(string(*sn))
-				if convErr != nil {
-					// Named port — look up the actual port number
-					svc := ptr.Flatten(krt.FetchOne(krtctx, inputs.Services, krt.FilterObjectName(tgtNN)))
-					if svc != nil {
-						for _, p := range svc.Spec.Ports {
-							if p.Name == string(*sn) {
-								port := uint32(p.Port) //nolint:gosec
-								svcTarget.Port = &port
-								break
-							}
-						}
-					}
+			// For a Service, sectionName is a port name. A name that does not resolve must not attach;
+			// leaving Port unset would instead apply the policy to every port.
+			if sn := target.SectionName; sn != nil && *sn != "" {
+				svc := ptr.Flatten(krt.FetchOne(krtctx, inputs.Services, krt.FilterObjectName(tgtNN)))
+				var svcPorts []corev1.ServicePort
+				if svc != nil {
+					svcPorts = svc.Spec.Ports
 				}
+				p := slices.FindFunc(svcPorts, func(p corev1.ServicePort) bool {
+					return p.Name == string(*sn)
+				})
+				if p == nil {
+					conds[string(gatewayv1.PolicyConditionAccepted)].error = &ConfigError{
+						Reason:  string(gatewayv1.PolicyReasonTargetNotFound),
+						Message: fmt.Sprintf("targetRefs invalid: sectionName %q does not exist in Service %s", *sn, tgtNN),
+					}
+					continue
+				}
+				svcTarget.Port = ptr.Of(uint32(p.Port))
 			}
 			policyTarget = &api.PolicyTarget{
 				Kind: &api.PolicyTarget_Service{
@@ -244,6 +247,9 @@ func translateBackendTLSPolicy(
 		policyKey := btls.Namespace + "/" + btls.Name + backendTLSPolicySuffix
 		if svc := policyTarget.GetService(); svc != nil {
 			policyKey += ":" + svc.Namespace + "/" + svc.Hostname
+			if svc.Port != nil {
+				policyKey += ":" + strconv.FormatUint(uint64(*svc.Port), 10)
+			}
 		}
 
 		policy := &api.Policy{

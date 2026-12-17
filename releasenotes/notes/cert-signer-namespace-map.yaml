@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+
+kind: feature
+area: security
+
+releaseNotes:
+- |
+    **Added** enforcement of `cert_signer_namespace_map` in MeshConfig when Istiod acts as a
+    Kubernetes RA. When the map is non-empty, requests for a non-default signer are rejected
+    with `PermissionDenied` unless every identity's namespace in the CSR is mapped to that signer.
+    Requests that do not set a signer (default signer) are always allowed, including from
+    mapped namespaces: the map restricts which non-default signer a namespace may request,
+    it does not lock a namespace to its mapped signer.
+    Reported by Juno Im.

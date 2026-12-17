@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** a race in ambient multicluster where, after a remote cluster's credentials were updated, istiod
+    could keep building parts of that cluster's configuration from its previous state until restarted. As a result,
+    a waypoint added afterwards could be missed, and traffic sent to a remote pod IP bypassed it.

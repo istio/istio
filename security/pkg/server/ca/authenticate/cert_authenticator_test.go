@@ -18,7 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -26,8 +26,16 @@ import (
 	"google.golang.org/grpc/peer"
 
 	"istio.io/istio/pkg/security"
-	"istio.io/istio/security/pkg/pki/util"
 )
+
+func mustURI(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
 
 type mockAuthInfo struct {
 	authType string
@@ -38,14 +46,8 @@ func (ai mockAuthInfo) AuthType() string {
 }
 
 func TestAuthenticate_clientCertAuthenticator(t *testing.T) {
-	callerID := "test.identity"
-	ids := []util.Identity{
-		{Type: util.TypeURI, Value: []byte(callerID)},
-	}
-	sanExt, err := util.BuildSANExtension(ids)
-	if err != nil {
-		t.Error(err)
-	}
+	callerID := "spiffe://cluster.local/ns/foo/sa/bar"
+	spoofID := "spiffe://cluster.local/ns/istio-system/sa/istiod"
 
 	testCases := map[string]struct {
 		certChain          [][]*x509.Certificate
@@ -69,7 +71,7 @@ func TestAuthenticate_clientCertAuthenticator(t *testing.T) {
 			caller:             nil,
 			authenticateErrMsg: "no verified chain is found",
 		},
-		"Certificate has no SAN": {
+		"Certificate has no URI SAN": {
 			certChain: [][]*x509.Certificate{
 				{
 					{
@@ -77,17 +79,46 @@ func TestAuthenticate_clientCertAuthenticator(t *testing.T) {
 					},
 				},
 			},
-			authenticateErrMsg: "the SAN extension does not exist",
+			caller:             nil,
+			authenticateErrMsg: "no URI SAN identity in verified certificate",
 		},
 		"With client certificate": {
 			certChain: [][]*x509.Certificate{
 				{
 					{
-						Extensions: []pkix.Extension{*sanExt},
+						URIs: []*url.URL{mustURI(t, callerID)},
 					},
 				},
 			},
 			caller: &security.Caller{Identities: []string{callerID}},
+		},
+		// A dNSName SAN carrying a spiffe value (the dNSName[2] variant of the
+		// istio-csr SAN-smuggling chain) lands in DNSNames, not URIs, so it must
+		// not surface as an identity. Only the verified URI SAN is returned.
+		"Spoofed identity in dNSName is ignored": {
+			certChain: [][]*x509.Certificate{
+				{
+					{
+						URIs:     []*url.URL{mustURI(t, callerID)},
+						DNSNames: []string{spoofID},
+					},
+				},
+			},
+			caller: &security.Caller{Identities: []string{callerID}},
+		},
+		// A cert whose only identity sits in a dNSName must fail authentication
+		// entirely (not return an empty Caller), so the chain can fall back to
+		// token auth instead of treating it as authenticated with no identity.
+		"Only spoofed dNSName and no URI SAN is rejected": {
+			certChain: [][]*x509.Certificate{
+				{
+					{
+						DNSNames: []string{spoofID},
+					},
+				},
+			},
+			caller:             nil,
+			authenticateErrMsg: "no URI SAN identity in verified certificate",
 		},
 	}
 

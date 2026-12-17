@@ -43,10 +43,13 @@ type clusterCache struct {
 	preserveHTTP1HeaderCase bool           // indicates whether the original case of HTTP/1.x headers should be preserved
 	proxyClusterID          string         // identifies the kubernetes cluster a proxy is in
 	proxyType               model.NodeType // identifies this proxy type
+	hboneConnectWait        bool
 	hbone                   bool
 	proxyView               model.ProxyView
 	metadataCerts           *metadataCerts // metadata certificates of proxy
 	endpointBuilder         *endpoints.EndpointBuilder
+
+	gatewayClientCredential string
 
 	// service attributes
 	http2              bool // http2 identifies if the cluster is for an http2 service
@@ -86,6 +89,8 @@ func (t *clusterCache) Key() any {
 	h.Write(Separator)
 	h.WriteString(strconv.FormatBool(t.supportsIPv4))
 	h.Write(Separator)
+	h.WriteString(strconv.FormatBool(t.hboneConnectWait))
+	h.Write(Separator)
 	h.WriteString(strconv.FormatBool(t.hbone))
 	h.Write(Separator)
 	h.WriteString(strconv.FormatInt(int64(t.clusterBufferLimit), 10))
@@ -99,6 +104,9 @@ func (t *clusterCache) Key() any {
 	if t.metadataCerts != nil {
 		h.WriteString(t.metadataCerts.String())
 	}
+	h.Write(Separator)
+
+	h.WriteString(t.gatewayClientCredential)
 	h.Write(Separator)
 
 	if t.service != nil {
@@ -195,6 +203,7 @@ func buildClusterKey(service *model.Service, port *model.Port, cb *ClusterBuilde
 		)
 	}
 	return clusterCache{
+		gatewayClientCredential: cb.gatewayClientCredential,
 		clusterName:             clusterName,
 		proxyVersion:            cb.proxyVersion.String(),
 		locality:                cb.locality,
@@ -203,6 +212,7 @@ func buildClusterKey(service *model.Service, port *model.Port, cb *ClusterBuilde
 		proxyType:               cb.proxyType,
 		proxyView:               cb.proxyView,
 		hbone:                   cb.sendHbone,
+		hboneConnectWait:        cb.hboneConnectWait,
 		http2:                   port.Protocol.IsHTTP2(),
 		downstreamAuto:          cb.sidecarProxy() && port.Protocol.IsUnsupported(),
 		supportsIPv4:            cb.supportsIPv4,

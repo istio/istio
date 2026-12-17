@@ -14,6 +14,7 @@
 package xds
 
 import (
+	"regexp"
 	"sync"
 	"time"
 
@@ -58,6 +59,13 @@ var (
 		"pilot_debounce_time",
 		"Delay in seconds between the first config enters debouncing and the merged push request is pushed into the push queue (includes pushcontext_init_seconds).",
 		[]float64{.01, .1, .5, 1, 3, 5, 10, 20, 30},
+	)
+
+	debounceBypassEvents = monitoring.NewDistribution(
+		"pilot_debounce_bypass_events",
+		"Number of events merged into each push that bypassed debouncing (PILOT_ENABLE_EDS_DEBOUNCE or "+
+			"PILOT_ENABLE_WDS_DEBOUNCE set to false), labeled by type (eds or wds).",
+		[]float64{1, 2, 5, 10, 50, 100, 500, 1000},
 	)
 
 	pushContextInitTime = monitoring.NewDistribution(
@@ -115,11 +123,40 @@ var (
 	)
 )
 
+// unknownVersionLabel is recorded for client-reported versions that are not a plausible version string.
+const unknownVersionLabel = "unknown"
+
+// versionLabelRegexp matches plausible ISTIO_VERSION values such as "1.32.1", "1.33-alpha.abc123" or "1.32.1-distroless".
+var versionLabelRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+// versionLabel maps the client-reported ISTIO_VERSION to a bounded metric label value.
+// The OpenTelemetry gauge keeps every label set it has seen for the lifetime of istiod, even after
+// recording 0, so using the raw client-controlled value as a label leaks memory (and can OOM istiod
+// with large, unique values). Implausible values are collapsed into a single "unknown" series.
+func versionLabel(version string) string {
+	if version == "" {
+		return version
+	}
+	if len(version) > model.MaxIstioVersionLength || !versionLabelRegexp.MatchString(version) {
+		return unknownVersionLabel
+	}
+	return version
+}
+
 func recordXDSClients(version string, delta float64) {
+	version = versionLabel(version)
 	xdsClientTrackerMutex.Lock()
 	defer xdsClientTrackerMutex.Unlock()
-	xdsClientTracker[version] += delta
-	xdsClients.With(versionTag.Value(version)).Record(xdsClientTracker[version])
+	count := xdsClientTracker[version] + delta
+	if count <= 0 {
+		// Drop versions with no connected clients so the tracker map does not grow with every
+		// distinct version a client has ever reported.
+		delete(xdsClientTracker, version)
+		count = 0
+	} else {
+		xdsClientTracker[version] = count
+	}
+	xdsClients.With(versionTag.Value(version)).Record(count)
 }
 
 // triggerMetric is a precomputed monitoring.Metric for each trigger type. This saves on a lot of allocations

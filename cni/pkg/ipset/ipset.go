@@ -84,6 +84,10 @@ func (m *IPSet) AddIP(ip netip.Addr, ipProto uint8, comment string, replace bool
 
 	// We have already Unmap'd, so we can do a simple IsV6 y/n check now
 	if ipToInsert.Is6() {
+		if m.V6Name == "" {
+			// IPv6 is not enabled, so there is no v6 set to add to.
+			return nil
+		}
 		return m.Deps.addIP(m.V6Name, ipToInsert, ipProto, comment, replace)
 	}
 	return m.Deps.addIP(m.V4Name, ipToInsert, ipProto, comment, replace)
@@ -94,6 +98,9 @@ func (m *IPSet) DeleteIP(ip netip.Addr, ipProto uint8) error {
 
 	// We have already Unmap'd, so we can do a simple IsV6 y/n check now
 	if ipToDel.Is6() {
+		if m.V6Name == "" {
+			return nil
+		}
 		return m.Deps.deleteIP(m.V6Name, ipToDel, ipProto)
 	}
 	return m.Deps.deleteIP(m.V4Name, ipToDel, ipProto)
@@ -125,6 +132,9 @@ func (m *IPSet) ClearEntriesWithIP(ip netip.Addr) error {
 	ipToClear := ip.Unmap()
 
 	if ipToClear.Is6() {
+		if m.V6Name == "" {
+			return nil
+		}
 		return m.Deps.clearEntriesWithIP(m.V6Name, ipToClear)
 	}
 	return m.Deps.clearEntriesWithIP(m.V4Name, ipToClear)
@@ -134,6 +144,9 @@ func (m *IPSet) ClearEntriesWithIPAndComment(ip netip.Addr, comment string) (str
 	ipToClear := ip.Unmap()
 
 	if ipToClear.Is6() {
+		if m.V6Name == "" {
+			return "", nil
+		}
 		return m.Deps.clearEntriesWithIPAndComment(m.V6Name, ipToClear, comment)
 	}
 	return m.Deps.clearEntriesWithIPAndComment(m.V4Name, ipToClear, comment)

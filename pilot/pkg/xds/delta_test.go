@@ -25,6 +25,8 @@ import (
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
 
 	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/features"
@@ -33,6 +35,7 @@ import (
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
@@ -118,6 +121,29 @@ func TestDeltaCDS(t *testing.T) {
 	resp = ads.ExpectResponse()
 	assertResources(resp)
 	assert.Equal(t, resp.RemovedResources, []string{"inbound|80||", "outbound|8080||eds.test.svc.cluster.local"})
+}
+
+// TestDeltaNackUnsubscribedType is a regression test: a NACK (ErrorDetail set) for a type the
+// stream never subscribed to must not dereference a nil WatchedResource. Before the fix this
+// panicked in the stream handler goroutine and crashed istiod mesh-wide.
+func TestDeltaNackUnsubscribedType(t *testing.T) {
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{})
+	s.EnsureSynced(t)
+
+	ads := s.ConnectDeltaADS().WithID("sidecar~127.0.0.1~test.default~default.svc.cluster.local")
+
+	// First request on the stream is a NACK for CDS, which was never subscribed.
+	ads.Request(&discovery.DeltaDiscoveryRequest{
+		TypeUrl:     v3.ClusterType,
+		ErrorDetail: &spb.Status{Code: int32(codes.InvalidArgument), Message: "nack for unsubscribed type"},
+	})
+	// A NACK is not responded to, and istiod must stay alive rather than panic.
+	ads.ExpectNoResponse()
+
+	// Prove the control plane is still serving by completing a normal subscription.
+	if resp := ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{TypeUrl: v3.ClusterType}); resp == nil {
+		t.Fatal("expected a CDS response after NACK of an unsubscribed type, got nil")
+	}
 }
 
 func TestDeltaCDSReconnect(t *testing.T) {
@@ -256,8 +282,15 @@ func TestDeltaEDS(t *testing.T) {
 
 func TestDeltaEDSIgnoresSkippedConfigs(t *testing.T) {
 	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{})
-	s.MemRegistry.AddHTTPService("eds-1.default.svc.cluster.local", "10.0.0.1", 80)
-	s.MemRegistry.AddHTTPService("eds-2.default.svc.cluster.local", "10.0.0.2", 80)
+	for i, vip := range []string{"10.0.0.1", "10.0.0.2"} {
+		name := fmt.Sprintf("eds-%d.default.svc.cluster.local", i+1)
+		s.MemRegistry.AddService(&model.Service{
+			Hostname:       host.Name(name),
+			DefaultAddress: vip,
+			Attributes:     model.ServiceAttributes{Name: fmt.Sprintf("eds-%d", i+1), Namespace: "default"},
+			Ports:          model.PortList{{Name: "http-main", Port: 80, Protocol: protocol.HTTP}},
+		})
+	}
 	s.EnsureSynced(t)
 
 	ads := s.ConnectDeltaADS().WithType(v3.EndpointType).WithNodeType(model.Waypoint)

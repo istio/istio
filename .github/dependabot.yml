@@ -43,6 +43,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.32"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.32] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
@@ -52,6 +55,7 @@ updates:
       - dependency-name: "github.com/prometheus/prometheus"
       - dependency-name: "helm.sh/helm/v3"
       - dependency-name: "github.com/moby/buildkit"
+      - dependency-name: "github.com/containernetworking/plugins"
     groups:
       all-dependencies:
         patterns:
@@ -64,6 +68,7 @@ updates:
           - "github.com/prometheus/prometheus"
           - "helm.sh/helm/v3"
           - "github.com/moby/buildkit"
+          - "github.com/containernetworking/plugins"
 
   - package-ecosystem: "gomod"
     directories:
@@ -74,6 +79,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.31"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.31] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
@@ -83,6 +91,7 @@ updates:
       - dependency-name: "github.com/prometheus/prometheus"
       - dependency-name: "helm.sh/helm/v3"
       - dependency-name: "github.com/moby/buildkit"
+      - dependency-name: "github.com/containernetworking/plugins"
     groups:
       all-dependencies:
         patterns:
@@ -95,6 +104,7 @@ updates:
           - "github.com/prometheus/prometheus"
           - "helm.sh/helm/v3"
           - "github.com/moby/buildkit"
+          - "github.com/containernetworking/plugins"
 
   - package-ecosystem: "gomod"
     directories:
@@ -105,6 +115,9 @@ updates:
     labels:
       - "release-notes-none"
     target-branch: "release-1.30"
+    commit-message:
+      # Trailing space prevents Dependabot from appending a colon after the bracket.
+      prefix: "[release-1.30] "
     # See master stanza above for why both ignore and exclude-patterns are required.
     ignore:
       - dependency-name: "istio.io/*"
@@ -114,6 +127,7 @@ updates:
       - dependency-name: "github.com/prometheus/prometheus"
       - dependency-name: "helm.sh/helm/v3"
       - dependency-name: "github.com/moby/buildkit"
+      - dependency-name: "github.com/containernetworking/plugins"
       - dependency-name: "github.com/quic-go/quic-go"
       - dependency-name: "golang.org/x/*"
       - dependency-name: "cloud.google.com/go/compute/metadata"
@@ -132,6 +146,7 @@ updates:
           - "github.com/prometheus/prometheus"
           - "helm.sh/helm/v3"
           - "github.com/moby/buildkit"
+          - "github.com/containernetworking/plugins"
           - "github.com/quic-go/quic-go"
           - "golang.org/x/*"
           - "cloud.google.com/go/compute/metadata"

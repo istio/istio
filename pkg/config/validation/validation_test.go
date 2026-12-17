@@ -211,6 +211,41 @@ func TestValidateGateway(t *testing.T) {
 	}
 }
 
+// TestValidateMetadataBansInternalAnnotations ensures user-submitted Gateway configs cannot
+// forge the internal annotations that are reserved for Istio's own controllers (e.g. the
+// k8s gateway-api controller). Regression test for the strict-gateway-merging bypass where
+// a user-set InternalGatewaySemantics/InternalServiceAccount annotation caused a cross-namespace
+// Gateway to be treated as a managed Gateway-API gateway.
+func TestValidateMetadataBansInternalAnnotations(t *testing.T) {
+	bannedAnnotations := []string{
+		constants.InternalParentNamespace,
+		constants.InternalParentNames,
+		constants.InternalGatewaySemantics,
+		constants.InternalServiceAccount,
+	}
+	validGateway := &networking.Gateway{
+		Servers: []*networking.Server{{
+			Hosts: []string{"foo.bar.com"},
+			Port:  &networking.Port{Name: "http", Number: 80, Protocol: "http"},
+		}},
+	}
+	for _, a := range bannedAnnotations {
+		t.Run(a, func(t *testing.T) {
+			_, err := ValidateGateway(config.Config{
+				Meta: config.Meta{
+					Name:        someName,
+					Namespace:   someNamespace,
+					Annotations: map[string]string{a: "whatever"},
+				},
+				Spec: validGateway,
+			})
+			if err == nil {
+				t.Fatalf("expected %q annotation to be rejected when user-set, but ValidateGateway accepted it", a)
+			}
+		})
+	}
+}
+
 func TestValidateK8sGateway(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -234,7 +269,12 @@ func TestValidateK8sGateway(t *testing.T) {
 			annotations := map[string]string{}
 			annotations[constants.InternalGatewaySemantics] = constants.GatewaySemanticsGateway
 
-			warn, err := ValidateGateway(config.Config{
+			// Use validateGatewayUnwrapped, not ValidateGateway: this test simulates a Gateway
+			// generated internally by the k8s gateway-api controller (which legitimately carries
+			// InternalGatewaySemantics), not user-submitted input. ValidateGateway's validateMetadata
+			// wrapper rejects that annotation when set by users, which is intentional and covered by
+			// TestValidateMetadataBansInternalAnnotations.
+			warn, err := validateGatewayUnwrapped(config.Config{
 				Meta: config.Meta{
 					Name:        someName,
 					Namespace:   someNamespace,
@@ -245,6 +285,25 @@ func TestValidateK8sGateway(t *testing.T) {
 			checkValidationMessage(t, warn, err, tt.warning, tt.out)
 		})
 	}
+}
+
+func TestRejectInternalGatewayParentAnnotation(t *testing.T) {
+	_, err := ValidateGateway(config.Config{
+		Meta: config.Meta{
+			Name:      someName,
+			Namespace: someNamespace,
+			Annotations: map[string]string{
+				constants.InternalGatewayParent: "gateway-ns/gateway",
+			},
+		},
+		Spec: &networking.Gateway{
+			Servers: []*networking.Server{{
+				Hosts: []string{"example.com"},
+				Port:  &networking.Port{Name: "http", Number: 80, Protocol: "HTTP"},
+			}},
+		},
+	})
+	assert.Error(t, err)
 }
 
 func TestValidateServer(t *testing.T) {
@@ -3406,6 +3465,40 @@ func TestValidateTrafficPolicy(t *testing.T) {
 			valid: false,
 		},
 		{
+			name: "valid traffic policy, retry budget in port level settings", in: &networking.TrafficPolicy{
+				PortLevelSettings: []*networking.TrafficPolicy_PortTrafficPolicy{
+					{
+						Port: &networking.PortSelector{Number: 8080},
+						RetryBudget: &networking.TrafficPolicy_RetryBudget{
+							MinRetryConcurrency: 5,
+						},
+					},
+				},
+			},
+			valid: true,
+		},
+		{
+			name: "invalid traffic policy, retry budget percent above 100", in: &networking.TrafficPolicy{
+				RetryBudget: &networking.TrafficPolicy_RetryBudget{
+					Percent: wrapperspb.Double(150),
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "invalid traffic policy, negative retry budget percent in port level settings", in: &networking.TrafficPolicy{
+				PortLevelSettings: []*networking.TrafficPolicy_PortTrafficPolicy{
+					{
+						Port: &networking.PortSelector{Number: 8080},
+						RetryBudget: &networking.TrafficPolicy_RetryBudget{
+							Percent: wrapperspb.Double(-1),
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+		{
 			name: "invalid traffic policy, bad connection pool", in: &networking.TrafficPolicy{
 				LoadBalancer: &networking.LoadBalancerSettings{
 					LbPolicy: &networking.LoadBalancerSettings_Simple{
@@ -3766,6 +3859,94 @@ func TestValidateLoadBalancer(t *testing.T) {
 									{Name: "SameSite", Value: "Strict"},
 									{Name: "", Value: "some-value"}, // Empty name
 									{Name: "Secure", Value: "true"},
+								},
+							},
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "valid load balancer with consistentHash httpHeaderName", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpHeaderName{
+							HttpHeaderName: "x-user",
+						},
+					},
+				},
+			},
+			valid: true,
+		},
+
+		{
+			name: "invalid load balancer with consistentHash load balancing, empty httpHeaderName", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpHeaderName{
+							HttpHeaderName: "",
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid load balancer with consistentHash load balancing, httpHeaderName with CRLF", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpHeaderName{
+							HttpHeaderName: "x-user\r\nx-injected: 1",
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid load balancer with consistentHash load balancing, empty httpQueryParameterName", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpQueryParameterName{
+							HttpQueryParameterName: "",
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid load balancer with consistentHash load balancing and cookie attribute value with CRLF", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpCookie{
+							HttpCookie: &networking.LoadBalancerSettings_ConsistentHashLB_HTTPCookie{
+								Name: "test-cookie",
+								Attributes: []*networking.LoadBalancerSettings_ConsistentHashLB_HTTPCookie_Attribute{
+									{Name: "SameSite", Value: "Strict\r\nSecure"},
+								},
+							},
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid load balancer with consistentHash load balancing and oversized cookie attribute name", in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_ConsistentHash{
+					ConsistentHash: &networking.LoadBalancerSettings_ConsistentHashLB{
+						HashKey: &networking.LoadBalancerSettings_ConsistentHashLB_HttpCookie{
+							HttpCookie: &networking.LoadBalancerSettings_ConsistentHashLB_HTTPCookie{
+								Name: "test-cookie",
+								Attributes: []*networking.LoadBalancerSettings_ConsistentHashLB_HTTPCookie_Attribute{
+									{Name: strings.Repeat("a", 16385), Value: "Strict"},
 								},
 							},
 						},
@@ -6180,6 +6361,18 @@ func TestValidateAuthorizationPolicy(t *testing.T) {
 			valid:   true,
 			Warning: false,
 		},
+		{
+			name: "deny with only trust domains is a TCP rule, no warning",
+			in: &security_beta.AuthorizationPolicy{
+				Action: security_beta.AuthorizationPolicy_DENY,
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{TrustDomains: []string{"td"}}}}},
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{NotTrustDomains: []string{"td"}}}}},
+				},
+			},
+			valid:   true,
+			Warning: false,
+		},
 	}
 
 	for _, c := range cases {
@@ -7286,6 +7479,34 @@ func TestValidateRequestAuthentication(t *testing.T) {
 				},
 			},
 			valid: true,
+		},
+		{
+			name:       "output payload to metadata",
+			configName: "foo",
+			in: &security_beta.RequestAuthentication{
+				JwtRules: []*security_beta.JWTRule{
+					{
+						Issuer:                  "foo.com",
+						JwksUri:                 "https://foo.com/cert",
+						OutputPayloadToMetadata: "idp_1-a",
+					},
+				},
+			},
+			valid: true,
+		},
+		{
+			name:       "bad output payload to metadata",
+			configName: "foo",
+			in: &security_beta.RequestAuthentication{
+				JwtRules: []*security_beta.JWTRule{
+					{
+						Issuer:                  "foo.com",
+						JwksUri:                 "https://foo.com/cert",
+						OutputPayloadToMetadata: "idp.key",
+					},
+				},
+			},
+			valid: false,
 		},
 		{
 			name:       "empty jwt rule",
@@ -8559,9 +8780,9 @@ func TestValidateTrafficExtension(t *testing.T) {
 			"",
 		},
 		{
-			"neither wasm nor lua set",
+			"no filter config set",
 			&extensions.TrafficExtension{},
-			"exactly one of wasm or lua must be set",
+			"exactly one of wasm, lua or dynamicModule must be set",
 			"",
 		},
 		{

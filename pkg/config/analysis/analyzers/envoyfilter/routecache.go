@@ -69,8 +69,8 @@ func (*RouteCacheAnalyzer) Analyze(c analysis.Context) {
 			if patch.GetApplyTo() != networking.EnvoyFilter_HTTP_FILTER {
 				continue
 			}
-			switch patch.GetMatch().GetContext() {
-			case networking.EnvoyFilter_SIDECAR_INBOUND, networking.EnvoyFilter_SIDECAR_OUTBOUND:
+			// SIDECAR_INBOUND also applies to waypoint application listeners.
+			if patch.GetMatch().GetContext() == networking.EnvoyFilter_SIDECAR_OUTBOUND {
 				continue
 			}
 

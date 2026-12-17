@@ -174,30 +174,23 @@ func TestMxFilters(t *testing.T) {
 }
 
 func TestConnectAuthorityFilterPeerDirectRemoteIP(t *testing.T) {
-	for name, f := range map[string]*hcm.HttpFilter{
-		"ConnectAuthorityFilter":          ConnectAuthorityFilter,
-		"ConnectAuthorityFilterPre1_29_2": ConnectAuthorityFilterPre1_29_2,
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := &sfs.Config{}
-			if err := f.GetTypedConfig().UnmarshalTo(cfg); err != nil {
-				t.Fatal(err)
-			}
-			var found *sfsvalue.FilterStateValue
-			for _, v := range cfg.GetOnRequestHeaders() {
-				if v.GetObjectKey() == util.PeerDirectRemoteIPFilterStateKey {
-					found = v
-				}
-			}
-			if found == nil {
-				t.Fatalf("filter state value %q not found", util.PeerDirectRemoteIPFilterStateKey)
-			}
-			// The value must be the direct peer, not the remote address that headers on the CONNECT request can
-			// change, and must be created by a factory of hashable addresses, so that internal connections are not
-			// shared between HBONE connections with different peers.
-			assert.Equal(t, found.GetFactoryKey(), "envoy.filters.listener.original_dst.remote_ip")
-			assert.Equal(t, found.GetFormatString().GetTextFormatSource().GetInlineString(), "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%")
-			assert.Equal(t, found.GetSharedWithUpstream(), sfsvalue.FilterStateValue_ONCE)
-		})
+	cfg := &sfs.Config{}
+	if err := ConnectAuthorityFilter.GetTypedConfig().UnmarshalTo(cfg); err != nil {
+		t.Fatal(err)
 	}
+	var found *sfsvalue.FilterStateValue
+	for _, v := range cfg.GetOnRequestHeaders() {
+		if v.GetObjectKey() == util.PeerDirectRemoteIPFilterStateKey {
+			found = v
+		}
+	}
+	if found == nil {
+		t.Fatalf("filter state value %q not found", util.PeerDirectRemoteIPFilterStateKey)
+	}
+	// The value must be the direct peer, not the remote address that headers on the CONNECT request can
+	// change, and must be created by a factory of hashable addresses, so that internal connections are not
+	// shared between HBONE connections with different peers.
+	assert.Equal(t, found.GetFactoryKey(), "envoy.filters.listener.original_dst.remote_ip")
+	assert.Equal(t, found.GetFormatString().GetTextFormatSource().GetInlineString(), "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%")
+	assert.Equal(t, found.GetSharedWithUpstream(), sfsvalue.FilterStateValue_ONCE)
 }

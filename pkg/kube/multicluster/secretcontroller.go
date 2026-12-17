@@ -208,9 +208,8 @@ func NewController(opts ControllerOptions) *Controller {
 	// Build config cluster collections so they are available before Run() is called.
 	// The client's ObjectFilter is already set by the caller (server.go / fake.go).
 	clusterOpts := krt.NewOptionsBuilder(controller.stop, fmt.Sprintf("cluster[%s]", opts.ClusterID), opts.Debugger)
-	controller.configCluster.remoteClusterCollections.Store(
-		buildClusterCollections(opts.Client, opts.ClusterID, meshwatcher.NewRestrictedCollection(opts.MeshConfig, nil, 0, clusterOpts), clusterOpts),
-	)
+	meshConfig := meshwatcher.NewRestrictedCollection(opts.MeshConfig, nil, 0, clusterOpts)
+	controller.configCluster.remoteClusterCollections.Store(buildClusterCollections(opts.Client, controller.ConfigCluster(), true, meshConfig, clusterOpts))
 
 	return controller
 }
@@ -386,8 +385,9 @@ func DefaultBuildClientsFromConfig(kubeConfig []byte, clusterID cluster.ID, conf
 		return nil, fmt.Errorf("failed to create kube clients: %v", err)
 	}
 
-	// We need to read remote gateways in ambient multicluster mode
-	if features.WorkloadEntryCrossCluster || features.EnableAmbientMultiNetwork {
+	// Each of these flags enables a path that calls NewDelayedInformer on the remote client.
+	// NewDelayedInformer requires a CRD watcher.
+	if features.WorkloadEntryCrossCluster || features.EnableAmbientMultiNetwork || features.MultiNetworkGatewayAPI || features.EnableMCSServiceDiscovery {
 		clients = kube.EnableCrdWatcher(clients)
 	}
 

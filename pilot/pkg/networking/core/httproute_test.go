@@ -22,24 +22,31 @@ import (
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	statefulsession "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/stateful_session/v3"
+	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	cookiev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/cookie/v3"
 	headerv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/header/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/type/http/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshapi "istio.io/api/mesh/v1alpha1"
 	networking "istio.io/api/networking/v1alpha3"
+	security "istio.io/api/security/v1beta1"
+	selectorpb "istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/core/route/retry"
 	"istio.io/istio/pilot/pkg/networking/telemetry"
+	authzbuilder "istio.io/istio/pilot/pkg/security/authz/builder"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/protocol"
@@ -2186,6 +2193,221 @@ func TestInboundHTTPRouteConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWaypointHTTPRouteAuthorization(t *testing.T) {
+	const (
+		allow = authzbuilder.RBACFilterNameAllow
+		deny  = authzbuilder.RBACFilterNameRouteDeny
+	)
+	match := func(path string) *networking.HTTPMatchRequest {
+		return &networking.HTTPMatchRequest{Uri: &networking.StringMatch{
+			MatchType: &networking.StringMatch_Prefix{Prefix: path},
+		}}
+	}
+	destination := []*networking.HTTPRouteDestination{{
+		Destination: &networking.Destination{Host: "service-b.foo.svc.cluster.local", Port: &networking.PortSelector{Number: 80}},
+	}}
+	vs := config.Config{
+		Meta: config.Meta{Name: "merged-routes", Namespace: "foo", GroupVersionKind: gvk.VirtualService},
+		Spec: &networking.VirtualService{
+			Hosts: []string{"service-a.foo.svc.cluster.local"},
+			Http: []*networking.HTTPRoute{
+				{Match: []*networking.HTTPMatchRequest{{SourceLabels: map[string]string{"app": "ignored"}}}, Route: destination},
+				{Match: []*networking.HTTPMatchRequest{match("/a"), match("/b")}, Route: destination},
+				{Match: []*networking.HTTPMatchRequest{match("/redirect")}, Redirect: &networking.HTTPRedirect{Uri: "/elsewhere"}},
+				{Match: []*networking.HTTPMatchRequest{match("/direct")}, DirectResponse: &networking.HTTPDirectResponse{Status: 200}},
+				{Route: destination},
+			},
+		},
+		Extra: map[string]any{constants.ConfigExtraHTTPRouteOrigins: []types.NamespacedName{
+			{Namespace: "foo", Name: "skipped"},
+			{Namespace: "foo", Name: "route-a"},
+			{Namespace: "foo", Name: "route-b"},
+			{Namespace: "foo", Name: "route-c"},
+			{},
+		}},
+	}
+	ordinaryVS := vs
+	ordinaryVS.Extra = nil
+	type expectedRoute struct {
+		path     string
+		action   string
+		policies map[string][]string
+	}
+	unprotected := []expectedRoute{
+		{"/a", "forward", nil},
+		{"/b", "forward", nil},
+		{"/redirect", "redirect", nil},
+		{"/direct", "direct response", nil},
+		{"/", "forward", nil},
+	}
+	servicePolicies := []config.Config{
+		waypointAuthzPolicy("service-allow", gvk.Service, "service-a", security.AuthorizationPolicy_ALLOW),
+		waypointAuthzPolicy("service-deny", gvk.Service, "service-a", security.AuthorizationPolicy_DENY),
+	}
+	for _, tc := range []struct {
+		name            string
+		enabled         bool
+		virtualService  *config.Config
+		servicePolicies []config.Config
+		directPod       bool
+		want            []expectedRoute
+	}{
+		{
+			name: "route-only policies", enabled: true, virtualService: &vs,
+			want: []expectedRoute{
+				{"/a", "forward", map[string][]string{allow: {"a-allow"}, deny: {"a-deny"}}},
+				{"/b", "forward", map[string][]string{allow: {"a-allow"}, deny: {"a-deny"}}},
+				{"/redirect", "redirect", map[string][]string{deny: {"b-deny"}}},
+				{"/direct", "direct response", map[string][]string{allow: {"c-allow"}}},
+				{"/", "forward", nil},
+			},
+		},
+		{
+			name: "incoming service policies, not backend policies", enabled: true, virtualService: &vs, servicePolicies: servicePolicies,
+			want: []expectedRoute{
+				{"/a", "forward", map[string][]string{allow: {"a-allow", "service-allow"}, deny: {"a-deny"}}},
+				{"/b", "forward", map[string][]string{allow: {"a-allow", "service-allow"}, deny: {"a-deny"}}},
+				{"/redirect", "redirect", map[string][]string{deny: {"b-deny"}}},
+				{"/direct", "direct response", map[string][]string{allow: {"c-allow", "service-allow"}}},
+				{"/", "forward", nil},
+			},
+		},
+		{
+			name: "disabled", virtualService: &vs, servicePolicies: servicePolicies,
+			want: unprotected,
+		},
+		{
+			name: "ordinary virtual service", enabled: true, virtualService: &ordinaryVS, servicePolicies: servicePolicies,
+			want: unprotected,
+		},
+		{
+			name: "default route", enabled: true, servicePolicies: servicePolicies,
+			want: []expectedRoute{{"/", "forward", nil}},
+		},
+		{
+			name: "direct pod", enabled: true, virtualService: &vs, directPod: true,
+			want: []expectedRoute{{"/", "forward", nil}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, tc.enabled)
+			configs := []config.Config{
+				waypointAuthzPolicy("a-allow", gvk.HTTPRoute, "route-a", security.AuthorizationPolicy_ALLOW),
+				waypointAuthzPolicy("a-deny", gvk.HTTPRoute, "route-a", security.AuthorizationPolicy_DENY),
+				waypointAuthzPolicy("b-deny", gvk.HTTPRoute, "route-b", security.AuthorizationPolicy_DENY),
+				waypointAuthzPolicy("c-allow", gvk.HTTPRoute, "route-c", security.AuthorizationPolicy_ALLOW),
+				waypointAuthzPolicy("backend-allow", gvk.Service, "service-b", security.AuthorizationPolicy_ALLOW),
+			}
+			configs = append(configs, tc.servicePolicies...)
+			if tc.virtualService != nil {
+				configs = append(configs, *tc.virtualService)
+			}
+			lb, svc, cc := newWaypointAuthzTest(t, configs...)
+			if tc.directPod {
+				svc = nil
+			}
+			filters := lb.buildWaypointInboundHTTPFilters(svc, cc)
+			http := &hcm.HttpConnectionManager{}
+			assert.NoError(t, filters[0].GetTypedConfig().UnmarshalTo(http))
+			assert.Equal(t, http.GetRds() == nil, true)
+			routeConfig := http.GetRouteConfig()
+			assert.Equal(t, routeConfig != nil, true)
+			assert.NoError(t, routeConfig.ValidateAll())
+			filterNames := sets.New[string]()
+			for _, filter := range http.HttpFilters {
+				filterNames.Insert(filter.Name)
+			}
+			routes := routeConfig.VirtualHosts[0].Routes
+			assert.Equal(t, len(routes), len(tc.want))
+			for i, r := range routes {
+				want := tc.want[i]
+				assert.Equal(t, r.GetMatch().GetPrefix(), want.path)
+				switch want.action {
+				case "forward":
+					assert.Equal(t, r.GetRoute() != nil, true)
+				case "redirect":
+					assert.Equal(t, r.GetRedirect() != nil, true)
+				case "direct response":
+					assert.Equal(t, r.GetDirectResponse() != nil, true)
+				}
+				assert.Equal(t, len(r.TypedPerFilterConfig), len(want.policies))
+				for name, policyNames := range want.policies {
+					override := &rbachttp.RBACPerRoute{}
+					raw := r.TypedPerFilterConfig[name]
+					if raw == nil {
+						t.Fatalf("route %d missing override %s", i, name)
+					}
+					assert.NoError(t, raw.UnmarshalTo(override))
+					rules := override.GetRbac().GetRules()
+					assert.Equal(t, len(rules.GetPolicies()), len(policyNames))
+					for _, policyName := range policyNames {
+						assert.Equal(t, rules.GetPolicies()["ns[foo]-policy["+policyName+"]-rule[0]"] != nil, true)
+					}
+					assert.Equal(t, filterNames.Contains(name), true, "route override must name an installed filter")
+				}
+			}
+		})
+	}
+}
+
+func TestWaypointHTTPRouteInvalidOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		wantErr bool
+	}{
+		{"enabled rejects mismatched origins", true, true},
+		{"disabled ignores origins", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, tc.enabled)
+			lb, _, _ := newWaypointAuthzTest(t)
+			vs := config.Config{
+				Meta: config.Meta{Name: "invalid-origins", Namespace: "foo", GroupVersionKind: gvk.VirtualService},
+				Spec: &networking.VirtualService{Http: []*networking.HTTPRoute{{
+					DirectResponse: &networking.HTTPDirectResponse{Status: 200},
+				}}},
+				Extra: map[string]any{constants.ConfigExtraHTTPRouteOrigins: []types.NamespacedName{}},
+			}
+			_, err := lb.waypointInboundRoute(vs, 80, nil)
+			assert.Equal(t, err != nil, tc.wantErr)
+		})
+	}
+}
+
+func waypointAuthzPolicy(name string, target config.GroupVersionKind, targetName string, action security.AuthorizationPolicy_Action) config.Config {
+	return config.Config{
+		Meta: config.Meta{Name: name, Namespace: "foo", GroupVersionKind: gvk.AuthorizationPolicy},
+		Spec: &security.AuthorizationPolicy{
+			TargetRefs: []*selectorpb.PolicyTargetReference{{Group: target.Group, Kind: target.Kind, Name: targetName}},
+			Action:     action,
+			Rules: []*security.Rule{{From: []*security.Rule_From{{
+				Source: &security.Source{Principals: []string{"cluster.local/ns/foo/sa/" + name}},
+			}}}},
+		},
+	}
+}
+
+func newWaypointAuthzTest(t *testing.T, configs ...config.Config) (*ListenerBuilder, *model.Service, inboundChainConfig) {
+	t.Helper()
+	svc := buildHTTPService("service-a.foo.svc.cluster.local", visibility.Public, "10.0.0.1", "foo", 80)
+	svc.Attributes.Name = "service-a"
+	backend := buildHTTPService("service-b.foo.svc.cluster.local", visibility.Public, "10.0.0.2", "foo", 80)
+	backend.Attributes.Name = "service-b"
+	cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc, backend}, Configs: configs})
+	proxy := cg.SetupProxy(&model.Proxy{
+		Type: model.Waypoint, ConfigNamespace: "foo",
+		Labels: map[string]string{"gateway.networking.k8s.io/gateway-name": "waypoint"},
+	})
+	cc := inboundChainConfig{
+		telemetryMetadata: telemetry.FilterChainMetadata{InstanceHostname: svc.Hostname},
+		port:              model.ServiceInstancePort{ServicePort: svc.Ports[0], TargetPort: 80},
+		clusterName:       model.BuildInboundSubsetKey(80),
+		hbone:             true,
+	}
+	return NewListenerBuilder(proxy, cg.PushContext()), svc, cc
 }
 
 func TestWaypointInboundRouteHashPolicy(t *testing.T) {

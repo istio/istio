@@ -39,6 +39,7 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/collection"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/gvk"
@@ -49,6 +50,7 @@ import (
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/kubetypes"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/slices"
 )
 
 var scope = log.RegisterScope("kube", "Kubernetes client messages")
@@ -420,6 +422,7 @@ func (cl *Client) addCRD(name string, opts krt.OptionsBuilder) {
 	collection := krt.MapCollection(wrappedClient, func(obj controllers.Object) config.Config {
 		cfg := translateFunc(obj)
 		cfg.Domain = cl.domainSuffix
+		cfg.Annotations = stripInternalAnnotations(cfg.Annotations)
 		return cfg
 	}, opts.WithName("collection/"+resourceGVK.Kind)...)
 	index := krt.NewNamespaceIndex(collection)
@@ -434,6 +437,30 @@ func (cl *Client) addCRD(name string, opts krt.OptionsBuilder) {
 			}, false),
 		},
 	}
+}
+
+// stripInternalAnnotations removes annotations reserved for Istio's internal use from externally-sourced config.
+// Admission validation rejects these on write, but it cannot protect objects that were persisted before the check
+// existed, or created while the webhook was unavailable. Internally-generated configs (e.g. from the Kubernetes
+// Gateway API controller) do not flow through this client, so dropping them here is safe.
+func stripInternalAnnotations(in map[string]string) map[string]string {
+	found := false
+	for _, a := range constants.UserForbiddenInternalAnnotations {
+		if _, f := in[a]; f {
+			found = true
+			scope.Warnf("ignoring reserved annotation %q set on externally-provided config", a)
+		}
+	}
+	if !found {
+		return in
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if !slices.Contains(constants.UserForbiddenInternalAnnotations, k) {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func (cl *Client) inRevision(obj any) bool {

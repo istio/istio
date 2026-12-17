@@ -140,12 +140,16 @@ type ClusterBuilder struct {
 	passThroughBindIPs []string            // Passthrough IPs to be used while building clusters.
 	supportsIPv4       bool                // Whether Proxy IPs has IPv4 address.
 	supportsIPv6       bool                // Whether Proxy IPs has IPv6 address.
+	hboneConnectWait   bool                // Must also be included in clusterCache.
 	sendHbone          bool                // Does the proxy support HBONE
 	locality           *core.Locality      // Locality information of proxy.
 	proxyLabels        map[string]string   // Proxy labels.
 	proxyView          model.ProxyView     // Proxy view of endpoints.
 	proxyIPAddresses   []string            // IP addresses on which proxy is listening on.
 	configNamespace    string              // Proxy config namespace.
+
+	gatewayClientCredential string
+
 	// PushRequest to look for updates.
 	req                       *model.PushRequest
 	cache                     model.XdsCache
@@ -166,6 +170,7 @@ func NewClusterBuilder(proxy *model.Proxy, req *model.PushRequest, cache model.X
 		supportsIPv4:       proxy.SupportsIPv4(),
 		supportsIPv6:       proxy.SupportsIPv6(),
 		sendHbone:          features.EnableHBONESend || proxy.IsWaypointProxy(),
+		hboneConnectWait:   util.HBONEConnectWaitEnabled(proxy),
 		locality:           proxy.Locality,
 		proxyLabels:        proxy.Labels,
 		proxyView:          proxy.GetView(),
@@ -173,6 +178,9 @@ func NewClusterBuilder(proxy *model.Proxy, req *model.PushRequest, cache model.X
 		configNamespace:    proxy.ConfigNamespace,
 		req:                req,
 		cache:              cache,
+	}
+	if proxy.Type == model.Router && proxy.MergedGateway != nil {
+		cb.gatewayClientCredential = proxy.MergedGateway.BackendClientCredential
 	}
 	if proxy.Metadata != nil {
 		if proxy.Metadata.TLSClientCertChain != "" {
@@ -391,6 +399,7 @@ func (cb *ClusterBuilder) applyDestinationRule(mc *clusterWrapper, clusterMode C
 	}
 
 	if clusterMode == DefaultClusterMode {
+		opts.gatewayClientCredential = cb.gatewayClientCredential
 		opts.serviceAccounts = serviceAccounts
 		// For DFP clusters, we use auto_sni instead of static SNI
 		if !mc.isDFPCluster {

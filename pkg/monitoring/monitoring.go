@@ -20,6 +20,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/otlptranslator"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
@@ -55,11 +56,8 @@ func RegisterPrometheusExporter(reg prometheus.Registerer, gatherer prometheus.G
 	promOpts := []otelprom.Option{
 		otelprom.WithoutScopeInfo(),
 		otelprom.WithoutTargetInfo(),
-		// nolint: staticcheck // no need to migrate
-		otelprom.WithoutUnits(),
+		otelprom.WithTranslationStrategy(otlptranslator.UnderscoreEscapingWithoutSuffixes),
 		otelprom.WithRegisterer(reg),
-		// nolint: staticcheck // no need to migrate
-		otelprom.WithoutCounterSuffixes(),
 	}
 
 	prom, err := otelprom.New(promOpts...)

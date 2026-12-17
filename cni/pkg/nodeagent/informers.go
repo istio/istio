@@ -148,6 +148,9 @@ func (s *InformerHandlers) Start() {
 	// Wait for all events to be queued
 	kube.WaitForCacheSync("informer", s.ctx.Done(), s.pods.HasSynced, s.namespaces.HasSynced)
 	go s.queue.Run(s.ctx.Done())
+	if ReconcileEnrollmentInterval > 0 {
+		go s.enqueueEnrollmentChecks(ReconcileEnrollmentInterval)
+	}
 	// Note that we are explicitly *not* doing
 	// 'kube.WaitForCacheSync("informer queue", s.ctx.Done(), s.queue.HasSynced)'
 	// here, because we cannot successfully process the event queue until a ztunnel connects.
@@ -211,7 +214,39 @@ func (s *InformerHandlers) isNamespaceExcluded(namespace string) bool {
 	return excluded
 }
 
+// enrollmentCheck is the periodic enrollment check. It goes through the event queue, so it never runs
+// alongside the informer adding a pod to the mesh or removing one from it.
+type enrollmentCheck struct{}
+
+func (s *InformerHandlers) podsToKeepEnrolled() []*corev1.Pod {
+	return slices.Filter(s.GetActiveAmbientPodSnapshot(), func(pod *corev1.Pod) bool {
+		ns := s.namespaces.Get(pod.Namespace, "")
+		return ns != nil && s.enablementSelector.Matches(pod, ns.Labels) && !s.isNamespaceExcluded(pod.Namespace)
+	})
+}
+
+func (s *InformerHandlers) enqueueEnrollmentChecks(interval time.Duration) {
+	log.Infof("checking ambient enrollment every %s", interval)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.queue.Add(enrollmentCheck{})
+		}
+	}
+}
+
 func (s *InformerHandlers) reconcile(input any) error {
+	if _, ok := input.(enrollmentCheck); ok {
+		// Not returned for a retry: the next check covers whatever this one could not fix.
+		if err := s.dataplane.ReconcileEnrollment(s.ctx, s.podsToKeepEnrolled()); err != nil {
+			log.Errorf("failed to reconcile ambient enrollment: %v", err)
+		}
+		return nil
+	}
 	event := input.(controllers.Event)
 
 	defer EventTotals.With(eventTypeTag.Value(event.Event.String())).Increment()
@@ -332,6 +367,18 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 			return nil
 		}
 
+		// Drain any enrolled pod that is terminating, judged on its current state alone. The ztunnel
+		// server sends each pod's drain once, so repeat updates while terminating are no-ops.
+		// This records the drain in queue order, so a later delete for the pod always clears it,
+		// and sends it in the background so a slow ztunnel never holds up the queue.
+		// Best effort: RemovePodFromMesh still follows.
+		if isEnrolled && currentPod.DeletionTimestamp != nil {
+			log.Debug("pod is terminating, draining its inbound connections")
+			if err := s.dataplane.DrainPodInMesh(s.ctx, currentPod); err != nil {
+				log.Warnf("DrainPodInMesh for terminating pod returned error: %v", err)
+			}
+		}
+
 		// Self-heal the host probe ipset for an already-enrolled pod whose probe IP just
 		// (re)appeared. Gate on an actual IP change versus the
 		// previous event so that the many status updates unrelated to networking (pod
@@ -342,6 +389,13 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 			if len(podIPs) > 0 && !slices.EqualUnordered(podIPs, util.GetPodIPsIfPresent(oldPod)) {
 				if err := s.dataplane.SyncHostProbeIPSet(currentPod, podIPs); err != nil {
 					log.Warnf("failed to sync host probe ipset for enrolled pod, will retry: %v", err)
+					return err
+				}
+				// A new pod IP is the observable side of a replaced sandbox: the pod keeps its UID,
+				// so nothing else reports that the network namespace this pod was enrolled in - and
+				// with it its redirection rules and its ztunnel proxy - is gone.
+				if err := s.dataplane.ReconcileEnrollment(s.ctx, []*corev1.Pod{currentPod}); err != nil {
+					log.Warnf("failed to reconcile enrollment for pod, will retry: %v", err)
 					return err
 				}
 			}

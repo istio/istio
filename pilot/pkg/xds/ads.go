@@ -250,13 +250,11 @@ func (s *DiscoveryServer) initConnection(node *core.Node, con *Connection, ident
 	if alias, exists := s.ClusterAliases[proxy.Metadata.ClusterID]; exists {
 		proxy.Metadata.ClusterID = alias
 	}
-	// To ensure push context is monotonically increasing, setup LastPushContext before we addCon. This
-	// way only new push contexts will be registered for this proxy.
-	proxy.LastPushContext = s.globalPushContext()
 	// First request so initialize connection id and start tracking it.
 	con.SetID(connectionID(proxy.ID))
 	con.node = node
 	con.proxy = proxy
+	con.proxy.AuthenticatedClusterID = con.authClusterID
 	if proxy.IsZTunnel() && !features.EnableAmbient {
 		return fmt.Errorf("ztunnel requires PILOT_ENABLE_AMBIENT=true")
 	}
@@ -271,7 +269,7 @@ func (s *DiscoveryServer) initConnection(node *core.Node, con *Connection, ident
 	// a better choice, it introduces a race condition; If we complete initialization of a new push
 	// context between initializeProxy and addCon, we would not get any pushes triggered for the new
 	// push context, leading the proxy to have a stale state until the next push.
-	s.addCon(con.ID(), con)
+	s.registerConnection(con)
 	// Register that initialization is complete. This triggers to calls that it is safe to access the
 	// proxy
 	defer con.MarkInitialized()
@@ -284,11 +282,23 @@ func (s *DiscoveryServer) initConnection(node *core.Node, con *Connection, ident
 	return nil
 }
 
+// registerConnection sets LastPushContext and starts tracking the connection. Both run under pushMu so a full
+// push can't publish a new context and snapshot the clients in between. Otherwise the proxy would start on the
+// old context and miss that push, and later endpoint-only pushes (which skip computeProxyState) would build from
+// its old SidecarScope with a fresh Start, poisoning the cache. authorize runs before this, outside the lock.
+func (s *DiscoveryServer) registerConnection(con *Connection) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	// Set before addCon so only newer push contexts are delivered to this proxy.
+	con.proxy.LastPushContext = s.globalPushContext()
+	s.addCon(con)
+}
+
 func (s *DiscoveryServer) closeConnection(con *Connection) {
 	if con.ID() == "" {
 		return
 	}
-	s.removeCon(con.ID())
+	s.removeCon(con)
 	s.WorkloadEntryController.OnDisconnect(con)
 }
 
@@ -312,6 +322,7 @@ func (s *DiscoveryServer) initProxyMetadata(node *core.Node) (*model.Proxy, erro
 	// Update the config namespace associated with this proxy
 	proxy.ConfigNamespace = model.GetProxyConfigNamespace(proxy)
 	proxy.XdsNode = node
+	disableHBONEConnectWaitIfUnsupported(proxy, node)
 	return proxy, nil
 }
 
@@ -385,6 +396,16 @@ func (s *DiscoveryServer) initializeProxy(con *Connection) error {
 	return nil
 }
 
+func waypointUpdated(request *model.PushRequest, proxy *model.Proxy) bool {
+	key := model.WaypointKeyForProxy(proxy)
+	for ref := range request.WaypointsUpdated {
+		if ref.Matches(key) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.PushRequest) {
 	proxy.Lock()
 	defer proxy.Unlock()
@@ -430,6 +451,16 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 			// we intentionally skip kind.Endpoints here, as endpoints do not trigger sidecar scope computation.
 			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication, kind.Sidecar:
 				shouldResetSidecarScope = true
+			case kind.EnvoyFilter, kind.RequestAuthentication, kind.TrafficExtension:
+				// A waypoint scope holds the services these reference.
+				if proxy.Type == model.Waypoint {
+					shouldResetSidecarScope = true
+				}
+			case kind.Address:
+				// A waypoint scope holds the services attached to it, which change without a ServiceEntry update.
+				if proxy.Type == model.Waypoint && waypointUpdated(request, proxy) {
+					shouldResetSidecarScope = true
+				}
 			case kind.Gateway:
 				shouldResetGateway = true
 			case kind.Ingress:
@@ -527,19 +558,27 @@ var KnownOrderedTypeUrls = sets.New(PushOrder...)
 func (s *DiscoveryServer) adsClientCount() int {
 	s.adsClientsMutex.RLock()
 	defer s.adsClientsMutex.RUnlock()
-	return len(s.adsClients)
+	return s.numAdsClients
+}
+
+func (s *DiscoveryServer) findClientByIP(clusterID cluster.ID, ip string) *Connection {
+	s.adsClientsMutex.RLock()
+	defer s.adsClientsMutex.RUnlock()
+
+	for _, con := range s.adsClients[ip] {
+		select {
+		case <-con.InitializedCh():
+			if con.proxy.Metadata.ClusterID == clusterID {
+				return con
+			}
+		default:
+		}
+	}
+	return nil
 }
 
 func (s *DiscoveryServer) ProxyUpdate(clusterID cluster.ID, ip string) {
-	var connection *Connection
-
-	for _, v := range s.Clients() {
-		if v.proxy.Metadata.ClusterID == clusterID && v.proxy.IPAddresses[0] == ip {
-			connection = v
-			break
-		}
-	}
-
+	connection := s.findClientByIP(clusterID, ip)
 	// It is possible that the envoy has not connected to this pilot, maybe connected to another pilot
 	if connection == nil {
 		return
@@ -551,41 +590,53 @@ func (s *DiscoveryServer) ProxyUpdate(clusterID cluster.ID, ip string) {
 		}
 	}
 
+	// Read the context and stamp Start under pushMu so this forced push can't carry a context older than one
+	// already delivered to the proxy; it would otherwise regress the proxy's SidecarScope.
+	s.pushMu.Lock()
 	s.pushQueue.Enqueue(connection, &model.PushRequest{
 		Push:   s.globalPushContext(),
 		Start:  time.Now(),
 		Reason: model.NewReasonStats(model.ProxyUpdate),
 		Forced: true,
 	})
+	s.pushMu.Unlock()
 }
 
 // AdsPushAll will send updates to all nodes.
 // Mainly used in Debug interface.
 func AdsPushAll(s *DiscoveryServer) {
 	s.AdsPushAll(&model.PushRequest{
-		Push:   s.globalPushContext(),
 		Reason: model.NewReasonStats(model.DebugTrigger),
 		Forced: true,
 	})
 }
 
-// AdsPushAll will send updates to all nodes.
+// AdsPushAll will send updates to all nodes using the current global push context. Any req.Push is overwritten:
+// the context is read under pushMu so it is consistent with Start and the queue order.
 func (s *DiscoveryServer) AdsPushAll(req *model.PushRequest) {
+	s.pushMu.Lock()
+	req.Push = s.globalPushContext()
+	s.startPushLocked(req)
+	s.pushMu.Unlock()
+
+	s.recordPush(req)
+}
+
+// recordPush logs and records metrics for a push. It is kept outside pushMu to keep the critical section short.
+func (s *DiscoveryServer) recordPush(req *model.PushRequest) {
 	totalService := req.Push.GetTotalServiceCount()
 	log.Infof("XDS: Pushing Services:%d ConnectedEndpoints:%d Version:%s",
 		totalService, s.adsClientCount(), req.Push.PushVersion)
 	monServices.Record(float64(totalService))
+}
 
+// startPushLocked stamps req.Start and enqueues the request for all connections.
+// The caller must hold pushMu so req.Push, the cache clear, and req.Start are consistent.
+func (s *DiscoveryServer) startPushLocked(req *model.PushRequest) {
 	// Make sure the ConfigsUpdated map exists
 	if req.ConfigsUpdated == nil {
 		req.ConfigsUpdated = make(sets.Set[model.ConfigKey])
 	}
-
-	s.StartPush(req)
-}
-
-// Send a signal to all connections, with a push event.
-func (s *DiscoveryServer) StartPush(req *model.PushRequest) {
 	// Push config changes, iterating over connected envoys.
 	if log.DebugEnabled() {
 		currentlyPending := s.pushQueue.Pending()
@@ -599,24 +650,38 @@ func (s *DiscoveryServer) StartPush(req *model.PushRequest) {
 	}
 }
 
-func (s *DiscoveryServer) addCon(conID string, con *Connection) {
+func (s *DiscoveryServer) addCon(con *Connection) {
 	s.adsClientsMutex.Lock()
 	defer s.adsClientsMutex.Unlock()
-	s.adsClients[conID] = con
+	ip := con.proxy.IPAddresses[0]
+	clients := s.adsClients[ip]
+	if clients == nil {
+		clients = make(map[string]*Connection)
+		s.adsClients[ip] = clients
+	}
+	clients[con.ID()] = con
+	s.numAdsClients++
 	recordXDSClients(con.proxy.Metadata.IstioVersion, 1)
 }
 
-func (s *DiscoveryServer) removeCon(conID string) {
+func (s *DiscoveryServer) removeCon(con *Connection) {
 	s.adsClientsMutex.Lock()
 	defer s.adsClientsMutex.Unlock()
 
-	if con, exist := s.adsClients[conID]; !exist {
+	ip := con.proxy.IPAddresses[0]
+	clients := s.adsClients[ip]
+	conID := con.ID()
+	if _, exists := clients[conID]; !exists {
 		log.Errorf("ADS: Removing connection for non-existing node:%v.", conID)
 		xds.TotalXDSInternalErrors.Increment()
-	} else {
-		delete(s.adsClients, conID)
-		recordXDSClients(con.proxy.Metadata.IstioVersion, -1)
+		return
 	}
+	delete(clients, conID)
+	if len(clients) == 0 {
+		delete(s.adsClients, ip)
+	}
+	s.numAdsClients--
+	recordXDSClients(con.proxy.Metadata.IstioVersion, -1)
 }
 
 func (conn *Connection) Clusters() []string {

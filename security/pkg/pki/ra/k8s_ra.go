@@ -27,6 +27,7 @@ import (
 
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/security/pkg/k8s/chiron"
 	"istio.io/istio/security/pkg/pki/ca"
 	raerror "istio.io/istio/security/pkg/pki/error"
@@ -39,8 +40,9 @@ type KubernetesRA struct {
 	keyCertBundle                *util.KeyCertBundle
 	raOpts                       *IstioRAOptions
 	caCertificatesFromMeshConfig map[string]string
+	certSignerNamespaceMap       map[string]string
 	certSignerDomain             string
-	// mutex protects the R/W to caCertificatesFromMeshConfig.
+	// mutex protects the R/W to caCertificatesFromMeshConfig and certSignerNamespaceMap.
 	mutex sync.RWMutex
 }
 
@@ -58,6 +60,7 @@ func NewKubernetesRA(raOpts *IstioRAOptions) (*KubernetesRA, error) {
 		keyCertBundle:                keyCertBundle,
 		certSignerDomain:             raOpts.CertSignerDomain,
 		caCertificatesFromMeshConfig: make(map[string]string),
+		certSignerNamespaceMap:       make(map[string]string),
 	}
 	return istioRA, nil
 }
@@ -93,8 +96,12 @@ func (r *KubernetesRA) Sign(csrPEM []byte, certOpts ca.CertOpts) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	certSigner := certOpts.CertSigner
 
+	if err := r.authorizeCertSigner(csrPEM, certOpts.CertSigner); err != nil {
+		return nil, err
+	}
+
+	certSigner := certOpts.CertSigner
 	return r.kubernetesSign(context.Background(), csrPEM, r.raOpts.CaCertFile, certSigner, certOpts.TTL)
 }
 
@@ -170,6 +177,57 @@ func (r *KubernetesRA) SetCACertificatesFromMeshConfig(caCertificates []*meshcon
 			}
 		}
 	}
+	r.mutex.Unlock()
+}
+
+// authorizeCertSigner enforces cert_signer_namespace_map. Requests for the default signer (empty
+// certSigner) are always allowed. Requests for any other signer require every identity in the CSR
+// (i.e. every identity the issued certificate will carry) to be a SPIFFE ID whose namespace is
+// mapped to the requested signer. Checking the CSR rather than the caller identities prevents a
+// caller holding identities in multiple namespaces from using one namespace's signer for another.
+// The trust domain of the identities is not considered.
+func (r *KubernetesRA) authorizeCertSigner(csrPEM []byte, certSigner string) error {
+	r.mutex.RLock()
+	nsMap := r.certSignerNamespaceMap
+	r.mutex.RUnlock()
+	if len(nsMap) == 0 || certSigner == "" {
+		return nil
+	}
+	csr, err := util.ParsePemEncodedCSR(csrPEM)
+	if err != nil {
+		return raerror.NewError(raerror.CSRError, err)
+	}
+	csrIDs, err := util.ExtractIDs(csr.Extensions)
+	if err != nil {
+		return raerror.NewError(raerror.CSRError, err)
+	}
+	if len(csrIDs) == 0 {
+		return raerror.NewError(raerror.CSRError,
+			fmt.Errorf("cert signer namespace map is set but CSR has no identities"))
+	}
+	for _, csrID := range csrIDs {
+		id, err := spiffe.ParseIdentity(csrID)
+		if err != nil {
+			return raerror.NewError(raerror.CSRError,
+				fmt.Errorf("failed to parse SPIFFE identity %q: %v", csrID, err))
+		}
+		authorized, ok := nsMap[id.Namespace]
+		if !ok {
+			return raerror.NewError(raerror.PermissionDenied,
+				fmt.Errorf("namespace %q is not authorized for signer %q by cert_signer_namespace_map", id.Namespace, certSigner))
+		}
+		if certSigner != authorized {
+			return raerror.NewError(raerror.PermissionDenied,
+				fmt.Errorf("namespace %q requested signer %q but is authorized for %q",
+					id.Namespace, certSigner, authorized))
+		}
+	}
+	return nil
+}
+
+func (r *KubernetesRA) SetCertSignerNamespaceMap(m map[string]string) {
+	r.mutex.Lock()
+	r.certSignerNamespaceMap = m
 	r.mutex.Unlock()
 }
 

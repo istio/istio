@@ -355,6 +355,43 @@ func TestDoesntReturnRetryableErrorOnIptablesFail(t *testing.T) {
 	}
 }
 
+func TestReconcileEnrollmentReEnrollsPodWhoseNetnsWasReplaced(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+
+	pod := buildConvincingPod(false)
+	podUID := string(pod.UID)
+
+	podNsMap := newPodNetnsCache(openNsTestOverride)
+	fakeIptDeps := &dependencies.DependenciesStub{}
+	nlDeps := &fakeIptablesDeps{}
+	_, podIptC, _ := iptables.NewIptablesConfigurator(nil, nil, fakeIptDeps, fakeIptDeps, nlDeps)
+	ztunnelServer := &fakeZtunnel{}
+	finder := &fakePodNetnsFinder{inodes: map[types.UID]uint64{pod.UID: 1}}
+
+	netServer := newNetServer(ztunnelServer, podNsMap, podIptC, finder)
+	netServer.netnsRunner = func(fdable NetnsFd, toRun func() error) error { return toRun() }
+	netServer.Start(ctx)
+
+	podNsMap.UpsertPodCacheWithNetns(podUID, WorkloadInfo{Workload: podToWorkload(pod), Netns: newFakeNsInode(1, 1)})
+	assert.NoError(t, netServer.ReconcileEnrollment(ctx, []*corev1.Pod{pod}))
+	assert.Equal(t, 0, ztunnelServer.addedPods.Load())
+
+	finder.inodes[pod.UID] = 2
+	assert.NoError(t, netServer.ReconcileEnrollment(ctx, []*corev1.Pod{pod}))
+	assert.Equal(t, 1, ztunnelServer.addedPods.Load())
+	assert.Equal(t, uint64(2), podNsMap.Get(podUID).Inode())
+
+	assert.NoError(t, netServer.ReconcileEnrollment(ctx, []*corev1.Pod{pod}))
+	assert.Equal(t, 1, ztunnelServer.addedPods.Load())
+
+	cached := podNsMap.Get(podUID)
+	for _, netns := range finder.opened {
+		assert.Equal(t, netns != cached, netns.closed.Load())
+	}
+}
+
 func TestConstructInitialSnap(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -380,6 +417,32 @@ func TestConstructInitialSnap(t *testing.T) {
 	if fixture.podNsMap.Get("863b91d4-4b68-4efa-917f-4b560e3e86aa") == nil {
 		t.Fatal("expected pod to be in cache")
 	}
+}
+
+func TestConstructInitialSnapDrainsTerminatingPods(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+
+	running := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "running",
+			Namespace: "bar",
+			UID:       types.UID("863b91d4-4b68-4efa-917f-4b560e3e86aa"),
+		},
+		Status: corev1.PodStatus{
+			PodIP:  "99.9.9.9",
+			PodIPs: []corev1.PodIP{{IP: "99.9.9.9"}},
+		},
+	}
+	terminating := running.DeepCopy()
+	terminating.Name = "terminating"
+	terminating.UID = types.UID("12345")
+	terminating.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+
+	assert.NoError(t, fixture.netServer.ConstructInitialSnapshot([]*corev1.Pod{running, terminating}))
+	assert.Equal(t, fixture.ztunnelServer.drained(), []string{"12345"})
 }
 
 func TestConstructInitialSnapReconcilesPodsIfIptConfiguratorSupportsReconciliation(t *testing.T) {

@@ -32,6 +32,8 @@ const (
 	CAIllegalConfig
 	// CAInitFail means some other unexpected and fatal initialization failure
 	CAInitFail
+	// PermissionDenied means the caller is not authorized to obtain the requested certificate.
+	PermissionDenied
 )
 
 // Error encapsulates the short and long errors.
@@ -56,6 +58,8 @@ func (e Error) ErrorType() string {
 		return "TTL_ERROR"
 	case CertGenError:
 		return "CERT_GEN_ERROR"
+	case PermissionDenied:
+		return "PERMISSION_DENIED"
 	}
 	return "UNKNOWN"
 }
@@ -71,6 +75,8 @@ func (e Error) HTTPErrorCode() codes.Code {
 		return codes.InvalidArgument
 	case TTLError:
 		return codes.InvalidArgument
+	case PermissionDenied:
+		return codes.PermissionDenied
 	}
 	return codes.Internal
 }

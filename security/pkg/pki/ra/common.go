@@ -37,6 +37,9 @@ type RegistrationAuthority interface {
 	SetCACertificatesFromMeshConfig([]*meshconfig.MeshConfig_CertificateData)
 	// GetRootCertFromMeshConfig returns the root cert for the specific signer in mesh config
 	GetRootCertFromMeshConfig(signerName string) ([]byte, error)
+	// SetCertSignerNamespaceMap sets the mapping from workload namespace to the
+	// Kubernetes CSR signer suffix authorized for that namespace.
+	SetCertSignerNamespaceMap(map[string]string)
 }
 
 // CaExternalType : Type of External CA integration

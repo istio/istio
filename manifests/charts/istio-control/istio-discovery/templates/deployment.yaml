@@ -1,10 +1,11 @@
+{{- if include "istiod.renderWorkload" . }}
 {{- if or (eq .Values.global.resourceScope "all") (eq .Values.global.resourceScope "namespace") }}
 # Not created if istiod is running remotely
 {{- if or (not .Values.istiodRemote.enabled) (and .Values.istiodRemote.enabled .Values.istiodRemote.enabledLocalInjectorIstiod) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: istiod{{- if not (eq .Values.revision "") }}-{{ .Values.revision }}{{- end }}
+  name: {{ include "istiod.workloadName" . }}
   namespace: {{ .Release.Namespace | quote }}
   labels:
     app: istiod
@@ -42,6 +43,9 @@ spec:
       istio.io/rev: {{ .Values.revision | default "default" | quote }}
       {{- else }}
       istio: pilot
+      {{- end }}
+      {{- if eq (include "istiod.resourceGroup" .) "workload" }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
       {{- end }}
   template:
     metadata:
@@ -102,7 +106,7 @@ spec:
 {{- if contains "/" .Values.image }}
           image: "{{ .Values.image }}"
 {{- else }}
-          image: "{{ .Values.hub | default .Values.global.hub }}/{{ .Values.image | default "pilot" }}:{{ .Values.tag | default .Values.global.tag }}{{with (.Values.variant | default .Values.global.variant)}}-{{.}}{{end}}"
+          image: "{{ .Values.hub | default .Values.global.hub }}/{{ .Values.image | default "pilot" }}:{{ $imageTag := .Values.tag | default .Values.global.tag }}{{ $imageVariant := .Values.variant | default .Values.global.variant }}{{ $imageTag }}{{ if and $imageVariant (not (contains "@" (toString $imageTag))) }}-{{ $imageVariant }}{{ end }}"
 {{- end }}
 {{- if .Values.global.imagePullPolicy }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
@@ -219,6 +223,8 @@ spec:
 {{- if .Values.global.trustBundleName }}
           - name: PILOT_CA_CERT_CONFIGMAP
             value: "{{ .Values.global.trustBundleName }}"
+          - name: PILOT_CLUSTER_TRUST_BUNDLE_NAME
+            value: "istio.io:istiod-ca:{{ .Values.global.trustBundleName }}"
 {{- end }}
 {{- if .Values.crlConfigMapName }}
           - name: PILOT_CRL_CONFIGMAP
@@ -323,5 +329,6 @@ spec:
       {{- end }}
 
 ---
+{{- end }}
 {{- end }}
 {{- end }}

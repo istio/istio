@@ -32,6 +32,7 @@ import (
 	apiistioioapinetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/collection"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/gvk"
@@ -422,4 +423,42 @@ func TrackerHandler(tracker *assert.Tracker[string]) func(o config.Config, n con
 	return func(o config.Config, n config.Config, e model.Event) {
 		tracker.Record(fmt.Sprintf("%v/%v/%v", e, n.GroupVersionKind.Kind, krt.GetKey(n)))
 	}
+}
+
+// TestClientStripsInternalAnnotations is a regression test for Gateways that were persisted with forged internal
+// annotations (before validation rejected them, or while the webhook was down). They must not be honored when read
+// back from the CRD store, otherwise they would retain the cross-namespace merging exemption.
+func TestClientStripsInternalAnnotations(t *testing.T) {
+	fake := kube.NewFakeClient()
+	clienttest.MakeCRD(t, fake, collections.Gateway.GroupVersionResource())
+
+	annotations := map[string]string{"keep": "me"}
+	for _, a := range constants.UserForbiddenInternalAnnotations {
+		annotations[a] = "forged"
+	}
+	// Pre-populate the store before the client starts, simulating an upgrade or Istiod restart.
+	obj := &clientnetworkingv1alpha3.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "forged",
+			Namespace:   "attacker",
+			Annotations: annotations,
+		},
+		Spec: v1alpha3.Gateway{},
+	}
+	clienttest.NewWriter[*clientnetworkingv1alpha3.Gateway](t, fake).Create(obj)
+
+	store := New(fake, Option{})
+	stop := test.NewStop(t)
+	fake.RunAndWait(stop)
+	go store.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced)
+
+	var got *config.Config
+	retry.UntilOrFail(t, func() bool {
+		got = store.Get(gvk.Gateway, "forged", "attacker")
+		return got != nil
+	})
+	assert.Equal(t, got.Annotations, map[string]string{"keep": "me"})
+	// The informer's cached object must not have been mutated.
+	assert.Equal(t, len(obj.Annotations), len(constants.UserForbiddenInternalAnnotations)+1)
 }

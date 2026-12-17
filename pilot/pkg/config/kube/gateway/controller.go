@@ -31,6 +31,7 @@ import (
 	kubesecrets "istio.io/istio/pilot/pkg/credentials/kube"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pilot/pkg/serviceregistry/kube/controller"
 	"istio.io/istio/pilot/pkg/status"
 	"istio.io/istio/pkg/cluster"
@@ -125,6 +126,7 @@ type TypedResource struct {
 type Outputs struct {
 	Gateways                krt.Collection[Gateway]
 	GatewayConfigs          krt.Collection[config.Config]
+	GatewayBackendTLS       krt.Collection[BackendTLSSettings]
 	VirtualServices         krt.Collection[config.Config]
 	ReferenceGrants         gatewaycommon.ReferenceGrants
 	DestinationRules        krt.Collection[config.Config]
@@ -182,7 +184,7 @@ func NewController(
 		client:         kc,
 		cluster:        options.ClusterID,
 		revision:       options.Revision,
-		status:         &status.StatusCollections{},
+		status:         status.NewStatusCollections(tw, stop),
 		tagWatcher:     krt.NewRecomputeProtected(tw, false, opts.WithName("tagWatcher")...),
 		waitForCRD:     waitForCRD,
 		gatewayContext: krt.NewRecomputeProtected(atomic.NewPointer[gatewaycommon.GatewayContext](nil), false, opts.WithName("gatewayContext")...),
@@ -250,7 +252,7 @@ func NewController(
 	httpRoutesByInferencePool := krt.NewIndex(inputs.HTTPRoutes, "inferencepool-route", indexHTTPRouteByInferencePool)
 
 	GatewayClassStatus, GatewayClasses := gatewaycommon.GatewayClassesCollection(inputs.GatewayClasses, opts)
-	status.RegisterStatus(c.status, GatewayClassStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, GatewayClassStatus, GetStatus)
 
 	ReferenceGrants := gatewaycommon.BuildReferenceGrants(gatewaycommon.ReferenceGrantsCollection(inputs.ReferenceGrants, opts))
 	GatewayListenerConflicts := gatewaycommon.GatewayListenerConflictCollection(
@@ -277,7 +279,7 @@ func NewController(
 
 	// GatewaysStatus is not fully complete until its join with route attachments to report attachedRoutes.
 	// Do not register yet.
-	GatewaysStatus, Gateways := GatewayCollection(
+	GatewaysStatus, Gateways, GatewayBackendTLS := GatewayCollection(
 		inputs.Gateways,
 		ListenerSets,
 		GatewayListenerConflicts,
@@ -316,7 +318,7 @@ func NewController(
 		controllers.WithMaxAttempts(5))
 
 	if flags.EnableGatewayAPIInferenceExtension {
-		status.RegisterStatus(c.status, InferencePoolStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+		status.RegisterStatus(c.status, InferencePoolStatus, GetStatus)
 	}
 
 	RouteParents := BuildRouteParents(Gateways)
@@ -340,25 +342,25 @@ func NewController(
 		routeInputs,
 		opts,
 	)
-	status.RegisterStatus(c.status, tcpRoutes.Status, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, tcpRoutes.Status, GetStatus)
 	tlsRoutes := TLSRouteCollection(
 		inputs.TLSRoutes,
 		routeInputs,
 		opts,
 	)
-	status.RegisterStatus(c.status, tlsRoutes.Status, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, tlsRoutes.Status, GetStatus)
 	httpRoutes := HTTPRouteCollection(
 		inputs.HTTPRoutes,
 		routeInputs,
 		opts,
 	)
-	status.RegisterStatus(c.status, httpRoutes.Status, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, httpRoutes.Status, GetStatus)
 	grpcRoutes := GRPCRouteCollection(
 		inputs.GRPCRoutes,
 		routeInputs,
 		opts,
 	)
-	status.RegisterStatus(c.status, grpcRoutes.Status, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, grpcRoutes.Status, GetStatus)
 
 	RouteAttachments := krt.JoinCollection([]krt.Collection[RouteAttachment]{
 		tcpRoutes.RouteAttachments,
@@ -392,10 +394,10 @@ func NewController(
 	)
 
 	GatewayFinalStatus := FinalGatewayStatusCollection(GatewaysStatus, RouteAttachments, RouteAttachmentsIndex, opts)
-	status.RegisterStatus(c.status, GatewayFinalStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, GatewayFinalStatus, GetStatus)
 
 	ListenerSetFinalStatus := FinalListenerSetStatusCollection(ListenerSetStatus, RouteAttachments, RouteAttachmentsIndex, opts)
-	status.RegisterStatus(c.status, ListenerSetFinalStatus, GetStatus, c.tagWatcher.AccessUnprotected())
+	status.RegisterStatus(c.status, ListenerSetFinalStatus, GetStatus)
 
 	// Merge HTTP and gRPC base VirtualServices together so routes on the same
 	// gateway+hostname are combined into a single VirtualService, allowing
@@ -419,6 +421,7 @@ func NewController(
 		ReferenceGrants:         ReferenceGrants,
 		Gateways:                Gateways,
 		GatewayConfigs:          GatewayConfigs,
+		GatewayBackendTLS:       GatewayBackendTLS,
 		VirtualServices:         VirtualServices,
 		DestinationRules:        DestinationRules,
 		InferencePools:          InferencePools,
@@ -436,12 +439,23 @@ func NewController(
 					Namespace: t.Namespace,
 				}
 			}), false),
-		outputs.Gateways.RegisterBatch(pushXds(xdsUpdater,
-			func(t Gateway) model.ConfigKey {
+		// Push from GatewayConfigs, not Gateways: the push context builds its gateway index from GatewayConfigs
+		// (see List), which is derived from Gateways on its own queue. A push triggered by Gateways can run
+		// before GatewayConfigs has the change, and nothing pushes again once it has.
+		outputs.GatewayConfigs.RegisterBatch(pushXds(xdsUpdater,
+			func(t config.Config) model.ConfigKey {
 				return model.ConfigKey{
 					Kind:      kind.Gateway,
 					Name:      t.Name,
 					Namespace: t.Namespace,
+				}
+			}), false),
+		outputs.GatewayBackendTLS.RegisterBatch(pushXds(xdsUpdater,
+			func(t BackendTLSSettings) model.ConfigKey {
+				return model.ConfigKey{
+					Kind:      kind.Gateway,
+					Name:      t.ParentGateway.Name,
+					Namespace: t.ParentGateway.Namespace,
 				}
 			}), false),
 		outputs.InferencePools.Register(func(e krt.Event[InferencePool]) {
@@ -666,4 +680,26 @@ func (c *Controller) inRevision(obj any) bool {
 		return false
 	}
 	return config.LabelsInRevision(object.GetLabels(), c.revision)
+}
+
+// GetGatewayBackendClientCredentialName returns the backend client credential SDS resource name.
+func (c *Controller) GetGatewayBackendClientCredentialName(gateway types.NamespacedName) string {
+	gatewayTLS := c.outputs.GatewayBackendTLS.GetKey(gateway.String())
+	if gatewayTLS == nil {
+		return ""
+	}
+	if gatewayTLS.Error != nil {
+		return credentials.InvalidSecretTypeURI
+	}
+	if gatewayTLS.BackendTLS == nil || gatewayTLS.BackendTLS.ClientCertificateRef == nil {
+		return ""
+	}
+
+	ref := gatewayTLS.BackendTLS.ClientCertificateRef
+	if ref.Name == "" {
+		return credentials.InvalidSecretTypeURI
+	}
+
+	ns := ptr.OrDefault((*string)(ref.Namespace), gateway.Namespace)
+	return credentials.ToKubernetesGatewayResource(ns, string(ref.Name))
 }

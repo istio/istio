@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 62866
+releaseNotes:
+  - |
+    **Fixed** an Istiod crash when adding a remote cluster with both
+    `AMBIENT_ENABLE_MULTI_NETWORK` and `PILOT_ENABLE_CROSS_CLUSTER_WORKLOAD_ENTRY` disabled.
