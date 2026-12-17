@@ -48,8 +48,6 @@ type dumpTestCluster struct {
 	listDelay time.Duration
 }
 
-func (c *dumpTestCluster) String() string { return c.Topology.String() }
-
 func (c *dumpTestCluster) PodsForSelector(ctx context.Context, namespace string, selectors ...string) (*corev1.PodList, error) {
 	time.Sleep(c.listDelay)
 	return c.CLIClient.PodsForSelector(ctx, namespace, selectors...)

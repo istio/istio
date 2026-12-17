@@ -38,8 +38,6 @@ type dumpTestCluster struct {
 	cluster.Topology
 }
 
-func (c *dumpTestCluster) String() string { return c.Topology.String() }
-
 // dumpTestContext implements the parts of resource.Context that DumpDeployments and DumpWebhooks use.
 type dumpTestContext struct {
 	resource.Context
