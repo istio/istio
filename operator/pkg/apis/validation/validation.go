@@ -269,6 +269,7 @@ func validateFeatures(values *apis.Values, spec apis.IstioOperatorSpec) (Warning
 	validators := []FeatureValidator{
 		checkServicePorts,
 		checkAutoScaleAndReplicaCount,
+		checkResourceGroup,
 	}
 
 	var warnings Warnings
@@ -280,6 +281,15 @@ func validateFeatures(values *apis.Values, spec apis.IstioOperatorSpec) (Warning
 	}
 
 	return warnings, errs
+}
+
+// checkResourceGroup rejects a non-default pilot.resourceGroup, because istioctl install renders a single
+// release and the shared/workload split is only supported with Helm.
+func checkResourceGroup(values *apis.Values, _ apis.IstioOperatorSpec) (Warnings, util.Errors) {
+	if rg := values.GetPilot().GetResourceGroup(); rg != apis.ResourceGroup_default {
+		return nil, util.NewErrs(fmt.Errorf("values.pilot.resourceGroup=%s is only supported with Helm, istioctl install requires default", rg))
+	}
+	return nil, nil
 }
 
 // checkAutoScaleAndReplicaCount warns when autoscaleEnabled is true and k8s replicaCount is set.

@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63330
+releaseNotes:
+  - |
+    **Fixed** an issue where, with `ambient.ipv6` set to `false` and the iptables backend, the istio-cni
+    node agent failed every pod on a dual-stack cluster with `failed to add IP ... to ipset: no such file or directory`.
+    The agent now skips IPv6 pod addresses when IPv6 is disabled, as the nftables backend already does.

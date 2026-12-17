@@ -367,6 +367,18 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 			return nil
 		}
 
+		// Drain any enrolled pod that is terminating, judged on its current state alone. The ztunnel
+		// server sends each pod's drain once, so repeat updates while terminating are no-ops.
+		// This records the drain in queue order, so a later delete for the pod always clears it,
+		// and sends it in the background so a slow ztunnel never holds up the queue.
+		// Best effort: RemovePodFromMesh still follows.
+		if isEnrolled && currentPod.DeletionTimestamp != nil {
+			log.Debug("pod is terminating, draining its inbound connections")
+			if err := s.dataplane.DrainPodInMesh(s.ctx, currentPod); err != nil {
+				log.Warnf("DrainPodInMesh for terminating pod returned error: %v", err)
+			}
+		}
+
 		// Self-heal the host probe ipset for an already-enrolled pod whose probe IP just
 		// (re)appeared. Gate on an actual IP change versus the
 		// previous event so that the many status updates unrelated to networking (pod

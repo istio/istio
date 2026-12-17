@@ -21,6 +21,10 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
+// DevelopmentBundleVersion identifies Gateway API development bundles, which
+// may contain changes newer than the latest released bundle.
+const DevelopmentBundleVersion = "v0.0.0-dev"
+
 // MinimumCRDVersions is the minimum Gateway API bundle version (the value of the
 // `gateway.networking.k8s.io/bundle-version` annotation on the CRD) required by
 // this Istio binary, keyed by CRD name. CRDs below the listed version are not

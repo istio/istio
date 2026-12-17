@@ -22,7 +22,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	metadatafake "k8s.io/client-go/metadata/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/gateway-api/pkg/consts"
 
+	"istio.io/istio/pkg/config/schema/gatewayapi"
 	"istio.io/istio/pkg/config/schema/gvr"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/test"
@@ -30,7 +33,12 @@ import (
 
 func MakeCRD(t test.Failer, c kube.Client, g schema.GroupVersionResource) {
 	t.Helper()
-	MakeCRDWithAnnotations(t, c, g, nil)
+	var annotations map[string]string
+	if g.Group == gatewayv1.GroupName {
+		// Fake Gateway API CRDs model the versions in the compiled-in schemas.
+		annotations = map[string]string{consts.BundleVersionAnnotation: gatewayapi.DevelopmentBundleVersion}
+	}
+	MakeCRDWithAnnotations(t, c, g, annotations)
 }
 
 func MakeCRDWithAnnotations(t test.Failer, c kube.Client, g schema.GroupVersionResource, annotations map[string]string) {

@@ -56,11 +56,9 @@ const (
 
 func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 	testCases := []struct {
-		name                 string
-		inputAuthzPol        *securityclient.AuthorizationPolicy
-		expectStatusMessage  *model.StatusMessage
-		checkEffectiveRules  bool
-		expectEffectiveRules bool
+		name                string
+		inputAuthzPol       *securityclient.AuthorizationPolicy
+		expectStatusMessage *model.StatusMessage
 	}{
 		{
 			name: "no status - targetRef is not for ztunnel",
@@ -238,7 +236,7 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 			expectStatusMessage: nil,
 		},
 		{
-			name: "DENY policy with only L7 attributes results in no effect at ztunnel",
+			name: "DENY policy with only L7 attributes denies all traffic in scope",
 			inputAuthzPol: &securityclient.AuthorizationPolicy{
 				Spec: v1beta1.AuthorizationPolicy{
 					Action: v1beta1.AuthorizationPolicy_DENY,
@@ -261,11 +259,10 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
-					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
+					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: false,
 		},
 		{
 			name: "DENY policy with mixed L4 and L7 attributes is enforced without HTTP rules",
@@ -294,11 +291,10 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
 					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: true,
 		},
 		{
 			name: "DENY policy with L7-only and separate L4 rule is still enforced",
@@ -335,11 +331,10 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
 					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: true,
 		},
 		{
 			name: "DENY policy with empty catch-all rule and L7-only rule is still enforced",
@@ -366,14 +361,13 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: notRequestPrincipals). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"DENY policy with HTTP attributes is enforced without the HTTP rules. " +
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
 					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: true,
 		},
 		{
-			name: "DENY policy with L4 From and L7 When is a no-op due to AND empty clause",
+			name: "DENY policy with L4 From and L7 When is enforced on the L4 From",
 			inputAuthzPol: &securityclient.AuthorizationPolicy{
 				Spec: v1beta1.AuthorizationPolicy{
 					Action: v1beta1.AuthorizationPolicy_DENY,
@@ -402,14 +396,13 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: request.headers[x-token]). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
-					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
+					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: false,
 		},
 		{
-			name: "DENY policy with L4 From and L7-only To methods is a no-op due to AND empty clause",
+			name: "DENY policy with L4 From and L7-only To methods is enforced on the L4 From",
 			inputAuthzPol: &securityclient.AuthorizationPolicy{
 				Spec: v1beta1.AuthorizationPolicy{
 					Action: v1beta1.AuthorizationPolicy_DENY,
@@ -439,24 +432,17 @@ func TestConvertAuthorizationPolicyStatus(t *testing.T) {
 				Reason: "UnsupportedValue",
 				Message: "ztunnel does not support HTTP attributes (found: methods). " +
 					"In ambient mode you must use a waypoint proxy to enforce HTTP rules. " +
-					"After omitting unsupported HTTP attributes, this DENY policy has no enforceable rules at ztunnel and will have no effect. " +
-					"Deploy a waypoint proxy and use a targetRef to enforce this policy.",
+					"Within a DENY policy, HTTP attributes are treated as matching all traffic, so rules are " +
+					"enforced on their remaining attributes only, and a rule with only HTTP attributes denies all traffic in scope. " +
+					"This will be more restrictive than requested.",
 			},
-			checkEffectiveRules:  true,
-			expectEffectiveRules: false,
 		},
 	}
 
 	for _, tt := range testCases {
 		t.Run(tt.name, func(t *testing.T) {
-			outPol, outStatusMessage := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), tt.inputAuthzPol)
+			_, outStatusMessage := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), tt.inputAuthzPol)
 			assert.Equal(t, tt.expectStatusMessage, outStatusMessage)
-			if tt.checkEffectiveRules {
-				if outPol == nil {
-					t.Fatal("expected non-nil authorization policy when checking effective rules")
-				}
-				assert.Equal(t, tt.expectEffectiveRules, hasEffectiveRules(outPol.Groups))
-			}
 		})
 	}
 }
@@ -1715,6 +1701,65 @@ func TestConvertAuthorizationPolicyNilEntries(t *testing.T) {
 	}
 }
 
+func TestConvertAuthorizationPolicyScope(t *testing.T) {
+	testCases := []struct {
+		name      string
+		namespace string
+		selector  *apiv1beta1.WorkloadSelector
+		want      security.Scope
+	}{
+		{
+			name:      "nil selector",
+			namespace: "ns",
+			selector:  nil,
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty selector",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{},
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty match labels",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{}},
+			want:      security.Scope_NAMESPACE,
+		},
+		{
+			name:      "empty selector in root namespace",
+			namespace: rootns,
+			selector:  &apiv1beta1.WorkloadSelector{},
+			want:      security.Scope_GLOBAL,
+		},
+		{
+			name:      "match labels",
+			namespace: "ns",
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{"app": "a"}},
+			want:      security.Scope_WORKLOAD_SELECTOR,
+		},
+		{
+			name:      "match labels in root namespace",
+			namespace: rootns,
+			selector:  &apiv1beta1.WorkloadSelector{MatchLabels: map[string]string{"app": "a"}},
+			want:      security.Scope_WORKLOAD_SELECTOR,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, gotStatus := convertAuthorizationPolicy(rootns, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), &securityclient.AuthorizationPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: tc.namespace},
+				Spec: v1beta1.AuthorizationPolicy{
+					Selector: tc.selector,
+					Action:   v1beta1.AuthorizationPolicy_DENY,
+				},
+			})
+			assert.Equal(t, gotStatus, nil)
+			assert.Equal(t, got.Scope, tc.want)
+		})
+	}
+}
+
 func TestConvertAuthorizationPolicyTrustDomains(t *testing.T) {
 	prefix := func(v string) *security.StringMatch {
 		return &security.StringMatch{MatchType: &security.StringMatch_Prefix{Prefix: v}}
@@ -1899,7 +1944,7 @@ func TestConvertAuthorizationPolicyTrustDomains(t *testing.T) {
 			want:   []*security.Group{group(&security.Match{Principals: []*security.StringMatch{presence}})},
 			wantStatus: &model.StatusMessage{
 				Reason: "UnsupportedValue",
-				Message: fmt.Sprintf(httpRuleFmt, "requestPrincipals", httpDenyMixedBoilerplate) + " " +
+				Message: fmt.Sprintf(httpRuleFmt, "requestPrincipals", httpDenyRuleBoilerplate) + " " +
 					fmt.Sprintf(trustDomainFmt, "trustDomains", trustDomainDenyBoilerplate),
 			},
 		},

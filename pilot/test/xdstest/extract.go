@@ -38,6 +38,7 @@ import (
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pkg/maps"
 	pm "istio.io/istio/pkg/model"
+	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
@@ -507,6 +508,34 @@ func Dump(t test.Failer, p proto.Message) string {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// ExtractSubjectAltNames returns the sorted SANs that vc matches. A regex matcher is returned as the
+// canonical SPIFFE ID in candidates it was built from, or as "regex:<pattern>".
+func ExtractSubjectAltNames(vc *tls.CertificateValidationContext, candidates ...string) []string {
+	regexSAN := map[string]string{}
+	for _, c := range candidates {
+		if id, err := spiffe.ParseIdentity(c); err == nil {
+			regexSAN[spiffe.SANRegex(id.TrustDomain, id.Namespace, id.ServiceAccount)] = c
+		}
+	}
+	out := sets.New[string]()
+	// nolint: staticcheck
+	for _, m := range vc.GetMatchSubjectAltNames() {
+		out.Insert(m.GetExact())
+	}
+	for _, m := range vc.GetMatchTypedSubjectAltNames() {
+		if re := m.GetMatcher().GetSafeRegex().GetRegex(); re != "" {
+			if san, ok := regexSAN[re]; ok {
+				out.Insert(san)
+			} else {
+				out.Insert("regex:" + re)
+			}
+			continue
+		}
+		out.Insert(m.GetMatcher().GetExact())
+	}
+	return sets.SortedList(out)
 }
 
 func MapKeys[M ~map[string]V, V any](mp M) []string {
