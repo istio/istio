@@ -731,7 +731,7 @@ func makeInstance(cfg *config.Config, workloadName string, addresses []string, p
 	}
 	return &WorkloadServiceInstance{
 		UID: workloadServiceInstanceUID(
-			workloadServiceInstanceUIDPrefix(model.WorkloadEntryKind.String(), cfg.Namespace, workloadName, svc),
+			workloadServiceInstanceUIDPrefix(model.WorkloadEntryKind.String()+"/"+cfg.Namespace+"/"+workloadName, svc),
 			servicePort,
 		),
 		Namespace: cfg.Namespace,

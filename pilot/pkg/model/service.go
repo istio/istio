@@ -449,7 +449,12 @@ type WorkloadInstance struct {
 }
 
 func (instance *WorkloadInstance) ResourceName() string {
-	return instance.Kind.String() + "/" + instance.Namespace + "/" + instance.Name
+	name := instance.Kind.String() + "/" + instance.Namespace + "/" + instance.Name
+	// Different clusters can have workloads with the same kind, namespace and name.
+	if instance.Endpoint != nil && instance.Endpoint.Locality.ClusterID != "" {
+		name += "/" + instance.Endpoint.Locality.ClusterID.String()
+	}
+	return name
 }
 
 func (instance *WorkloadInstance) GetLabels() map[string]string {

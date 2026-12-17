@@ -2244,6 +2244,60 @@ func TestWorkloadInstanceSameNameDifferentKinds(t *testing.T) {
 	}
 }
 
+func TestServiceEntrySameNamedPodsInDifferentClusters(t *testing.T) {
+	store, sd, _ := initServiceDiscovery(t)
+	createConfigs([]*config.Config{selector}, store, t)
+	svc := convertServices(*selector, nil, false)[0]
+
+	first := &model.WorkloadInstance{
+		Name: "shared-0", Namespace: selector.Namespace, Kind: model.PodKind,
+		Endpoint: &model.IstioEndpoint{
+			Locality:  model.Locality{ClusterID: "first"},
+			Addresses: []string{"2.2.2.2"},
+			Labels:    map[string]string{"app": "wle"},
+		},
+	}
+	second := first.DeepCopy()
+	second.Endpoint.Locality.ClusterID = "second"
+	second.Endpoint.Addresses = []string{"3.3.3.3"}
+
+	expectAddresses := func(want ...string) {
+		t.Helper()
+		assert.EventuallyEqual(t, func() []string {
+			index := sd.XdsUpdater.(*xdsfake.Updater).Delegate.(*model.FakeEndpointIndexUpdater).Index
+			endpoints := GetEndpointsForPort(svc, index, svc.Ports[0].Port)
+			return slices.Sort(slices.Map(endpoints, func(ep *model.IstioEndpoint) string {
+				return ep.FirstAddressOrNil()
+			}))
+		}, want)
+	}
+
+	sd.WorkloadInstanceHandler(first, model.EventAdd)
+	expectAddresses("2.2.2.2")
+	sd.WorkloadInstanceHandler(second, model.EventAdd)
+	expectAddresses("2.2.2.2", "3.3.3.3")
+
+	second = second.DeepCopy()
+	second.Endpoint.Addresses = []string{"3.3.3.4"}
+	sd.WorkloadInstanceHandler(second, model.EventUpdate)
+	expectAddresses("2.2.2.2", "3.3.3.4")
+
+	sd.WorkloadInstanceHandler(first, model.EventDelete)
+	expectAddresses("3.3.3.4")
+	sd.WorkloadInstanceHandler(first, model.EventAdd)
+	expectAddresses("2.2.2.2", "3.3.3.4")
+	sd.WorkloadInstanceHandler(second, model.EventDelete)
+	expectAddresses("2.2.2.2")
+
+	withoutCluster := first.DeepCopy()
+	withoutCluster.Endpoint.Locality.ClusterID = ""
+	withoutCluster.Endpoint.Addresses = []string{"4.4.4.4"}
+	sd.WorkloadInstanceHandler(withoutCluster, model.EventAdd)
+	expectAddresses("2.2.2.2", "4.4.4.4")
+	sd.WorkloadInstanceHandler(withoutCluster, model.EventDelete)
+	expectAddresses("2.2.2.2")
+}
+
 // A pod reaches this registry only after its proxy connected and snapshotted ServiceTargets from an
 // empty membership. Nothing else recomputes that snapshot, so the registry must push the pod's own
 // proxy once the pod starts backing a ServiceEntry.
