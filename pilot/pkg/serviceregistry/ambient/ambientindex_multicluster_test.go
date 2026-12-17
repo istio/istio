@@ -753,6 +753,7 @@ func TestMulticlusterAmbientIndex_SplitHorizon(t *testing.T) {
 
 	s.addPodsForClient(t, "127.0.0.2", "pod2", "sa1",
 		map[string]string{"app": "a"}, nil, true, corev1.PodRunning, remoteClient.pc)
+	s.assertEvent(t, s.podXdsName("pod1"), splitHorizonName, s.svcXdsName("svc2"))
 
 	retry.UntilSuccessOrFail(t, func() error {
 		ais := s.Lookup("ns1/svc2.ns1.svc.company.com")

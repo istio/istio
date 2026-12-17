@@ -89,6 +89,8 @@ spec:
           value: "true"
         - name: CRL_PATH
           value: /var/run/secrets/istio/crl/ca-crl.pem
+        - name: TRUST_DOMAINS_PATH
+          value: /var/run/secrets/istio/trust-domains/trust-domains
         image: registry.istio.io/testing/ztunnel:latest-distroless
         name: istio-proxy
         ports:
@@ -129,6 +131,9 @@ spec:
         - mountPath: /var/run/secrets/istio/crl
           name: crl-volume
           readOnly: true
+        - mountPath: /var/run/secrets/istio/trust-domains
+          name: trust-domains
+          readOnly: true
       nodeSelector:
         kubernetes.io/os: linux
       priorityClassName: system-node-critical
@@ -165,6 +170,10 @@ spec:
           name: istio-ca-crl
           optional: true
         name: crl-volume
+      - configMap:
+          name: istio-trust-domains
+          optional: true
+        name: trust-domains
   updateStrategy:
     rollingUpdate:
       maxSurge: 1
