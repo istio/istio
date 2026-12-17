@@ -49,7 +49,7 @@ endif
 export VERSION
 
 # Base version of Istio image to use
-BASE_VERSION ?= 1.31-2026-12-12T19-02-36
+BASE_VERSION ?= 1.31-2026-12-16T19-02-00
 ISTIO_BASE_REGISTRY ?= docker.io/istio
 
 export GO111MODULE ?= on
