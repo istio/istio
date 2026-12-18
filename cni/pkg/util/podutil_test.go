@@ -71,7 +71,7 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 				patchBody = string(action.(clienttesting.PatchAction).GetPatch())
 				return false, nil, nil
 			})
-			if err := AnnotateEnrolledPod(client, &pod.ObjectMeta, tt.ips, tt.sandboxID); err != nil {
+			if err := AnnotateEnrolledPod(t.Context(), client, &pod.ObjectMeta, tt.ips, tt.sandboxID); err != nil {
 				t.Fatal(err)
 			}
 			if len(tt.ips) > 0 {

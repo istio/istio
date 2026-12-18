@@ -104,7 +104,7 @@ func firstPerFamily(ips []netip.Addr) []string {
 	return selected
 }
 
-func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr, sandboxID string) error {
+func AnnotateEnrolledPod(ctx context.Context, client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr, sandboxID string) error {
 	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
 	if len(podIPs) > 0 {
 		message := strings.Join(firstPerFamily(podIPs), ",")
@@ -128,7 +128,8 @@ func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, po
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
 		Patch(
-			context.Background(),
+			// ctx bounds the write, so it is abandoned when the CNI request that triggered it gives up.
+			ctx,
 			pod.Name,
 			types.StrategicMergePatchType,
 			[]byte(patch),

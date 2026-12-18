@@ -203,7 +203,7 @@ func (s *meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIP
 	// This should be the last step in all cases - once we do this, the CP (and the informer) will consider
 	// this pod "ambient" and successfully enrolled.
 	log.Debugf("annotating pod")
-	if err := util.AnnotateEnrolledPod(s.kubeClient, &pod.ObjectMeta, podIPs, sandboxID); err != nil {
+	if err := util.AnnotateEnrolledPod(ctx, s.kubeClient, &pod.ObjectMeta, podIPs, sandboxID); err != nil {
 		// If we have an error annotating the full status - that is retryable.
 		// (maybe K8S is busy, etc - but we need a k8s controlplane ACK).
 		return err
