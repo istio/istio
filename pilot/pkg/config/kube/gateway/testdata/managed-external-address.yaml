@@ -1,0 +1,33 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: istio
+spec:
+  controllerName: istio.io/gateway-controller
+---
+# Managed Gateway whose generated Service only has an external address in another cluster (e.g. a same-named
+# Gateway in a remote cluster, while the local LoadBalancer is pending). The remote address must not be reported.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: remote-address
+  namespace: default
+spec:
+  gatewayClassName: istio
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+---
+# Managed Gateway whose generated Service has external addresses in both clusters: only the local one is reported.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: local-address
+  namespace: default
+spec:
+  gatewayClassName: istio
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP

@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/gateway-api/pkg/consts"
 	"sigs.k8s.io/yaml"
 
+	"istio.io/api/label"
 	istio "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/config/kube/gatewaycommon"
@@ -92,6 +93,37 @@ var inferencePoolPorts = []*model.Port{
 }
 
 var services = []*model.Service{
+	// Services generated for managed Gateways in "managed-external-address". In multicluster, a same-named Service in
+	// another cluster may be the one in the registry; only the local cluster's external address may be reported.
+	{
+		Attributes: model.ServiceAttributes{
+			Name:          "remote-address-istio",
+			Namespace:     "default",
+			Labels:        map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"},
+			K8sAttributes: model.K8sAttributes{Type: "LoadBalancer"},
+			ClusterExternalAddresses: model.AddressMap{
+				Addresses: map[cluster.ID][]string{"remote": {"9.9.9.9"}},
+			},
+		},
+		Ports:    ports,
+		Hostname: "remote-address-istio.default.svc.domain.suffix",
+	},
+	{
+		Attributes: model.ServiceAttributes{
+			Name:          "local-address-istio",
+			Namespace:     "default",
+			Labels:        map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"},
+			K8sAttributes: model.K8sAttributes{Type: "LoadBalancer"},
+			ClusterExternalAddresses: model.AddressMap{
+				Addresses: map[cluster.ID][]string{
+					constants.DefaultClusterName: {"1.1.1.1"},
+					"remote":                     {"9.9.9.9"},
+				},
+			},
+		},
+		Ports:    ports,
+		Hostname: "local-address-istio.default.svc.domain.suffix",
+	},
 	{
 		Attributes: model.ServiceAttributes{
 			Name:      "istio-ingressgateway",
@@ -795,6 +827,7 @@ func TestConvertResources(t *testing.T) {
 		},
 		{name: "serviceentry"},
 		{name: "status"},
+		{name: "managed-external-address"},
 		{name: "eastwest"},
 		{name: "eastwest-tlsoption"},
 		{name: "eastwest-labelport"},
@@ -901,7 +934,7 @@ func TestConvertResources(t *testing.T) {
 			ctrl := NewController(
 				kc,
 				AlwaysReady,
-				controller.Options{DomainSuffix: "domain.suffix", KrtDebugger: dbg},
+				controller.Options{DomainSuffix: "domain.suffix", ClusterID: constants.DefaultClusterName, KrtDebugger: dbg},
 				nil,
 			)
 			sq := &TestStatusQueue{
@@ -2306,7 +2339,7 @@ func TestXBackendAlphaDisabled(t *testing.T) {
 
 	dbg := &krt.DebugHandler{}
 	dumpOnFailure(t, dbg)
-	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", KrtDebugger: dbg}, nil)
+	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", ClusterID: constants.DefaultClusterName, KrtDebugger: dbg}, nil)
 	sq := &TestStatusQueue{state: map[status.Resource]any{}}
 	go ctrl.Run(stop)
 	kc.RunAndWait(stop)
@@ -2377,7 +2410,7 @@ func TestInferencePoolExtraConfigs(t *testing.T) {
 	cg := core.NewConfigGenTest(t, core.TestOptions{Services: services})
 	dbg := &krt.DebugHandler{}
 	dumpOnFailure(t, dbg)
-	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", KrtDebugger: dbg}, nil)
+	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", ClusterID: constants.DefaultClusterName, KrtDebugger: dbg}, nil)
 	go ctrl.Run(stop)
 	kc.RunAndWait(stop)
 	ctrl.Reconcile(cg.PushContext())

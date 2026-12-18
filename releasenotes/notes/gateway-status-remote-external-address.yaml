@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63532
+releaseNotes:
+  - |
+    **Fixed** an issue in multicluster meshes where a managed Gateway API `Gateway` could report another cluster's
+    LoadBalancer address in `status.addresses` while its own Service was still waiting for an address. This happened
+    when a Gateway with the same name and namespace existed in another cluster. Managed Gateways now report only
+    external addresses from their own cluster.
