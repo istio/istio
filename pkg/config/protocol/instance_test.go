@@ -61,6 +61,7 @@ func TestParse(t *testing.T) {
 		{"", protocol.Unsupported},
 		{"SMTP", protocol.Unsupported},
 		{"HBONE", protocol.Unsupported},
+		{"DoubleHBONE", protocol.Unsupported},
 	}
 
 	for _, testPair := range testPairs {
