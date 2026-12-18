@@ -87,8 +87,15 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 				t.Fatalf("unexpected annotations: %+v", got.Annotations)
 			}
 			if tt.wantIPs != "" {
-				want := []corev1.PodCondition{{Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: tt.wantIPs}}
+				want := []corev1.PodCondition{{
+					Type:    constants.AmbientPodIPsCondition,
+					Status:  corev1.ConditionTrue,
+					Reason:  constants.AmbientPodIPsConditionReason,
+					Message: tt.wantIPs,
+				}}
 				want = append(want, tt.conditions...)
+				assert.Equal(t, got.Status.Conditions[0].LastTransitionTime.IsZero(), false)
+				got.Status.Conditions[0].LastTransitionTime = metav1.Time{}
 				assert.Equal(t, got.Status.Conditions, want)
 			} else {
 				assert.Equal(t, got.Status.Conditions, tt.conditions)

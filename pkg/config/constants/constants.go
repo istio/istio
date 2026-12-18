@@ -210,6 +210,8 @@ const (
 	AmbientRedirectionEnabled = "enabled"
 	// AmbientPodIPsCondition records addresses assigned during CNI enrollment.
 	AmbientPodIPsCondition = "ambient.istio.io/PodIPs"
+	// AmbientPodIPsConditionReason indicates the pod was enrolled by the ambient CNI.
+	AmbientPodIPsConditionReason = "Enrolled"
 
 	// The presence of this annotation with this specific value indicates the pod is
 	// *partially* captured but no ztunnel has accepted it for proxying yet.

@@ -16,6 +16,7 @@ package util
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -106,9 +107,19 @@ func firstPerFamily(ips []netip.Addr) []string {
 func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr) error {
 	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
 	if len(podIPs) > 0 {
-		patch = fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%q:%q}},"status":{"conditions":[{"type":%q,"status":"True","message":%q}]}}`,
+		condition, err := json.Marshal(corev1.PodCondition{
+			Type:               constants.AmbientPodIPsCondition,
+			Status:             corev1.ConditionTrue,
+			Reason:             constants.AmbientPodIPsConditionReason,
+			Message:            strings.Join(firstPerFamily(podIPs), ","),
+			LastTransitionTime: metav1.Now(),
+		})
+		if err != nil {
+			return err
+		}
+		patch = fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%q:%q}},"status":{"conditions":[%s]}}`,
 			pod.UID, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled,
-			constants.AmbientPodIPsCondition, strings.Join(firstPerFamily(podIPs), ","))
+			condition)
 	}
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
