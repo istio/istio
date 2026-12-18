@@ -16,6 +16,7 @@ package ca
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"google.golang.org/grpc"
@@ -35,6 +36,9 @@ import (
 )
 
 var serverCaLog = log.RegisterScope("serverca", "Citadel server log")
+
+// maxValidityDurationSeconds is the largest ValidityDuration, in seconds, that fits in a time.Duration.
+const maxValidityDurationSeconds = math.MaxInt64 / int64(time.Second)
 
 // CertificateAuthority contains methods to be supported by a CA.
 type CertificateAuthority interface {
@@ -107,6 +111,10 @@ func (s *Server) CreateCertificate(ctx context.Context, request *pb.IstioCertifi
 		}
 		// Node is authorized to impersonate; overwrite the SAN to the impersonated identity.
 		sans = []string{impersonatedIdentity}
+	}
+	// Reject durations that would overflow when converted to time.Duration.
+	if request.ValidityDuration > maxValidityDurationSeconds || request.ValidityDuration < -maxValidityDurationSeconds {
+		return nil, status.Error(codes.InvalidArgument, "invalid validity duration")
 	}
 	serverCaLog.Debugf("generating a certificate, sans: %v, requested ttl: %s", sans, time.Duration(request.ValidityDuration*int64(time.Second)))
 	certSigner := crMetadata[security.CertSigner].GetStringValue()

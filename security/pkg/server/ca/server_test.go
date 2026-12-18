@@ -226,6 +226,7 @@ func TestCreateCertificate(t *testing.T) {
 		ca             CertificateAuthority
 		certChain      []string
 		code           codes.Code
+		validity       int64
 	}{
 		"No authenticator": {
 			authenticators: nil,
@@ -268,6 +269,34 @@ func TestCreateCertificate(t *testing.T) {
 			certChain: []string{testCert, testCertChain, testRootCert},
 			code:      codes.OK,
 		},
+		"Validity duration overflows": {
+			authenticators: []security.Authenticator{&mockAuthenticator{identities: []string{"test-identity"}}},
+			ca: &mockca.FakeCA{
+				SignedCert:    []byte(testCert),
+				KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+			},
+			validity: maxValidityDurationSeconds + 1,
+			code:     codes.InvalidArgument,
+		},
+		"Validity duration overflows negative": {
+			authenticators: []security.Authenticator{&mockAuthenticator{identities: []string{"test-identity"}}},
+			ca: &mockca.FakeCA{
+				SignedCert:    []byte(testCert),
+				KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+			},
+			validity: -maxValidityDurationSeconds - 1,
+			code:     codes.InvalidArgument,
+		},
+		"Successful signing at max validity duration": {
+			authenticators: []security.Authenticator{&mockAuthenticator{identities: []string{"test-identity"}}},
+			ca: &mockca.FakeCA{
+				SignedCert:    []byte(testCert),
+				KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+			},
+			validity:  maxValidityDurationSeconds,
+			certChain: []string{testCert, testCertChain, testRootCert},
+			code:      codes.OK,
+		},
 		"Successful signing w/ multi-cert chain": {
 			authenticators: []security.Authenticator{&mockAuthenticator{identities: []string{"test-identity"}}},
 			ca: &mockca.FakeCA{
@@ -291,7 +320,7 @@ func TestCreateCertificate(t *testing.T) {
 			Authenticators: c.authenticators,
 			monitoring:     newMonitoringMetrics(),
 		}
-		request := &pb.IstioCertificateRequest{Csr: "dumb CSR"}
+		request := &pb.IstioCertificateRequest{Csr: "dumb CSR", ValidityDuration: c.validity}
 
 		response, err := server.CreateCertificate(ctx, request)
 		s, _ := status.FromError(err)
