@@ -61,7 +61,8 @@ During enrollment, istio-cni records the selected enrollment IPs in a Pod status
 This makes the address available to istiod before kubelet publishes `status.podIPs`.
 For Pending pods, istiod uses the condition's addresses to build the ambient workload.
 Once kubelet publishes `status.podIPs`, those status addresses take precedence.
-CNI DEL withdraws the condition from a Pending pod whose UID matches.
+The condition message appends `;sandbox=<CNI_CONTAINERID>` to the IPs when the sandbox ID is known.
+CNI DEL skips withdrawal only for a no-netns DEL from a different sandbox than the one named in the condition.
 
 From the above we are ensured that when the application starts and opens a connection, Ztunnel will be ready to `accept()` it.
 However, this is not enough to fully serve the request - Ztunnel will need the certificate (from the CA) and full workload information (from the XDS server).

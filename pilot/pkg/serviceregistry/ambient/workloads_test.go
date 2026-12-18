@@ -48,18 +48,23 @@ import (
 )
 
 func TestGetPodIPsFromEnrollmentCondition(t *testing.T) {
-	condition := v1.PodCondition{Type: constants.AmbientPodIPsCondition, Status: v1.ConditionTrue, Message: "10.0.0.1,fd00::1"}
 	for _, tt := range []struct {
-		name   string
-		phase  v1.PodPhase
-		podIPs []v1.PodIP
-		want   []v1.PodIP
+		name    string
+		phase   v1.PodPhase
+		podIPs  []v1.PodIP
+		message string
+		want    []v1.PodIP
 	}{
-		{name: "pending fallback", phase: v1.PodPending, want: []v1.PodIP{{IP: "10.0.0.1"}, {IP: "fd00::1"}}},
-		{name: "status wins", phase: v1.PodPending, podIPs: []v1.PodIP{{IP: "10.0.0.2"}}, want: []v1.PodIP{{IP: "10.0.0.2"}}},
-		{name: "running ignores stale condition", phase: v1.PodRunning},
+		{name: "pending fallback", phase: v1.PodPending, message: "10.0.0.1,fd00::1", want: []v1.PodIP{{IP: "10.0.0.1"}, {IP: "fd00::1"}}},
+		{
+			name: "pending fallback with sandbox", phase: v1.PodPending,
+			message: "10.0.0.1,fd00::1;sandbox=abc123", want: []v1.PodIP{{IP: "10.0.0.1"}, {IP: "fd00::1"}},
+		},
+		{name: "status wins", phase: v1.PodPending, podIPs: []v1.PodIP{{IP: "10.0.0.2"}}, message: "10.0.0.1", want: []v1.PodIP{{IP: "10.0.0.2"}}},
+		{name: "running ignores stale condition", phase: v1.PodRunning, message: "10.0.0.1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			condition := v1.PodCondition{Type: constants.AmbientPodIPsCondition, Status: v1.ConditionTrue, Message: tt.message}
 			pod := &v1.Pod{Status: v1.PodStatus{Phase: tt.phase, PodIPs: tt.podIPs, Conditions: []v1.PodCondition{condition}}}
 			assert.Equal(t, getPodIPs(pod), tt.want)
 		})

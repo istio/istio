@@ -157,14 +157,14 @@ func (s *meshDataplane) flushBranchENIRules() {
 // If the *last* step of sending the pod to ztunnel fails, then the pod will still be annotated
 // with a partially-captured status (indicating it has been mutated/redirected, and thus potentially
 // needs cleanup) and the error will be returned, indicating that the function call can be retried.
-func (s *meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error {
+func (s *meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs, sandboxID string) error {
 	// Ordering is important in this func:
 	//
 	// - Inject rules and add to ztunnel FIRST
 	// - Annotate IF rule injection doesn't fail.
 	// - Add pod IP to ipset IF none of the above has failed, as a last step
 	log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
-	if err := s.netServer.AddPodToMesh(ctx, pod, podIPs, netNs); err != nil {
+	if err := s.netServer.AddPodToMesh(ctx, pod, podIPs, netNs, ""); err != nil {
 		// iptables injection failed, this is not a "retryable partial add"
 		// this is a nonrecoverable/nonretryable error and we won't even bother to
 		// annotate the pod or retry the event.
@@ -203,7 +203,7 @@ func (s *meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIP
 	// This should be the last step in all cases - once we do this, the CP (and the informer) will consider
 	// this pod "ambient" and successfully enrolled.
 	log.Debugf("annotating pod")
-	if err := util.AnnotateEnrolledPod(s.kubeClient, &pod.ObjectMeta, podIPs); err != nil {
+	if err := util.AnnotateEnrolledPod(s.kubeClient, &pod.ObjectMeta, podIPs, sandboxID); err != nil {
 		// If we have an error annotating the full status - that is retryable.
 		// (maybe K8S is busy, etc - but we need a k8s controlplane ACK).
 		return err

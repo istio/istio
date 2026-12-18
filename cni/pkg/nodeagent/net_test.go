@@ -152,7 +152,7 @@ func TestServerAddPod(t *testing.T) {
 	podIP := netip.MustParseAddr("99.9.9.9")
 	podIPs := []netip.Addr{podIP}
 
-	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "fakenetns")
+	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "fakenetns", "")
 	assert.NoError(t, err)
 	assert.Equal(t, 1, ztunnelServer.addedPods.Load())
 }
@@ -298,7 +298,7 @@ func TestServerAddPodWithNoNetns(t *testing.T) {
 			PodIPs: []corev1.PodIP{{IP: "99.9.9.9"}},
 		},
 	}
-	err := netServer.AddPodToMesh(ctx, pod, podIPs, "")
+	err := netServer.AddPodToMesh(ctx, pod, podIPs, "", "")
 	assert.NoError(t, err)
 	assert.Equal(t, ztunnelServer.addedPods.Load(), 1)
 }
@@ -320,7 +320,7 @@ func TestReturnsRetryableErrorOnZtunnelFail(t *testing.T) {
 	podIP := netip.MustParseAddr("99.9.9.9")
 	podIPs := []netip.Addr{podIP}
 
-	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "faksens")
+	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "faksens", "")
 	assert.Equal(t, ztunnelServer.addedPods.Load(), 1)
 	if errors.Is(err, ErrNonRetryableAdd) {
 		t.Fatal("expected retryable error")
@@ -345,7 +345,7 @@ func TestDoesntReturnRetryableErrorOnIptablesFail(t *testing.T) {
 	podIP := netip.MustParseAddr("99.9.9.9")
 	podIPs := []netip.Addr{podIP}
 
-	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "faksens")
+	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "faksens", "")
 	// no calls to ztunnel if iptables failed
 	assert.Equal(t, ztunnelServer.addedPods.Load(), 0)
 

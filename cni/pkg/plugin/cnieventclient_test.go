@@ -107,6 +107,7 @@ func TestPushCNIAddEventGoodPayload(t *testing.T) {
 		assert.Equal(t, msg.PodName, testPod)
 		assert.Equal(t, msg.PodNamespace, testNS)
 		assert.Equal(t, msg.Netns, fakeCmdArgs.Netns)
+		assert.Equal(t, msg.ContainerID, fakeCmdArgs.ContainerID)
 		res.WriteHeader(http.StatusOK)
 		res.Write([]byte("server happy"))
 	}))

@@ -104,14 +104,18 @@ func firstPerFamily(ips []netip.Addr) []string {
 	return selected
 }
 
-func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr) error {
+func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr, sandboxID string) error {
 	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
 	if len(podIPs) > 0 {
+		message := strings.Join(firstPerFamily(podIPs), ",")
+		if sandboxID != "" {
+			message += constants.AmbientPodIPsSandboxSeparator + sandboxID
+		}
 		condition, err := json.Marshal(corev1.PodCondition{
 			Type:               constants.AmbientPodIPsCondition,
 			Status:             corev1.ConditionTrue,
 			Reason:             constants.AmbientPodIPsConditionReason,
-			Message:            strings.Join(firstPerFamily(podIPs), ","),
+			Message:            message,
 			LastTransitionTime: metav1.Now(),
 		})
 		if err != nil {

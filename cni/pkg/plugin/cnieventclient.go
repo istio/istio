@@ -64,8 +64,8 @@ func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*c
 	for _, ipc := range prevResIps {
 		ncconfigs = append(ncconfigs, nodeagent.IPConfig{Interface: ipc.Interface, Address: ipc.Address, Gateway: ipc.Gateway})
 	}
-	// Currently we only use the netns from the original CNI event
-	addEvent := nodeagent.CNIPluginAddEvent{Netns: event.Netns, PodName: podName, PodNamespace: podNamespace, IPs: ncconfigs}
+	// The node agent uses the netns, sandbox ID, and IPs from the original CNI event
+	addEvent := nodeagent.CNIPluginAddEvent{Netns: event.Netns, ContainerID: event.ContainerID, PodName: podName, PodNamespace: podNamespace, IPs: ncconfigs}
 	eventData, err := json.Marshal(addEvent)
 	if err != nil {
 		return err

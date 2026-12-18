@@ -31,6 +31,7 @@ import (
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	cniv1 "github.com/containernetworking/cni/pkg/types/100"
+	cniutils "github.com/containernetworking/cni/pkg/utils"
 	"github.com/containernetworking/cni/pkg/version"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -394,6 +395,10 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 
 var cmdDeleteTimeout = 2 * time.Second
 
+// CmdDelete withdraws the ambient PodIPs condition from a Pending pod, so istiod stops
+// advertising an IP this sandbox has released. It keeps the condition only when the
+// condition names a different sandbox and this DEL has no netns: that is a late DEL for an
+// old sandbox, after a newer sandbox enrolled. Withdrawal is best effort and never fails DEL.
 func CmdDelete(args *skel.CmdArgs) error {
 	defer func() {
 		if e := recover(); e != nil {
@@ -423,7 +428,15 @@ func CmdDelete(args *skel.CmdArgs) error {
 	if err != nil || string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
 		return nil
 	}
-	if !slices.ContainsFunc(pod.Status.Conditions, func(c v1.PodCondition) bool { return c.Type == configconstants.AmbientPodIPsCondition }) {
+	condition := slices.FindFunc(pod.Status.Conditions, func(c v1.PodCondition) bool {
+		return c.Type == configconstants.AmbientPodIPsCondition
+	})
+	if condition == nil {
+		return nil
+	}
+	_, owner, found := strings.Cut(condition.Message, configconstants.AmbientPodIPsSandboxSeparator)
+	validOwner := found && cniutils.ValidateContainerID(owner) == nil
+	if validOwner && owner != args.ContainerID && args.Netns == "" {
 		return nil
 	}
 	patch := fmt.Sprintf(`{"metadata":{"uid":%q},"status":{"conditions":%s}}`,

@@ -43,12 +43,14 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 		ips        []netip.Addr
 		conditions []corev1.PodCondition
 		wantIPs    string
+		sandboxID  string
 	}{
 		{
 			name:       "dual stack selects first IP per family",
 			ips:        []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::1")},
 			conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
-			wantIPs:    "10.0.0.1,fd00::1",
+			wantIPs:    "10.0.0.1,fd00::1;sandbox=abc123",
+			sandboxID:  "abc123",
 		},
 		{
 			name:       "single stack",
@@ -69,7 +71,7 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 				patchBody = string(action.(clienttesting.PatchAction).GetPatch())
 				return false, nil, nil
 			})
-			if err := AnnotateEnrolledPod(client, &pod.ObjectMeta, tt.ips); err != nil {
+			if err := AnnotateEnrolledPod(client, &pod.ObjectMeta, tt.ips, tt.sandboxID); err != nil {
 				t.Fatal(err)
 			}
 			if len(tt.ips) > 0 {

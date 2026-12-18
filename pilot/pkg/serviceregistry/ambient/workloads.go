@@ -774,7 +774,8 @@ func getPodIPs(p *v1.Pod) []v1.PodIP {
 	}
 	if len(k8sPodIPs) == 0 && p.Status.Phase == v1.PodPending {
 		if _, condition := GetPodCondition(&p.Status, constants.AmbientPodIPsCondition); condition != nil && condition.Status == v1.ConditionTrue {
-			for ip := range strings.SplitSeq(condition.Message, ",") {
+			message, _, _ := strings.Cut(condition.Message, constants.AmbientPodIPsSandboxSeparator)
+			for ip := range strings.SplitSeq(message, ",") {
 				k8sPodIPs = append(k8sPodIPs, v1.PodIP{IP: ip})
 			}
 		}

@@ -151,6 +151,7 @@ func TestMeshDataplaneAddsAnnotationOnAdd(t *testing.T) {
 		pod,
 		podIPs,
 		"",
+		"",
 	).Return(nil)
 
 	server.Start(fakeCtx)
@@ -162,7 +163,7 @@ func TestMeshDataplaneAddsAnnotationOnAdd(t *testing.T) {
 	m := getFakeDPWithAddressSet(server, fakeClientSet, setWrapper)
 	expectPodAddedToIPSet(fakeIPSetDeps, podIP, pod.ObjectMeta)
 
-	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "")
+	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "", "")
 	assert.NoError(t, err)
 
 	fakeIPSetDeps.AssertExpectations(t)
@@ -198,6 +199,7 @@ func TestMeshDataplaneAddsAnnotationOnAddWithPartialError(t *testing.T) {
 		pod,
 		podIPs,
 		"",
+		"",
 	).Return(errors.New("some retryable failure"))
 
 	server.Start(fakeCtx)
@@ -210,7 +212,7 @@ func TestMeshDataplaneAddsAnnotationOnAddWithPartialError(t *testing.T) {
 
 	m := getFakeDPWithAddressSet(server, fakeClientSet, setWrapper)
 
-	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "")
+	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "", "")
 	assert.Error(t, err)
 
 	// as this is a partial add error we should NOT have added to the ipset
@@ -241,6 +243,7 @@ func TestMeshDataplaneDoesntAnnotateOnAddWithNonretryableError(t *testing.T) {
 		pod,
 		podIPs,
 		"",
+		"",
 	).Return(ErrNonRetryableAdd)
 
 	server.Start(fakeCtx)
@@ -252,7 +255,7 @@ func TestMeshDataplaneDoesntAnnotateOnAddWithNonretryableError(t *testing.T) {
 
 	m := getFakeDPWithAddressSet(server, fakeClientSet, setWrapper)
 
-	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "")
+	err := m.AddPodToMesh(fakeCtx, pod, podIPs, "", "")
 	assert.Error(t, err)
 
 	// as this is a partial add error we should NOT have added to the ipset

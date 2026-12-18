@@ -77,6 +77,7 @@ func compileDefaultSelectors() *util.CompiledEnablementSelectors {
 func TestProcessAddEventGoodPayload(t *testing.T) {
 	valid := CNIPluginAddEvent{
 		Netns:        "/var/netns/foo",
+		ContainerID:  "sandbox-1",
 		PodName:      "pod-bingo",
 		PodNamespace: "funkyns",
 	}
@@ -147,6 +148,7 @@ func TestCNIPluginServer(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		valid.Netns,
+		valid.ContainerID,
 	).Return(nil)
 
 	dpServer := getFakeDP(fs, client.Kube())
@@ -315,6 +317,7 @@ func TestCNIPluginServerPrefersCNIProvidedPodIP(t *testing.T) {
 		mock.IsType(pod),
 		[]netip.Addr{netip.MustParseAddr(fakePodIP)},
 		valid.Netns,
+		"",
 	).Return(nil)
 
 	dpServer := getFakeDP(fs, client.Kube())
