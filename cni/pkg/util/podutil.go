@@ -91,8 +91,8 @@ func IsZtunnelPod(systemNs string, pod *corev1.Pod) bool {
 	return pod.Namespace == systemNs && pod.GetLabels()["app"] == "ztunnel"
 }
 
-// firstPerFamily keeps the first IP of each family from the CNI result, the same IPs the pod was
-// enrolled with in ztunnel. status.podIPs also holds at most one IP per family.
+// firstPerFamily keeps the first IP of each family from the CNI result, because status.podIPs
+// also holds at most one IP per family.
 func firstPerFamily(ips []netip.Addr) []string {
 	seen := map[bool]bool{}
 	var selected []string
@@ -109,7 +109,7 @@ func firstPerFamily(ips []netip.Addr) []string {
 func AnnotateEnrolledPod(ctx context.Context, client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr, sandboxID string) error {
 	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
 	// With IPs, the patch also records them in the condition. Its uid precondition makes the patch
-	// fail if a new pod with the same name has replaced this one, so the IPs never land on the wrong pod.
+	// fail if the pod was replaced after the agent looked it up.
 	if len(podIPs) > 0 {
 		message := strings.Join(firstPerFamily(podIPs), ",")
 		if sandboxID != "" {
