@@ -432,6 +432,27 @@ func TestCmdAdd(t *testing.T) {
 	testDoAddRun(t, buildMockConf(true), testNSName, pod, ns)
 }
 
+func TestOtherSandboxOwnsCondition(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		message     string
+		containerID string
+		netns       string
+		want        bool
+	}{
+		{name: "owner differs and no netns", message: "10.0.0.2;sandbox=owner1", containerID: "owner2", want: true},
+		{name: "owner differs and netns present", message: "10.0.0.2;sandbox=owner1", containerID: "owner2", netns: "/proc/1/ns/net"},
+		{name: "owner matches", message: "10.0.0.2;sandbox=owner1", containerID: "owner1"},
+		{name: "empty suffix", message: "10.0.0.2;sandbox=", containerID: "owner2"},
+		{name: "invalid suffix", message: "10.0.0.2;sandbox=not-valid!", containerID: "owner2"},
+		{name: "no suffix", message: "10.0.0.2", containerID: "owner2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, otherSandboxOwnsCondition(tt.message, tt.containerID, tt.netns), tt.want)
+		})
+	}
+}
+
 func TestCmdDelete(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -452,13 +473,6 @@ func TestCmdDelete(t *testing.T) {
 		// DEL after a node reboot carries no netns and must still withdraw.
 		{name: "Pending without netns", phase: corev1.PodPending, message: "10.0.0.2", uid: "old", noNetns: true, wantPatch: true},
 		{name: "other sandbox GC DEL", phase: corev1.PodPending, message: "10.0.0.2;sandbox=owner1", uid: "old", noNetns: true, containerID: "owner2"},
-		{name: "other sandbox first DEL", phase: corev1.PodPending, message: "10.0.0.2;sandbox=owner1", uid: "old", containerID: "owner2", wantPatch: true},
-		{
-			name: "matching sandbox without netns", phase: corev1.PodPending,
-			message: "10.0.0.2;sandbox=owner1", uid: "old", noNetns: true,
-			containerID: "owner1", wantPatch: true,
-		},
-		{name: "malformed suffix", phase: corev1.PodPending, message: "10.0.0.2;sandbox=", uid: "old", noNetns: true, containerID: "owner2", wantPatch: true},
 		{name: "Running pod", phase: corev1.PodRunning, message: "10.0.0.2", uid: "old"},
 		{name: "UID mismatch", phase: corev1.PodPending, message: "10.0.0.2", uid: "replacement"},
 		{name: "missing pod", uid: "old", missing: true},
@@ -583,12 +597,7 @@ func TestCmdDeleteDeadline(t *testing.T) {
 				methods = append(methods, http.MethodPatch)
 			}
 			for _, method := range methods {
-				select {
-				case got := <-requests:
-					assert.Equal(t, got, method)
-				case <-time.After(time.Second):
-					t.Fatalf("DEL sent no %s request", method)
-				}
+				assert.Equal(t, assert.ChannelHasItem(t, requests), method)
 			}
 		})
 	}

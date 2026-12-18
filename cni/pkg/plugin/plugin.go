@@ -395,6 +395,13 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 
 var cmdDeleteTimeout = 2 * time.Second
 
+// otherSandboxOwnsCondition reports whether this is a late DEL for an old sandbox: the condition
+// names a different, valid sandbox ID and this DEL has no netns.
+func otherSandboxOwnsCondition(message, containerID, netns string) bool {
+	_, owner, found := strings.Cut(message, configconstants.AmbientPodIPsSandboxSeparator)
+	return found && cniutils.ValidateContainerID(owner) == nil && owner != containerID && netns == ""
+}
+
 // CmdDelete withdraws the ambient PodIPs condition from a Pending pod, so istiod stops
 // advertising an IP this sandbox has released. It keeps the condition only when the
 // condition names a different sandbox and this DEL has no netns: that is a late DEL for an
@@ -434,9 +441,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 	if condition == nil {
 		return nil
 	}
-	_, owner, found := strings.Cut(condition.Message, configconstants.AmbientPodIPsSandboxSeparator)
-	validOwner := found && cniutils.ValidateContainerID(owner) == nil
-	if validOwner && owner != args.ContainerID && args.Netns == "" {
+	if otherSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
 		return nil
 	}
 	patch := fmt.Sprintf(`{"metadata":{"uid":%q},"status":{"conditions":%s}}`,
