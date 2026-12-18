@@ -144,6 +144,29 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 		}
 	}
 
+	// Compose Gateway identity here, after buildUpstreamTLSSettings has preserved SIMPLE policy settings.
+	// Promoting to MUTUAL before that normalization would allow metadata certificates to replace the selected identity.
+	if cb.proxyType == model.Router && opts.gatewayClientCredential != "" && tls.Mode == networking.ClientTLSSettings_SIMPLE {
+		// The presence of gatewayClientCredential indicates mutual TLS and
+		// a an explicit Secret reference to be used as the client certificate when
+		// the gateway connects to backends.
+		tls = tls.DeepCopy()
+		if tls.CaCertCredentialName == "" {
+			// TODO(https://github.com/istio/istio/issues/62837): Should we change
+			// how the backend CA is stored for BackendTLSPolicy now that
+			// ClientTLSSettings has a CaCertCredentialName field? The original
+			// tls.CredentialName holds backend CA trust. Preserve backend CA trust
+			// in this copy without changing shared policy.
+			tls.CaCertCredentialName = tls.CredentialName
+		}
+		tls.Mode = networking.ClientTLSSettings_MUTUAL
+		tls.CredentialName = opts.gatewayClientCredential
+		// tls.CredentialName no longer is used as the CA trust.
+		updatedOpts := *opts
+		updatedOpts.credentialNameForClientOnly = true
+		opts = &updatedOpts
+	}
+
 	c := opts.mutable
 	var tlsContext *tlsv3.UpstreamTlsContext
 	var err error
@@ -159,9 +182,11 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 		tlsContext.CommonTlsContext.TlsCertificateSdsSecretConfigs = append(tlsContext.CommonTlsContext.TlsCertificateSdsSecretConfigs,
 			sec_model.ConstructSdsSecretConfig(sec_model.SDSDefaultResourceName))
 
+		defaultValidationContext := &tlsv3.CertificateValidationContext{}
+		util.ApplySubjectAltNames(defaultValidationContext, tls.SubjectAltNames, serviceDerivedSANs(opts))
 		tlsContext.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
 			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
-				DefaultValidationContext:         &tlsv3.CertificateValidationContext{MatchSubjectAltNames: util.StringToExactMatch(tls.SubjectAltNames)},
+				DefaultValidationContext:         defaultValidationContext,
 				ValidationContextSdsSecretConfig: sec_model.ConstructSdsSecretConfig(sec_model.SDSRootResourceName),
 			},
 		}
@@ -207,6 +232,13 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 	return tlsContext, nil
 }
 
+// serviceDerivedSANs reports whether the cluster's SANs come from the service rather than from
+// DestinationRule subjectAltNames, which are user pins and always matched exactly.
+// If features.EnableExtendedSpiffeIDs is off, all SANs are matched exactly.
+func serviceDerivedSANs(opts *buildClusterOpts) bool {
+	return features.EnableExtendedSpiffeIDs && len(opts.serviceAccounts) > 0 && len(opts.policy.GetTls().GetSubjectAltNames()) == 0
+}
+
 func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSettings, c *clusterWrapper, mutual bool) (*tlsv3.UpstreamTlsContext, error) {
 	tlsContext := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: defaultUpstreamCommonTLSContext(),
@@ -235,7 +267,7 @@ func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSetti
 		return nil
 	}
 
-	if tls.CredentialName != "" || tls.CaCertCredentialName != "" {
+	if (tls.CredentialName != "" && !opts.credentialNameForClientOnly) || tls.CaCertCredentialName != "" {
 		// If credential name is specified at Destination Rule config and originating node is egress gateway, create
 		// SDS config for egress gateway to fetch key/cert at gateway agent.
 		if mutual && tls.CredentialName == "" {
@@ -251,9 +283,14 @@ func constructUpstreamTLS(opts *buildClusterOpts, tls *networking.ClientTLSSetti
 		res := security.SdsCertificateConfig{
 			CaCertificatePath: ptr.NonEmptyOrDefault(tls.CaCertificates, "system"),
 		}
-		// If CredentialName is not set fallback to file based approach
+		// Use the independent Gateway client credential when configured; otherwise,
+		// fall back to file-based client certificates while retaining file/system CA trust.
 		if mutual {
-			if err := applyFileClientCertificate(); err != nil {
+			if opts.credentialNameForClientOnly {
+				tlsContext.CommonTlsContext.TlsCertificateSdsSecretConfigs = []*tlsv3.SdsSecretConfig{
+					sec_model.ConstructSdsSecretConfigForCredential(tls.CredentialName, opts.credentialSocketExist, nil),
+				}
+			} else if err := applyFileClientCertificate(); err != nil {
 				return nil, err
 			}
 		}
@@ -471,7 +508,7 @@ func (cb *ClusterBuilder) buildUpstreamTLSSettings(
 			// When building Mutual TLS settings, we should always use user supplied SubjectAltNames and SNI
 			// in destination rule. The Service Accounts and auto computed SNI should only be used for
 			// ISTIO_MUTUAL.
-			return cb.buildMutualTLS(tls.SubjectAltNames, tls.Sni, tls.InsecureSkipVerify), userSupplied
+			return cb.buildMutualTLS(tls.SubjectAltNames, tls.Sni, tls.InsecureSkipVerify, tls.CaCrl), userSupplied
 		}
 		if tls.Mode != networking.ClientTLSSettings_ISTIO_MUTUAL {
 			return tls, userSupplied
@@ -498,7 +535,7 @@ func (cb *ClusterBuilder) buildUpstreamTLSSettings(
 
 	// For backward compatibility, use metadata certs if provided.
 	if cb.hasMetadataCerts() {
-		return cb.buildMutualTLS(serviceAccounts, sni, nil), autoDetected
+		return cb.buildMutualTLS(serviceAccounts, sni, nil, ""), autoDetected
 	}
 
 	return cb.buildIstioMutualTLS(serviceAccounts, sni, nil), autoDetected
@@ -509,7 +546,9 @@ func (cb *ClusterBuilder) hasMetadataCerts() bool {
 }
 
 // buildMutualTLS returns a `TLSSettings` for MUTUAL mode with proxy metadata certificates.
-func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, insecureSkipVerify *wrapperspb.BoolValue) *networking.ClientTLSSettings {
+func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, insecureSkipVerify *wrapperspb.BoolValue,
+	caCrl string,
+) *networking.ClientTLSSettings {
 	return &networking.ClientTLSSettings{
 		Mode:               networking.ClientTLSSettings_MUTUAL,
 		CaCertificates:     cb.metadataCerts.tlsClientRootCert,
@@ -518,6 +557,7 @@ func (cb *ClusterBuilder) buildMutualTLS(serviceAccounts []string, sni string, i
 		SubjectAltNames:    serviceAccounts,
 		Sni:                sni,
 		InsecureSkipVerify: insecureSkipVerify,
+		CaCrl:              caCrl,
 	}
 }
 

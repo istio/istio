@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** an issue where a Pod label change could leave stale endpoint labels for Services selecting the Pod if
+    one of those Services had not yet been processed by istiod.

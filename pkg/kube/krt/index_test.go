@@ -159,6 +159,29 @@ func TestIndexFetchFilteredUpdates(t *testing.T) {
 	assert.EventuallyEqual(t, result.Get, ptr.Of("0"))
 }
 
+func TestIndexFetchOne(t *testing.T) {
+	opts := testOptions(t)
+	pod := SimplePod{Named: Named{Namespace: "ns", Name: "a"}, IP: "1.2.3.4"}
+	pods := krt.NewMutableCollection[SimplePod](nil, nil, opts.WithName("pods")...)
+	idx := krt.NewIndex(pods.AsCollection(), "namespace", func(p SimplePod) []string { return []string{p.Namespace} })
+	result := krt.NewSingleton(func(ctx krt.HandlerContext) *string {
+		match := idx.FetchOne(ctx, "ns")
+		if match == nil {
+			return ptr.Of("")
+		}
+		return ptr.Of(match.IP)
+	}, opts.WithName("result")...)
+	result.AsCollection().WaitUntilSynced(opts.Stop())
+	assert.Equal(t, result.Get(), ptr.Of(""))
+	pods.UpdateObject(pod)
+	assert.EventuallyEqual(t, result.Get, ptr.Of("1.2.3.4"))
+	pod.IP = "5.6.7.8"
+	pods.UpdateObject(pod)
+	assert.EventuallyEqual(t, result.Get, ptr.Of("5.6.7.8"))
+	pods.DeleteObject(krt.GetKey(pod))
+	assert.EventuallyEqual(t, result.Get, ptr.Of(""))
+}
+
 func TestIndex(t *testing.T) {
 	stop := test.NewStop(t)
 	opts := testOptions(t)

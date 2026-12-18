@@ -110,6 +110,20 @@ func TestRender(t *testing.T) {
 			diffSelect:  "Deployment:*:istio-ingress",
 		},
 		{
+			desc:        "gateway-resource-group-shared",
+			releaseName: "istio-ingress",
+			namespace:   "istio-ingress",
+			chartName:   "gateway",
+			diffSelect:  "*:*:*",
+		},
+		{
+			desc:        "gateway-resource-group-workload",
+			releaseName: "istio-ingress-us-east-1a",
+			namespace:   "istio-ingress",
+			chartName:   "gateway",
+			diffSelect:  "*:*:*",
+		},
+		{
 			desc:        "gateway-daemonset-update-strategy",
 			releaseName: "istio-ingress",
 			namespace:   "istio-ingress",
@@ -171,6 +185,21 @@ func TestRender(t *testing.T) {
 			namespace:   "istio-system",
 			chartName:   "istio-control/istio-discovery",
 			diffSelect:  "Service:*:istiod",
+		},
+		{
+			desc:        "istiod-resource-group-shared",
+			releaseName: "istio-shared",
+			namespace:   "istio-system",
+			chartName:   "istio-control/istio-discovery",
+			diffSelect: "Deployment:*:*,HorizontalPodAutoscaler:*:*,Service:*:*,PodDisruptionBudget:*:*,ServiceAccount:*:*,Role:*:*,RoleBinding:*:*," +
+				"ClusterRole:*,ClusterRoleBinding:*,MutatingWebhookConfiguration:*:*,ValidatingWebhookConfiguration:*:*",
+		},
+		{
+			desc:        "istiod-resource-group-workload",
+			releaseName: "istio-us-east-1a",
+			namespace:   "istio-system",
+			chartName:   "istio-control/istio-discovery",
+			diffSelect:  "*:*:*",
 		},
 		{
 			desc:        "istiod-pdb-default",
@@ -250,6 +279,13 @@ func TestRender(t *testing.T) {
 			diffSelect:  "Service:*:istio-eastwest",
 		},
 		{
+			desc:        "gateway-network-gateway-networkpolicy",
+			releaseName: "istio-eastwest",
+			namespace:   "istio-system",
+			chartName:   "gateway",
+			diffSelect:  "NetworkPolicy:*:istio-eastwest",
+		},
+		{
 			desc:        "gateway-dns-config",
 			releaseName: "istio-ingress",
 			namespace:   "istio-ingress",
@@ -258,6 +294,41 @@ func TestRender(t *testing.T) {
 		},
 		{
 			desc:        "ztunnel-dns-config",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-cluster-domain",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-cluster-domain-env-override",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-cluster-domain-proxy-metadata-override",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-digest-tag-variant",
+			releaseName: "ztunnel",
+			namespace:   "istio-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
+			desc:        "ztunnel-plain-tag-variant",
 			releaseName: "ztunnel",
 			namespace:   "istio-system",
 			chartName:   "ztunnel",

@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** Gateway API `HTTPRoute` and `GRPCRoute` header modifier values that are not valid Envoy header
+    format strings (for example an un-escaped `%`) being accepted by istiod and then rejected by every proxy
+    that received the route. Such routes are now rejected with an `InvalidFilter` status condition, matching
+    the validation already applied to `VirtualService` header operations.

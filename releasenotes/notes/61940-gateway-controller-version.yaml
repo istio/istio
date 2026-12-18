@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+issue:
+  - 61940
+
+releaseNotes:
+  - |
+    **Fixed** the managed gateway deployment controller stalling on Kubernetes 1.36:
+    a failed controller-version annotation write no longer blocks rendering and
+    applying the gateway Deployment and Service.

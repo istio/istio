@@ -191,7 +191,7 @@ func BuildListenerTLSContext(serverTLSSettings *networking.ServerTLSSettings,
 			Raw:                proxy.Metadata.Raw,
 		}
 
-		authnmodel.ApplyToCommonTLSContext(
+		authnmodel.ApplyToCommonTLSContextForGateway(
 			ctx.CommonTlsContext, certProxy, serverTLSSettings.SubjectAltNames, serverTLSSettings.CaCrl,
 			[]string{}, validateClient, serverTLSSettings.TlsCertificates, serverTLSSettings.GetInsecureSkipVerify().GetValue())
 	}
@@ -552,7 +552,7 @@ func (lb *ListenerBuilder) buildSidecarOutboundListeners(node *model.Proxy,
 							// so services with no usable endpoints do no work. getConfigsForHost never returns
 							// nil, so a nil field means "not yet computed". Network filters are likewise built once.
 							if listenerOpts.precomputedTCPConfigs == nil {
-								listenerOpts.precomputedTCPConfigs = getConfigsForHost("", service.Hostname, virtualServices)
+								listenerOpts.precomputedTCPConfigs = getConfigsForHost(node.ConfigNamespace, service, virtualServices)
 								listenerOpts.precomputedNetworkFilters = &precomputedNetworkFilters{lb: lb, filters: map[networkFiltersKey][]*listener.Filter{}}
 							}
 
@@ -831,9 +831,7 @@ func buildSidecarOutboundTCPListenerOpts(opts outboundListenerOpts, virtualServi
 		// all pods of a headless service); avoid redoing the host-matching scan here.
 		svcConfigs = opts.precomputedTCPConfigs
 	case opts.service != nil:
-		// Do not filter namespace for now.
-		// TODO(https://github.com/istio/istio/issues/46146) we may need to, or something more sophisticated
-		svcConfigs = getConfigsForHost("", opts.service.Hostname, virtualServices)
+		svcConfigs = getConfigsForHost(opts.proxy.ConfigNamespace, opts.service, virtualServices)
 	default:
 		svcConfigs = virtualServices
 	}
@@ -1544,11 +1542,6 @@ type listenerKey struct {
 // 1. It uses TCP Proxy network filter to establish a CONNECT tunnel
 // 2. It captures and propagates metadata about the actual destination and service name required for double-HBONE.
 func buildInnerConnectOriginateListener(push *model.PushContext, proxy *model.Proxy) *listener.Listener {
-	// TODO: Remove in 1.32
-	factoryKey := "istio.hashable_string"
-	if !proxy.VersionGreaterOrEqual(&model.IstioVersion{Major: 1, Minor: 29, Patch: 2}) {
-		factoryKey = "envoy.string"
-	}
 	setFilterState := &sfsnetwork.Config{
 		OnNewConnection: []*sfsvalue.FilterStateValue{
 			{
@@ -1583,7 +1576,7 @@ func buildInnerConnectOriginateListener(push *model.PushContext, proxy *model.Pr
 						},
 					},
 				},
-				FactoryKey:         factoryKey,
+				FactoryKey:         "istio.hashable_string",
 				SharedWithUpstream: sfsvalue.FilterStateValue_TRANSITIVE,
 			},
 		},

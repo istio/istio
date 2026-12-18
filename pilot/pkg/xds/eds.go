@@ -68,6 +68,13 @@ func (s *DiscoveryServer) EDSReplace(shard model.ShardKey, serviceName string, n
 }
 
 func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, namespace string) {
+	reason := model.NewReasonStats(model.EndpointUpdate)
+	// Track every service, since it may only become passthrough after its endpoints arrive.
+	// Endpoints are stored even when no push is needed, and they can still flip the inferred mode.
+	if s.Env.EndpointIndex.UpdateInferredMTLS(serviceName, namespace) && s.infersMTLSFromEndpoints(serviceName, namespace) {
+		pushType = model.FullPush
+		reason.Add(model.EndpointMTLSChange)
+	}
 	if pushType != model.NoPush {
 		configKind := kind.Endpoints
 		if pushType == model.FullPush {
@@ -76,9 +83,19 @@ func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, n
 		// Trigger a push
 		s.ConfigUpdate(&model.PushRequest{
 			ConfigsUpdated: sets.New(model.ConfigKey{Kind: configKind, Name: serviceName, Namespace: namespace}),
-			Reason:         model.NewReasonStats(model.EndpointUpdate),
+			Reason:         reason,
 		})
 	}
+}
+
+// infersMTLSFromEndpoints mirrors the passthrough check in PushContext.BestEffortInferServiceMTLSMode.
+func (s *DiscoveryServer) infersMTLSFromEndpoints(serviceName, namespace string) bool {
+	ps := s.globalPushContext()
+	svc := ps.ServiceIndex.HostnameAndNamespace[host.Name(serviceName)][namespace]
+	if svc == nil || svc.MeshExternal {
+		return false
+	}
+	return svc.Resolution == model.Passthrough || ps.HasPassthroughDestinationRule(svc.Hostname)
 }
 
 // EDSCacheUpdate computes destination address membership across all clusters and networks.
@@ -94,6 +111,7 @@ func (s *DiscoveryServer) EDSCacheUpdate(shard model.ShardKey, serviceName strin
 	inboundEDSUpdates.Increment()
 	// The caller handles pushing, so there is no need to diff endpoints to determine the push type.
 	s.Env.EndpointIndex.ReplaceServiceEndpoints(shard, serviceName, namespace, istioEndpoints, false)
+	s.Env.EndpointIndex.UpdateInferredMTLS(serviceName, namespace)
 }
 
 func (s *DiscoveryServer) RemoveShard(shardKey model.ShardKey) {
@@ -144,6 +162,11 @@ func edsNeedsPush(req *model.PushRequest, proxy *model.Proxy) bool {
 	if res, ok := xdsNeedsPush(req, proxy); ok {
 		return res
 	}
+	// Backend client identity changes replace upstream TLS settings on existing clusters.
+	// Envoy needs an EDS update to finish warming their replacements.
+	if gatewayBackendClientCredentialChanged(req, proxy) {
+		return true
+	}
 	// CDS needs to be pushed for waypoint proxies on kind.Address changes, so we need to push EDS as well.
 	if proxy.Type == model.Waypoint && waypointNeedsPush(req, proxy) {
 		return true
@@ -161,7 +184,7 @@ func (eds *EdsGenerator) Generate(proxy *model.Proxy, w *model.WatchedResource, 
 		return nil, model.DefaultXdsLogDetails, nil
 	}
 
-	resources, logDetails := eds.buildEndpoints(proxy, req, w, canSendPartialFullPushes(req))
+	resources, logDetails := eds.buildEndpoints(proxy, req, w, canSendPartialFullPushes(req, proxy))
 	return resources, logDetails, nil
 }
 
@@ -172,13 +195,13 @@ func (eds *EdsGenerator) GenerateDeltas(proxy *model.Proxy, req *model.PushReque
 		return nil, nil, model.DefaultXdsLogDetails, false, nil
 	}
 
-	partialPush := canSendPartialFullPushes(req)
+	partialPush := canSendPartialFullPushes(req, proxy)
 	resources, logs := eds.buildEndpoints(proxy, req, w, partialPush)
 	return resources, nil, logs, partialPush, nil
 }
 
-func canSendPartialFullPushes(req *model.PushRequest) bool {
-	if req.Forced {
+func canSendPartialFullPushes(req *model.PushRequest, proxy *model.Proxy) bool {
+	if req.Forced || gatewayBackendClientCredentialChanged(req, proxy) {
 		return false
 	}
 
@@ -200,6 +223,20 @@ func canSendPartialFullPushes(req *model.PushRequest) bool {
 	}
 
 	return true
+}
+
+func gatewayBackendClientCredentialChanged(req *model.PushRequest, proxy *model.Proxy) bool {
+	if proxy.Type != model.Router || !model.HasConfigsOfKind(req.ConfigsUpdated, kind.Gateway) {
+		return false
+	}
+	var previous, current string
+	if proxy.PrevMergedGateway != nil {
+		previous = proxy.PrevMergedGateway.BackendClientCredential
+	}
+	if proxy.MergedGateway != nil {
+		current = proxy.MergedGateway.BackendClientCredential
+	}
+	return previous != current
 }
 
 func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,

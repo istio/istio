@@ -287,7 +287,7 @@ func waypointOutboundServices(
 ) []*model.Service {
 	extraNamespacedHosts, extraHosts := push.ExtraWaypointServices(proxy, envoyFilterPatches, wps.orderedServices)
 	outboundServices := filterWaypointOutboundServices(
-		push.ServicesAttachedToMesh(), wps.services, extraNamespacedHosts, extraHosts, services,
+		push.ReferencedDestinations, wps.services, extraNamespacedHosts, extraHosts, services,
 	)
 	// For E/W gateways that also expose non-HBONE ports via the Gateway API (e.g., TLS passthrough
 	// to the Kubernetes API server), include services referenced by those gateway servers.
@@ -995,6 +995,12 @@ type buildClusterOpts struct {
 	isDrWithSelector          bool
 	credentialSocketExist     bool
 	fileCredentialSocketExist bool
+	// gatewayClientCredential is the client credential used in mTLS
+	// authentication with an upstream backend. Used only when there is a backend
+	// policy that already establishes server-only TLS.
+	gatewayClientCredential string
+	// Set during Gateway TLS composition to disable the implicit CA lookup from CredentialName.
+	credentialNameForClientOnly bool
 }
 
 func applyTCPKeepalive(mesh *meshconfig.MeshConfig, c *cluster.Cluster, tcp *networking.ConnectionPoolSettings_TCPSettings) {

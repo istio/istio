@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -1392,6 +1393,46 @@ func newTestEnv() *model.Environment {
 	return env
 }
 
+func TestGatewayReconcileContinuesWhenVersionWriteFails(t *testing.T) {
+	c := kube.NewFakeClient(&corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+	})
+	tw := revisions.NewTagWatcher(c, "default", "istio-system")
+	env := newTestEnv()
+	d := NewDeploymentController(c, "", env, testInjectionConfig(t, ""), func(fn func()) {}, tw, "", "")
+	deploymentsApplied := atomic.NewInt32(0)
+	servicesApplied := atomic.NewInt32(0)
+	d.patcher = func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+		if g == gvr.KubernetesGateway {
+			return fmt.Errorf("name must be provided")
+		}
+		if g == gvr.Deployment {
+			deploymentsApplied.Inc()
+		}
+		if g == gvr.Service {
+			servicesApplied.Inc()
+		}
+		return nil
+	}
+	stop := test.NewStop(t)
+	gws := clienttest.Wrap(t, d.gateways)
+	env.PushContext().InitDone.Store(true)
+	go tw.Run(stop)
+	go d.Run(stop)
+	c.RunAndWait(stop)
+	kube.WaitForCacheSync("test", stop, d.queue.HasSynced)
+	gws.Create(&k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec: k8s.GatewaySpec{
+			GatewayClassName: k8s.ObjectName(features.GatewayAPIDefaultGatewayClass),
+		},
+	})
+	assert.EventuallyEqual(t, func() bool {
+		return deploymentsApplied.Load() > 0 && servicesApplied.Load() > 0
+	}, true, retry.Timeout(time.Second*10),
+		retry.Message("gateway Deployment and Service were not applied after version annotation write failed"))
+}
+
 func TestApplySafeguards(t *testing.T) {
 	// Create a minimal DeploymentController just to test the apply() method safeguards
 	// We mock out everything the apply() method needs beyond the safeguard checks
@@ -1637,5 +1678,38 @@ func TestExtractServicePortsUniqueNames(t *testing.T) {
 	}
 	if len(ports) != 5 { // status-port + 4 listeners
 		t.Fatalf("expected 5 ports, got %d", len(ports))
+	}
+}
+
+func TestExtractServicePortsStableAcrossListenerSetOrder(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b k8s.Listener
+	}{
+		{
+			name: "different names, same port",
+			a:    k8s.Listener{Name: "a-host", Port: 443, Protocol: k8s.HTTPSProtocolType},
+			b:    k8s.Listener{Name: "b-host", Port: 443, Protocol: k8s.HTTPSProtocolType},
+		},
+		{
+			name: "same name, different ports",
+			a:    k8s.Listener{Name: "web", Port: 80, Protocol: k8s.HTTPSProtocolType},
+			b:    k8s.Listener{Name: "web", Port: 443, Protocol: k8s.HTTPSProtocolType},
+		},
+		{
+			name: "same name and port, different protocols",
+			a:    k8s.Listener{Name: "web", Port: 443, Protocol: k8s.HTTPProtocolType},
+			b:    k8s.Listener{Name: "web", Port: 443, Protocol: k8s.HTTPSProtocolType},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := k8s.Gateway{}
+			first := extractServicePorts(gw, []k8s.Listener{tt.a, tt.b})
+			second := extractServicePorts(gw, []k8s.Listener{tt.b, tt.a})
+			if !reflect.DeepEqual(first, second) {
+				t.Fatalf("ports depend on listener set order: %v vs %v", first, second)
+			}
+		})
 	}
 }

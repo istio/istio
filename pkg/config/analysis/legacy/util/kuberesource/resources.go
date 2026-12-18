@@ -47,6 +47,12 @@ func DefaultExcludedSchemas() collection.Schemas {
 	return resultBuilder.Build()
 }
 
+// WebhookSchemas are the webhook configurations that name the default revision and tags. They are read for every
+// revision, so analysis can tell whether a default revision or tag exists.
+func WebhookSchemas() collection.Schemas {
+	return collection.SchemasFor(collections.MutatingWebhookConfiguration, collections.ValidatingWebhookConfiguration)
+}
+
 func DefaultRemoteClusterExcludedSchemas() collection.Schemas {
 	resultBuilder := collection.NewSchemasBuilder()
 	// Pods are the most common resource type exists in the remote cluster.

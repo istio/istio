@@ -79,7 +79,7 @@ func BenchmarkPodEndpointRebuild(b *testing.B) {
 			for b.Loop() {
 				for _, svc := range converted {
 					if !full {
-						c.endpoints.updateEndpointCacheForPod(svc, pods[0])
+						c.endpoints.updateEndpointCacheForPod(svc.Attributes.Name, svc.Attributes.Namespace, svc.Hostname, pods[0])
 					}
 					c.buildEndpointsForService(svc, full)
 				}

@@ -47,6 +47,7 @@ import (
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pilot/test/xdstest"
 	config "istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/protocol"
@@ -4899,6 +4900,248 @@ func TestBuildGatewayListenersFilters(t *testing.T) {
 	}
 }
 
+func TestGatewayTLSRouteFilterChains(t *testing.T) {
+	type routeConfig struct {
+		name    string
+		host    string
+		sni     []string
+		backend string
+		tcp     bool
+		legacy  bool
+	}
+	cases := []struct {
+		name       string
+		serverHost string
+		tlsMode    *networking.ServerTLSSettings
+		routes     []routeConfig
+		want       map[string]string
+	}{
+		{
+			name:       "terminate multiple routes",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "first", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+				{name: "second", host: "second.example.com", sni: []string{"second.example.com"}, backend: "second"},
+			},
+			want: map[string]string{"first.example.com": "first", "second.example.com": "second"},
+		},
+		{
+			name:       "terminate wildcard and exact routes",
+			serverHost: "*",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "wildcard", host: "*.example.com", sni: []string{"*.example.com"}, backend: "wildcard"},
+				{name: "exact", host: "first.example.com", sni: []string{"first.example.com"}, backend: "exact"},
+			},
+			want: map[string]string{"*.example.com": "wildcard", "first.example.com": "exact"},
+		},
+		{
+			name:       "terminate route with multiple hostnames",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			// The Gateway API controller creates a VirtualService per hostname, each retaining all SNI matches.
+			routes: []routeConfig{
+				{name: "route-0", host: "first.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "shared"},
+				{name: "route-1", host: "second.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "shared"},
+			},
+			want: map[string]string{"first.example.com": "shared", "second.example.com": "shared"},
+		},
+		{
+			name:       "terminate route with wildcard and exact hostnames",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "route-0", host: "*.example.com", sni: []string{"*.example.com", "first.example.com"}, backend: "shared"},
+				{name: "route-1", host: "first.example.com", sni: []string{"*.example.com", "first.example.com"}, backend: "shared"},
+			},
+			want: map[string]string{"*.example.com": "shared", "first.example.com": "shared"},
+		},
+		{
+			name:       "terminate overlapping route hostnames",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "first", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+				{name: "second-0", host: "first.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "second"},
+				{name: "second-1", host: "second.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "second"},
+			},
+			want: map[string]string{"first.example.com": "first", "second.example.com": "second"},
+		},
+		{
+			name:       "mutual termination",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_ISTIO_MUTUAL},
+			routes: []routeConfig{
+				{name: "first", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+				{name: "second", host: "second.example.com", sni: []string{"second.example.com"}, backend: "second"},
+			},
+			want: map[string]string{"first.example.com": "first", "second.example.com": "second"},
+		},
+		{
+			name:       "passthrough multiple routes",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_PASSTHROUGH},
+			routes: []routeConfig{
+				{name: "first", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+				{name: "second", host: "second.example.com", sni: []string{"second.example.com"}, backend: "second"},
+			},
+			want: map[string]string{"first.example.com": "first", "second.example.com": "second"},
+		},
+		{
+			name:       "passthrough repeated multi-host route",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_PASSTHROUGH},
+			routes: []routeConfig{
+				{name: "route-0", host: "first.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "shared"},
+				{name: "route-1", host: "second.example.com", sni: []string{"first.example.com", "second.example.com"}, backend: "shared"},
+			},
+			want: map[string]string{"first.example.com": "shared", "second.example.com": "shared"},
+		},
+		{
+			name:       "terminate TCP route",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes:     []routeConfig{{name: "tcp", host: "first.example.com", backend: "tcp", tcp: true}},
+			want:       map[string]string{"*.example.com": "tcp"},
+		},
+		{
+			name:       "plaintext TCP route",
+			serverHost: "*",
+			routes:     []routeConfig{{name: "tcp", host: "*", backend: "tcp", tcp: true}},
+			want:       map[string]string{"*": "tcp"},
+		},
+		{
+			name:       "terminate TLS route before TCP fallback",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "tls", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+				{name: "tcp", host: "*.example.com", backend: "fallback", tcp: true},
+			},
+			want: map[string]string{"first.example.com": "first", "*.example.com": "fallback"},
+		},
+		{
+			name:       "terminate TCP fallback before TLS route",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "tcp", host: "*.example.com", backend: "fallback", tcp: true},
+				{name: "tls", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+			},
+			want: map[string]string{"first.example.com": "first", "*.example.com": "fallback"},
+		},
+		{
+			name:       "terminate TLS route covers TCP fallback hostname",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "tls", host: "*.example.com", sni: []string{"*.example.com"}, backend: "first"},
+				{name: "tcp", host: "*.example.com", backend: "fallback", tcp: true},
+			},
+			want: map[string]string{"*.example.com": "first"},
+		},
+		{
+			name:       "terminate TLS route with TCP catchall",
+			serverHost: "*",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "tcp", host: "*", backend: "fallback", tcp: true},
+				{name: "tls", host: "first.example.com", sni: []string{"first.example.com"}, backend: "first"},
+			},
+			want: map[string]string{"first.example.com": "first", "*": "fallback"},
+		},
+		{
+			name:       "terminate TLS route covers TCP catchall",
+			serverHost: "*",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes: []routeConfig{
+				{name: "tcp", host: "*", backend: "fallback", tcp: true},
+				{name: "tls", host: "*", sni: []string{"*"}, backend: "first"},
+			},
+			want: map[string]string{"*": "first"},
+		},
+		{
+			name:       "legacy TLS VirtualService does not attach to terminating listener",
+			serverHost: "*.example.com",
+			tlsMode:    &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE, CredentialName: "test"},
+			routes:     []routeConfig{{name: "legacy", host: "first.example.com", sni: []string{"first.example.com"}, backend: "legacy", legacy: true}},
+			want:       map[string]string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			serverProtocol := "TLS"
+			if tc.tlsMode == nil {
+				serverProtocol = "TCP"
+			}
+			configs := []config.Config{{
+				Meta: config.Meta{Name: "gateway", Namespace: "testns", GroupVersionKind: gvk.Gateway},
+				Spec: &networking.Gateway{Servers: []*networking.Server{{
+					Port:  &networking.Port{Name: "tls", Number: 9443, Protocol: serverProtocol},
+					Hosts: []string{tc.serverHost},
+					Tls:   tc.tlsMode,
+				}}},
+			}}
+			for i, r := range tc.routes {
+				vs := &networking.VirtualService{Hosts: []string{r.host}, Gateways: []string{"testns/gateway"}}
+				dest := []*networking.RouteDestination{{Destination: &networking.Destination{
+					Host: r.backend + ".example.com", Port: &networking.PortSelector{Number: 8080},
+				}}}
+				parentKind := "TLSRoute/"
+				if r.tcp {
+					parentKind = "TCPRoute/"
+					vs.Tcp = []*networking.TCPRoute{{Route: dest}}
+				} else {
+					vs.Tls = []*networking.TLSRoute{{Match: []*networking.TLSMatchAttributes{{SniHosts: r.sni}}, Route: dest}}
+				}
+				annotations := map[string]string{constants.InternalParentNames: parentKind + r.name + ".testns"}
+				if r.legacy {
+					annotations = nil
+				}
+				configs = append(configs, config.Config{
+					Meta: config.Meta{
+						Name: r.name, Namespace: "testns", GroupVersionKind: gvk.VirtualService,
+						Annotations: annotations, CreationTimestamp: time.Unix(int64(i), 0),
+					},
+					Spec: vs,
+				})
+			}
+			cg := NewConfigGenTest(t, TestOptions{Configs: configs})
+			proxy := cg.SetupProxy(&proxyGateway)
+			builder := cg.ConfigGen.buildGatewayListeners(NewListenerBuilder(proxy, cg.PushContext()))
+			xdstest.ValidateListeners(t, builder.gatewayListeners)
+			got := map[string]string{}
+			for _, l := range builder.gatewayListeners {
+				for _, fc := range l.FilterChains {
+					wantTLS := tc.tlsMode != nil && tc.tlsMode.Mode != networking.ServerTLSSettings_PASSTHROUGH
+					assert.Equal(t, fc.TransportSocket != nil, wantTLS, "downstream TLS termination")
+					tcp := xdstest.ExtractTCPProxy(t, fc)
+					sni := fc.GetFilterChainMatch().GetServerNames()
+					// Each generated VirtualService contributes only its own hostname.
+					if wantTLS && len(sni) > 1 {
+						t.Errorf("expected at most one SNI host per terminating filter chain, got %v", sni)
+					}
+					if len(sni) == 0 {
+						sni = []string{"*"}
+					}
+					for _, h := range sni {
+						if _, exists := got[h]; exists {
+							t.Fatalf("duplicate filter chain for SNI %q", h)
+						}
+						got[h] = tcp.GetCluster()
+					}
+				}
+			}
+			want := map[string]string{}
+			for h, backend := range tc.want {
+				want[h] = "outbound|8080||" + backend + ".example.com"
+			}
+			assert.Equal(t, got, want)
+		})
+	}
+}
+
 func TestGatewayFilterChainSNIOverlap(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -5504,6 +5747,108 @@ func TestGatewayListenerConnectionSettings(t *testing.T) {
 			}
 			hcmFilter := xdstest.ExtractHTTPConnectionManager(t, l.GetFilterChains()[0])
 			tc.verifyHCM(t, hcmFilter)
+		})
+	}
+}
+
+func TestGatewayFileCRLSDS(t *testing.T) {
+	const (
+		caOnly = "file-root:/ca.pem"
+		caCRL  = "file-root-crl:L2NhLnBlbQ~L2NybC5wZW0"
+	)
+	cases := []struct {
+		name           string
+		version        *pilot_model.IstioVersion
+		mode           networking.ServerTLSSettings_TLSmode
+		ca             string
+		crl            string
+		credentialName string
+		fileSDS        bool
+		wantRoot       string
+		wantCRL        string
+	}{
+		{
+			name: "supported mutual", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "supported optional mutual", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_OPTIONAL_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "future version", version: pilot_model.ParseIstioVersion("1.34.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "older agent", version: pilot_model.ParseIstioVersion("1.32.9"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caOnly, wantCRL: "/crl.pem",
+		},
+		{
+			name: "nil version", mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caOnly, wantCRL: "/crl.pem",
+		},
+		{
+			name: "unknown version follows latest convention", version: pilot_model.ParseIstioVersion("unknown"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: caCRL,
+		},
+		{
+			name: "different CRL same CA", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/other.pem", wantRoot: "file-root-crl:L2NhLnBlbQ~L290aGVyLnBlbQ",
+		},
+		{
+			name: "no CRL", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", wantRoot: caOnly,
+		},
+		{
+			name: "no explicit CA", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			crl: "/crl.pem", wantRoot: "ROOTCA", wantCRL: "/crl.pem",
+		},
+		{
+			name: "file SDS socket", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", fileSDS: true, wantRoot: caCRL,
+		},
+		{
+			name: "istio mutual unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_ISTIO_MUTUAL,
+			ca: "/ca.pem", crl: "/crl.pem", wantRoot: "ROOTCA", wantCRL: "/crl.pem",
+		},
+		{
+			name: "credential name unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_MUTUAL,
+			credentialName: "gateway-cert", wantRoot: "kubernetes://gateway-cert-cacert",
+		},
+		{
+			name: "simple unchanged", version: pilot_model.ParseIstioVersion("1.33.0"), mode: networking.ServerTLSSettings_SIMPLE,
+			ca: "/ca.pem", crl: "/crl.pem",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := map[string]any{}
+			if tt.fileSDS {
+				raw["file-credential"] = "true"
+			}
+			node := &pilot_model.Proxy{IstioVersion: tt.version, Metadata: &pilot_model.NodeMetadata{Raw: raw}}
+			settings := &networking.ServerTLSSettings{
+				Mode: tt.mode, CaCertificates: tt.ca, CaCrl: tt.crl, CredentialName: tt.credentialName,
+			}
+			if tt.credentialName == "" {
+				settings.ServerCertificate = "/cert.pem"
+				settings.PrivateKey = "/key.pem"
+			}
+			ctx := BuildListenerTLSContext(settings, node, &pilot_model.PushContext{Mesh: mesh.DefaultMeshConfig()}, istionetworking.TransportProtocolTCP, false)
+			validation := ctx.CommonTlsContext.GetCombinedValidationContext()
+			assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetName(), tt.wantRoot)
+			assert.Equal(t, validation.GetDefaultValidationContext().GetCrl().GetFilename(), tt.wantCRL)
+			if tt.wantRoot != "" && tt.credentialName == "" {
+				wantCluster := "sds-grpc"
+				if tt.fileSDS {
+					wantCluster = "sds-files-grpc"
+				}
+				assert.Equal(t, validation.GetValidationContextSdsSecretConfig().GetSdsConfig().GetApiConfigSource().
+					GetGrpcServices()[0].GetEnvoyGrpc().GetClusterName(), wantCluster)
+			}
+			if tt.mode != networking.ServerTLSSettings_ISTIO_MUTUAL && tt.credentialName == "" {
+				assert.Equal(t, ctx.CommonTlsContext.TlsCertificateSdsSecretConfigs[0].Name, "file-cert:/cert.pem~/key.pem")
+			}
 		})
 	}
 }

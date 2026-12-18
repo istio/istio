@@ -399,6 +399,11 @@ type Proxy struct {
 	// are not part of an Istio identity and thus are not verified.
 	VerifiedIdentity *spiffe.Identity
 
+	// AuthenticatedClusterID is the cluster the connection's credential was validated against.
+	// Only the Kubernetes JWT authenticator sets it; for certificate, XFCC or OIDC authenticated
+	// proxies it is empty and Metadata.ClusterID is an unverified claim.
+	AuthenticatedClusterID cluster.ID
+
 	// IPMode of proxy.
 	ipMode IPMode
 
@@ -499,6 +504,12 @@ func (node *Proxy) SetSidecarScope(ps *PushContext) {
 }
 
 var istioVersionRegexp = regexp.MustCompile(`^([1-9]+)\.([0-9]+)(\.([0-9]+))?`)
+
+// MaxIstioVersionLength bounds the ISTIO_VERSION node metadata value accepted from a client.
+// Real versions are short. The value is client controlled and is held in the proxy metadata for
+// the whole lifetime of the connection, so oversized values are rejected up front to keep istiod
+// memory bounded (the pilot_xds metric label is bounded separately).
+const MaxIstioVersionLength = 256
 
 // IstioVersion encodes the Istio version of the proxy. This is a low key way to
 // do semver style comparisons and generate the appropriate envoy config
@@ -604,6 +615,7 @@ func (node *Proxy) SetGatewaysForProxy(ps *PushContext) {
 		ContainsAutoPassthroughGateways: prevMergedGateway.ContainsAutoPassthroughGateways,
 		AutoPassthroughSNIHosts:         prevMergedGateway.GetAutoPassthroughGatewaySNIHosts(),
 		GatewayNames:                    prevMergedGateway.GatewayNames,
+		BackendClientCredential:         prevMergedGateway.BackendClientCredential,
 	}
 }
 
@@ -748,6 +760,10 @@ func ParseServiceNodeWithMetadata(nodeID string, metadata *NodeMetadata) (*Proxy
 
 	if len(parts) != 4 {
 		return out, fmt.Errorf("missing parts in the service node %q", nodeID)
+	}
+
+	if len(metadata.IstioVersion) > MaxIstioVersionLength {
+		return out, fmt.Errorf("ISTIO_VERSION in node metadata is longer than %d characters", MaxIstioVersionLength)
 	}
 
 	if !pm.IsApplicationNodeType(NodeType(parts[0])) {
@@ -1138,6 +1154,10 @@ type GatewayController interface {
 	// For example, for resourceName of `kubernetes-gateway://ns-name/secret-name` and namespace of `ingress-ns`,
 	// this would return true only if there was a policy allowing `ingress-ns` to access Secrets in the `ns-name` namespace.
 	SecretAllowed(ourKind config.GroupVersionKind, resourceName string, namespace string) bool
+	// GetGatewayBackendClientCredentialName returns the backend client credential SDS resource name,
+	// an empty string if no client certificate is configured, or credentials.InvalidSecretTypeURI
+	// if the configured reference is invalid. Validation errors are reported in Gateway status.
+	GetGatewayBackendClientCredentialName(gateway types.NamespacedName) string
 }
 
 type AgentgatewayController interface {

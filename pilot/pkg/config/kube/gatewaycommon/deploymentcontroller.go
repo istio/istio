@@ -15,6 +15,7 @@
 package gatewaycommon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -446,7 +447,8 @@ func (d *DeploymentController) configureIstioGateway(log *istiolog.Scope, gw gat
 	if overwriteControllerVersion {
 		log.Debugf("write controller version, existing=%v", existingControllerVersion)
 		if err := d.setGatewayControllerVersion(gw); err != nil {
-			return fmt.Errorf("update gateway annotation: %v", err)
+			// Annotation writes through /status are best-effort and must not block gateway reconciliation.
+			log.Warnf("failed to update gateway controller version annotation: %v", err)
 		}
 	} else {
 		log.Debugf("controller version existing=%v, no action needed", existingControllerVersion)
@@ -913,7 +915,15 @@ func extractServicePorts(gw gateway.Gateway, listenerSets []gateway.Listener) []
 	})
 	portNums := sets.New[int32]()
 	usedNames := sets.New("status-port")
-	allListeners := append(slices.Clone(gw.Spec.Listeners), listenerSets...)
+	// Listener set order is not stable; sort so a port's name doesn't flip between reconciles.
+	sortedSets := slices.SortFunc(slices.Clone(listenerSets), func(a, b gateway.Listener) int {
+		return cmp.Or(
+			strings.Compare(string(a.Name), string(b.Name)),
+			cmp.Compare(a.Port, b.Port),
+			strings.Compare(string(a.Protocol), string(b.Protocol)),
+		)
+	})
+	allListeners := append(slices.Clone(gw.Spec.Listeners), sortedSets...)
 	for i, l := range allListeners {
 		if portNums.Contains(l.Port) {
 			continue

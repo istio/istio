@@ -93,14 +93,18 @@ var (
 		"PILOT_ENABLE_EDS_DEBOUNCE",
 		true,
 		"If enabled, Pilot will include EDS pushes in the push debouncing, configured by PILOT_DEBOUNCE_AFTER and PILOT_DEBOUNCE_MAX."+
-			" EDS pushes may be delayed, but there will be fewer pushes. By default this is enabled",
+			" EDS pushes may be delayed, but there will be fewer pushes. By default this is enabled."+
+			" If disabled, EDS pushes are sent immediately; EDS updates that arrive while an EDS push is in progress"+
+			" are merged into a single push that is sent as soon as the in-progress push completes.",
 	).Get()
 
 	EnableWDSDebounce = env.Register(
 		"PILOT_ENABLE_WDS_DEBOUNCE",
 		true,
 		"If enabled, Pilot will include WDS pushes in the push debouncing, configured by PILOT_DEBOUNCE_AFTER and PILOT_DEBOUNCE_MAX."+
-			" WDS pushes may be delayed, but there will be fewer pushes. By default this is enabled",
+			" WDS pushes may be delayed, but there will be fewer pushes. By default this is enabled."+
+			" If disabled, WDS pushes are sent immediately; WDS updates that arrive while a WDS push is in progress"+
+			" are merged into a single push that is sent as soon as the in-progress push completes.",
 	).Get()
 
 	ConvertSidecarScopeConcurrency = env.Register(

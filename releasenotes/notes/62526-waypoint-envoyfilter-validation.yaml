@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 62526
+releaseNotes:
+  - |
+    **Fixed** an issue where EnvoyFilter patches targeting the `WAYPOINT` context skipped validation.
+
+upgradeNotes:
+  - title: EnvoyFilter patches targeting WAYPOINT context are now validated
+    content: |
+      Previously, `EnvoyFilter` patches with `match.context: WAYPOINT` skipped validation.
+      Invalid configurations targeting `WAYPOINT` (such as missing `applyTo`, missing `patch`, invalid XDS structs, or mismatched `match` fields) that were previously admitted will now be rejected by validation on apply or edit.

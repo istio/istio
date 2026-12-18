@@ -192,13 +192,15 @@ func validateMetadata(f ValidateFunc) ValidateFunc {
 		if _, f := config.Annotations[constants.AlwaysReject]; f {
 			return nil, fmt.Errorf("%q annotation found, rejecting", constants.AlwaysReject)
 		}
-		if _, f := config.Annotations[constants.InternalParentNamespace]; f {
-			// This internal annotation escalations privileges; ban it from use for external resources.
-			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalParentNamespace)
+		for _, a := range constants.UserForbiddenInternalAnnotations {
+			if _, f := config.Annotations[a]; f {
+				// These internal annotations escalate privileges; ban them from use for external resources.
+				return nil, fmt.Errorf("%q annotation found, this may not be set by users", a)
+			}
 		}
-		if _, f := config.Annotations[constants.InternalParentNames]; f {
-			// This internal annotation escalations privileges; ban it from use for external resources.
-			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalParentNames)
+		if _, f := config.Annotations[constants.InternalGatewayParent]; f {
+			// This maps generated config to a Gateway identity used for SDS authorization.
+			return nil, fmt.Errorf("%q annotation found, this may not be set by users", constants.InternalGatewayParent)
 		}
 		return f(config)
 	}
@@ -384,54 +386,61 @@ func ValidateUnixAddress(addr string) error {
 }
 
 // ValidateGateway checks gateway specifications
-var ValidateGateway = RegisterValidateFunc("ValidateGateway",
-	func(cfg config.Config) (Warning, error) {
-		name := cfg.Name
+var ValidateGateway = RegisterValidateFunc("ValidateGateway", validateGatewayUnwrapped)
 
-		// Check if this was converted from a k8s gateway-api resource
-		gatewaySemantics := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
+// validateGatewayUnwrapped contains the actual Gateway validation logic, without the
+// validateMetadata wrapping (which bans internal-only annotations such as
+// InternalGatewaySemantics from user input). It is split out for tests that need to validate
+// Gateway configs carrying internally-generated annotations, simulating output of the
+// k8s gateway-api controller rather than user-submitted input. Production code should use
+// ValidateGateway instead, which rejects configs where those annotations were user-set.
+func validateGatewayUnwrapped(cfg config.Config) (Warning, error) {
+	name := cfg.Name
 
-		v := Validation{}
+	// Check if this was converted from a k8s gateway-api resource
+	gatewaySemantics := cfg.Annotations[constants.InternalGatewaySemantics] == constants.GatewaySemanticsGateway
 
-		// Gateway name must conform to the DNS label format (no dots)
-		if !labels.IsDNS1123Label(name) && !gatewaySemantics {
-			v = AppendValidation(v, fmt.Errorf("invalid gateway name: %q", name))
-		}
-		value, ok := cfg.Spec.(*networking.Gateway)
-		if !ok {
-			v = AppendValidation(v, fmt.Errorf("cannot cast to gateway: %#v", cfg.Spec))
-			return v.Unwrap()
-		}
+	v := Validation{}
 
-		if len(value.Servers) == 0 {
-			v = AppendValidation(v, fmt.Errorf("gateway must have at least one server"))
-		} else {
-			for _, server := range value.Servers {
-				v = AppendValidation(v, validateServer(server, gatewaySemantics))
-			}
-		}
-
-		// Ensure unique port names
-		portNames := make(map[string]bool)
-
-		for _, s := range value.Servers {
-			if s == nil {
-				v = AppendValidation(v, fmt.Errorf("server may not be nil"))
-				continue
-			}
-			if s.Port != nil {
-				if portNames[s.Port.Name] {
-					v = AppendValidation(v, fmt.Errorf("port names in servers must be unique: duplicate name %s", s.Port.Name))
-				}
-				portNames[s.Port.Name] = true
-				if !protocol.Parse(s.Port.Protocol).IsHTTP() && s.GetTls().GetHttpsRedirect() {
-					v = AppendValidation(v, WrapWarning(fmt.Errorf("tls.httpsRedirect should only be used with http servers")))
-				}
-			}
-		}
-
+	// Gateway name must conform to the DNS label format (no dots)
+	if !labels.IsDNS1123Label(name) && !gatewaySemantics {
+		v = AppendValidation(v, fmt.Errorf("invalid gateway name: %q", name))
+	}
+	value, ok := cfg.Spec.(*networking.Gateway)
+	if !ok {
+		v = AppendValidation(v, fmt.Errorf("cannot cast to gateway: %#v", cfg.Spec))
 		return v.Unwrap()
-	})
+	}
+
+	if len(value.Servers) == 0 {
+		v = AppendValidation(v, fmt.Errorf("gateway must have at least one server"))
+	} else {
+		for _, server := range value.Servers {
+			v = AppendValidation(v, validateServer(server, gatewaySemantics))
+		}
+	}
+
+	// Ensure unique port names
+	portNames := make(map[string]bool)
+
+	for _, s := range value.Servers {
+		if s == nil {
+			v = AppendValidation(v, fmt.Errorf("server may not be nil"))
+			continue
+		}
+		if s.Port != nil {
+			if portNames[s.Port.Name] {
+				v = AppendValidation(v, fmt.Errorf("port names in servers must be unique: duplicate name %s", s.Port.Name))
+			}
+			portNames[s.Port.Name] = true
+			if !protocol.Parse(s.Port.Protocol).IsHTTP() && s.GetTls().GetHttpsRedirect() {
+				v = AppendValidation(v, WrapWarning(fmt.Errorf("tls.httpsRedirect should only be used with http servers")))
+			}
+		}
+	}
+
+	return v.Unwrap()
+}
 
 func validateServer(server *networking.Server, gatewaySemantics bool) (v Validation) {
 	if server == nil {
@@ -1226,6 +1235,24 @@ func validateConnectionPool(settings *networking.ConnectionPoolSettings) (errs e
 	return errs
 }
 
+// envoyCookieAttributeMaxLen is the length Envoy caps a cookie attribute name and value at in
+// RouteAction.HashPolicy.CookieAttribute.
+const envoyCookieAttributeMaxLen = 16384
+
+// validateHashKeyString enforces the constraints Envoy puts on the string fields of the
+// RouteAction.HashPolicy generated from a consistentHash load balancer. Its HTTP_HEADER_NAME and
+// HTTP_HEADER_VALUE well known regexes both forbid NUL, CR and LF, and cookie attributes are length
+// capped; Envoy rejects the whole RouteConfiguration when one of these is violated.
+func validateHashKeyString(where, value string, maxLen int) error {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return fmt.Errorf("%s %q must not contain NUL, CR or LF", where, value)
+	}
+	if maxLen > 0 && len(value) > maxLen {
+		return fmt.Errorf("%s is too long, max length allowed is %d", where, maxLen)
+	}
+	return nil
+}
+
 func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *networking.OutlierDetection) (errs Validation) {
 	if settings == nil {
 		return errs
@@ -1234,6 +1261,20 @@ func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *ne
 	// simple load balancing is always valid
 	consistentHash := settings.GetConsistentHash()
 	if consistentHash != nil {
+		// The hash key is a oneof, so an explicitly empty value still selects the field and has to be
+		// rejected here rather than inferred from the getter.
+		switch consistentHash.GetHashKey().(type) {
+		case *networking.LoadBalancerSettings_ConsistentHashLB_HttpHeaderName:
+			if name := consistentHash.GetHttpHeaderName(); name == "" {
+				errs = AppendValidation(errs, errors.New("httpHeaderName must not be empty"))
+			} else {
+				errs = AppendValidation(errs, validateHashKeyString("httpHeaderName", name, 0))
+			}
+		case *networking.LoadBalancerSettings_ConsistentHashLB_HttpQueryParameterName:
+			if consistentHash.GetHttpQueryParameterName() == "" {
+				errs = AppendValidation(errs, errors.New("httpQueryParameterName must not be empty"))
+			}
+		}
 		httpCookie := consistentHash.GetHttpCookie()
 		if httpCookie != nil && httpCookie.GetName() == "" {
 			errs = AppendValidation(errs, fmt.Errorf("name required for HttpCookie"))
@@ -1251,6 +1292,9 @@ func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *ne
 				} else {
 					attributeNames.Insert(attr.GetName())
 				}
+				errs = AppendValidation(errs,
+					validateHashKeyString("cookie attribute name", attr.GetName(), envoyCookieAttributeMaxLen),
+					validateHashKeyString("cookie attribute value", attr.GetValue(), envoyCookieAttributeMaxLen))
 			}
 		}
 		if consistentHash.MinimumRingSize != 0 { // nolint: staticcheck
@@ -1623,7 +1667,8 @@ var ValidateAuthorizationPolicy = RegisterValidateFunc("ValidateAuthorizationPol
 					if src.NotPrincipals != nil || src.Principals != nil || src.IpBlocks != nil ||
 						src.NotIpBlocks != nil || src.Namespaces != nil ||
 						src.NotNamespaces != nil || src.RemoteIpBlocks != nil || src.NotRemoteIpBlocks != nil ||
-						src.ServiceAccounts != nil || src.NotServiceAccounts != nil {
+						src.ServiceAccounts != nil || src.NotServiceAccounts != nil ||
+						src.TrustDomains != nil || src.NotTrustDomains != nil {
 						tcpRulesInFrom = true
 					}
 				}
@@ -3606,10 +3651,10 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 
 		wasm := spec.GetWasm()
 		lua := spec.GetLua()
+		dynamicModule := spec.GetDynamicModule()
 
-		// Validate exactly one of wasm or lua is set
-		if (wasm != nil && lua != nil) || (wasm == nil && lua == nil) {
-			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm or lua must be set"))
+		if spec.GetFilterConfig() == nil {
+			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm, lua or dynamicModule must be set"))
 		}
 
 		// Validate selector type
@@ -3632,6 +3677,15 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 				validateWasmConfigImagePullSecret(wasm),
 				validateWasmConfigName(wasm),
 				validateWasmPluginVMConfig(wasm.VmConfig),
+			)
+		}
+
+		if dynamicModule != nil {
+			errs = AppendValidation(errs,
+				validateWasmPluginURL(dynamicModule.Url),
+				validateWasmConfigSHA(&extensions.WasmConfig{Sha256: dynamicModule.Sha256}),
+				validateWasmConfigImagePullSecret(&extensions.WasmConfig{ImagePullSecret: dynamicModule.ImagePullSecret}),
+				validateWasmConfigName(&extensions.WasmConfig{PluginName: dynamicModule.PluginName}),
 			)
 		}
 

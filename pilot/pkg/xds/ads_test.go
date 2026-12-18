@@ -978,6 +978,6 @@ func TestPushQueueLeak(t *testing.T) {
 	for _, c := range ds.Discovery.AllClients() {
 		leak.MustGarbageCollect(t, c)
 	}
-	ds.Discovery.AdsPushAll(&model.PushRequest{Push: ds.PushContext(), Forced: true})
+	ds.Discovery.AdsPushAll(&model.PushRequest{Forced: true})
 	p.Cleanup()
 }

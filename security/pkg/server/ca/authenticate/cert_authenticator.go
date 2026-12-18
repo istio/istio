@@ -69,9 +69,15 @@ func (cca *ClientCertAuthenticator) authenticateGrpc(ctx context.Context) (*secu
 		return nil, fmt.Errorf("no verified chain is found")
 	}
 
-	ids, err := util.ExtractIDs(chains[0][0].Extensions)
-	if err != nil {
-		return nil, err
+	// Use the URI SANs that crypto/x509 verified, not a re-parse of the raw SAN
+	// extension. An external signer may copy extra or mistagged SAN entries from
+	// the CSR into the issued certificate; re-parsing would surface those as
+	// identities the TLS layer never accepted.
+	ids := util.ExtractIDsFromVerifiedCert(chains[0][0])
+	if len(ids) == 0 {
+		// Error rather than return an empty Caller: a Caller with no identities
+		// would win the authenticator chain and block fallback to token auth.
+		return nil, fmt.Errorf("no URI SAN identity in verified certificate")
 	}
 
 	return &security.Caller{
@@ -92,9 +98,10 @@ func (cca *ClientCertAuthenticator) authenticateHTTP(req *http.Request) (*securi
 		return nil, fmt.Errorf("no verified chain is found")
 	}
 
-	ids, err := util.ExtractIDs(chains[0][0].Extensions)
-	if err != nil {
-		return nil, err
+	// See authenticateGrpc: trust only the URI SANs crypto/x509 verified.
+	ids := util.ExtractIDsFromVerifiedCert(chains[0][0])
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("no URI SAN identity in verified certificate")
 	}
 
 	return &security.Caller{

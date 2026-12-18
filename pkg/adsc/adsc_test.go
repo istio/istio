@@ -38,6 +38,7 @@ import (
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/config/memory"
 	"istio.io/istio/pilot/pkg/util/protoconv"
+	"istio.io/istio/pkg/backoff"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/test"
@@ -218,6 +219,60 @@ func TestADSC_Run(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADSC_RunWithRetry(t *testing.T) {
+	// Reserve an address with nothing listening on it yet.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+
+	vs := gvk.VirtualService.String()
+	adsc, err := New(addr, &ADSConfig{
+		InitialDiscoveryRequests: []*discovery.DiscoveryRequest{{TypeUrl: vs}},
+		Config: Config{
+			BackoffPolicy: backoff.NewExponentialBackOff(backoff.Option{
+				InitialInterval: 10 * time.Millisecond,
+				MaxInterval:     100 * time.Millisecond,
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adsc.Close()
+	adsc.Store = memory.Make(collections.Pilot, false, test.NewStop(t))
+
+	// The server is not reachable: RunWithRetry does not fail, and nothing is synced.
+	adsc.RunWithRetry()
+	assert.Equal(t, adsc.HasSynced(), false)
+
+	StreamHandler = func(stream discovery.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error {
+		if _, err := stream.Recv(); err != nil {
+			return err
+		}
+		if err := stream.Send(&discovery.DiscoveryResponse{TypeUrl: vs, VersionInfo: "1", Nonce: "1"}); err != nil {
+			return err
+		}
+		<-stream.Context().Done()
+		return nil
+	}
+	l, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xds := grpc.NewServer()
+	discovery.RegisterAggregatedDiscoveryServiceServer(xds, new(testAdscRunServer))
+	go func() {
+		_ = xds.Serve(l)
+	}()
+	defer xds.Stop()
+
+	// Once the server is up, the client connects on its own and syncs.
+	assert.EventuallyEqual(t, adsc.HasSynced, true, retry.Timeout(30*time.Second))
 }
 
 func TestADSC_Save(t *testing.T) {

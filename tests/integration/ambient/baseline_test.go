@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/common/model"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,7 +40,9 @@ import (
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/http/headers"
 	"istio.io/istio/pkg/kube/inject"
+	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/ptr"
+	"istio.io/istio/pkg/slices"
 	echot "istio.io/istio/pkg/test/echo"
 	"istio.io/istio/pkg/test/echo/common/scheme"
 	"istio.io/istio/pkg/test/env"
@@ -1116,6 +1119,123 @@ spec:
 	})
 }
 
+// TestAuthorizationL4TrustDomain asserts trust domain restrictions on a destination enforced only by ztunnel.
+func TestAuthorizationL4TrustDomain(t *testing.T) {
+	framework.NewTest(t).Run(func(t framework.TestContext) {
+		skipIfGatewayAPIUnsupported(t)
+		applyDrainingWorkaround(t)
+		maybeSetupMultiCluster(t)
+		// The destination has neither a sidecar nor a waypoint, so only ztunnel can enforce the policies.
+		dst := apps.Captured
+
+		cases := []struct {
+			name  string
+			spec  string
+			check echo.Checker
+		}{
+			{
+				name:  "allow trust domain",
+				check: check.OK(),
+				spec: `
+  rules:
+  - from:
+    - source:
+        trustDomains: ["{{.TrustDomain}}"]
+`,
+			},
+			{
+				name:  "allow namespace except excluded trust domain",
+				check: CheckDeny,
+				spec: `
+  rules:
+  - from:
+    - source:
+        namespaces: ["{{.Namespace}}"]
+        notTrustDomains: ["{{.TrustDomain}}"]
+`,
+			},
+			{
+				name:  "deny namespace in other trust domains only",
+				check: check.OK(),
+				spec: `
+  action: DENY
+  rules:
+  - from:
+    - source:
+        namespaces: ["{{.Namespace}}"]
+        trustDomains: ["other.invalid"]
+`,
+			},
+			{
+				name:  "deny trust domain",
+				check: CheckDeny,
+				spec: `
+  action: DENY
+  rules:
+  - from:
+    - source:
+        trustDomains: ["{{.TrustDomain}}"]
+`,
+			},
+			{
+				name:  "deny trust domain condition",
+				check: CheckDeny,
+				spec: `
+  action: DENY
+  rules:
+  - when:
+    - key: source.trustDomain
+      values: ["{{.TrustDomain}}"]
+`,
+			},
+			{
+				name:  "deny other trust domains",
+				check: CheckDeny,
+				spec: `
+  action: DENY
+  rules:
+  - from:
+    - source:
+        notTrustDomains: ["other.invalid"]
+`,
+			},
+		}
+
+		for _, src := range apps.WorkloadAddressedWaypoint {
+			t.NewSubTest(src.Config().Cluster.StableName()).Run(func(t framework.TestContext) {
+				for _, tc := range cases {
+					t.NewSubTest(tc.name).Run(func(t framework.TestContext) {
+						t.ConfigIstio().Eval(apps.Namespace.Name(), map[string]string{
+							"Destination": dst.Config().Service,
+							"Namespace":   apps.Namespace.Name(),
+							"TrustDomain": util.GetTrustDomain(src.Config().Cluster, i.Settings().SystemNamespace),
+						}, `
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: policy-trust-domain
+spec:
+  selector:
+    matchLabels:
+      app: "{{ .Destination }}"
+`+tc.spec).ApplyOrFail(t)
+						// Without the policy the allow case passes too, so wait for it to be pushed.
+						time.Sleep(2 * time.Second)
+						src.CallOrFail(t, echo.CallOptions{
+							To:                      dst,
+							Port:                    echo.Port{Name: "tcp"},
+							Scheme:                  scheme.TCP,
+							Count:                   5,
+							Check:                   tc.check,
+							NewConnectionPerRequest: true,
+						})
+					})
+				}
+			})
+		}
+	})
+}
+
 func TestAuthorizationServiceAttached(t *testing.T) {
 	framework.NewTest(t).Run(func(t framework.TestContext) {
 		skipIfGatewayAPIUnsupported(t)
@@ -1542,6 +1662,21 @@ func TestAuthorizationL7(t *testing.T) {
         principals: ["cluster.local/ns/{{.Namespace}}/sa/{{.WaypointName}}"]
 `
 			}
+			// ztunnel would deny all traffic for this HTTP-only DENY, so with a waypoint rely on deny-policy-waypoint.
+			selectorDenyPolicy := `
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-policy
+spec:
+  selector:
+    matchLabels:
+      app: "{{ .Destination }}"
+` + denySpec
+			if dst.Config().HasAnyWaypointProxy() {
+				selectorDenyPolicy = ""
+			}
 			waypointName := "none"
 			switch {
 			case dst.Config().HasServiceAddressedWaypointProxy():
@@ -1574,17 +1709,7 @@ spec:
   - kind: Gateway
     group: gateway.networking.k8s.io
     name: {{ .WaypointName }}
-`+policySpec+`
----
-apiVersion: security.istio.io/v1
-kind: AuthorizationPolicy
-metadata:
-  name: deny-policy
-spec:
-  selector:
-    matchLabels:
-      app: "{{ .Destination }}"
-`+denySpec+`
+`+policySpec+selectorDenyPolicy+`
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -2030,8 +2155,7 @@ func TestK8sNetPol(t *testing.T) {
 					Namespace:     systemNM,
 					Include:       Always,
 					ExpectSuccess: SupportsHBone,
-					// we do not expect HBONE traffic to have mutated user traffic
-					// presently ExpectMTLS is checking that headers were added to user traffic
+					// TestMTLS checks mTLS; this test only checks what the NetworkPolicy allows
 					ExpectMTLS: Never,
 				},
 				{
@@ -2039,8 +2163,7 @@ func TestK8sNetPol(t *testing.T) {
 					Namespace:     systemNM,
 					Include:       Always,
 					ExpectSuccess: SupportsHBone,
-					// we do not expect HBONE traffic to have mutated user traffic
-					// presently ExpectMTLS is checking that headers were added to user traffic
+					// TestMTLS checks mTLS; this test only checks what the NetworkPolicy allows
 					ExpectMTLS: Never,
 				},
 				{
@@ -2048,8 +2171,7 @@ func TestK8sNetPol(t *testing.T) {
 					Namespace:     systemNM,
 					Include:       Always,
 					ExpectSuccess: SupportsHBone,
-					// we do not expect HBONE traffic to have mutated user traffic
-					// presently ExpectMTLS is checking that headers were added to user traffic
+					// TestMTLS checks mTLS; this test only checks what the NetworkPolicy allows
 					ExpectMTLS: Never,
 				},
 			}
@@ -2060,12 +2182,14 @@ func TestK8sNetPol(t *testing.T) {
 func TestMTLS(t *testing.T) {
 	framework.NewTest(t).
 		Run(func(t framework.TestContext) {
-			t.Skip("https://github.com/istio/istio/issues/42696")
+			if t.Clusters().IsMulticluster() {
+				// The call can land in either cluster, but the mTLS check reads the metrics of one cluster.
+				t.Skip("TestMTLS does not support multicluster yet")
+			}
 			systemNM := istio.ClaimSystemNamespaceOrFail(t, t)
 			// mtlsOnExpect defines our expectations for when mTLS is expected when its enabled
 			mtlsOnExpect := func(from echo.Instance, opts echo.CallOptions) bool {
-				if from.Config().IsNaked() || opts.To.Config().IsNaked() {
-					// If one of the two endpoints is naked, we don't send mTLS
+				if !from.Config().HasProxyCapabilities() || !opts.To.Config().HasProxyCapabilities() {
 					return false
 				}
 				if opts.To.Config().IsHeadless() && opts.To.Instances().Contains(from) {
@@ -2077,13 +2201,14 @@ func TestMTLS(t *testing.T) {
 			Always := func(echo.Instance, echo.CallOptions) bool {
 				return true
 			}
-			Never := func(echo.Instance, echo.CallOptions) bool {
-				return false
+			// ztunnel always uses HBONE between two captured pods, even when the
+			// PeerAuthentication or DestinationRule disables mTLS.
+			bothZTunnelCaptured := func(from echo.Instance, opts echo.CallOptions) bool {
+				return from.Config().ZTunnelCaptured() && opts.To.Config().ZTunnelCaptured()
 			}
 			SameNetwork := func(from echo.Instance, to echo.Target) echo.Instances {
 				return match.Network(from.Config().Cluster.NetworkName()).GetMatches(to.Instances())
 			}
-			_ = Never
 			_ = SameNetwork
 			testCases := []reachability.TestCase{
 				{
@@ -2091,25 +2216,12 @@ func TestMTLS(t *testing.T) {
 					Namespace:  systemNM,
 					Include:    Always,
 					ExpectSuccess: func(from echo.Instance, opts echo.CallOptions) bool {
-						if from.Config().HasProxyCapabilities() != opts.To.Config().HasProxyCapabilities() {
-							if from.Config().HasProxyCapabilities() && !from.Config().HasAnyWaypointProxy() {
-								if from.Config().HasSidecar() && !opts.To.Config().HasProxyCapabilities() {
-									// Sidecar respects it ISTIO_MUTUAL, will only send mTLS
-									return false
-								}
-								return true
-							}
-							if !from.Config().HasProxyCapabilities() && opts.To.Config().HasAnyWaypointProxy() {
-								// TODO: support hairpin
-								return true
-							}
-							if !from.Config().HasProxyCapabilities() && !opts.To.Config().HasSidecar() {
-								// TODO: https://github.com/istio/istio/issues/42696
-								return true
-							}
-							return false
+						if !from.Config().HasProxyCapabilities() {
+							// STRICT denies plaintext from a client without a proxy
+							return !opts.To.Config().HasProxyCapabilities()
 						}
-						if !from.Config().HasProxyCapabilities() && opts.To.Config().HasSidecar() {
+						if from.Config().HasSidecar() && !opts.To.Config().HasProxyCapabilities() {
+							// Sidecar respects ISTIO_MUTUAL, will only send mTLS
 							return false
 						}
 						return true
@@ -2124,10 +2236,8 @@ func TestMTLS(t *testing.T) {
 						return !opts.To.Config().IsNaked()
 					},
 					ExpectSuccess: func(from echo.Instance, opts echo.CallOptions) bool {
-						if (from.Config().HasAnyWaypointProxy() || from.Config().HasSidecar()) && !opts.To.Config().HasProxyCapabilities() {
-							return false
-						}
-						return true
+						// Sidecar respects ISTIO_MUTUAL, will only send mTLS
+						return !from.Config().HasSidecar() || opts.To.Config().HasProxyCapabilities()
 					},
 					ExpectMTLS: mtlsOnExpect,
 				},
@@ -2136,7 +2246,7 @@ func TestMTLS(t *testing.T) {
 					Namespace:     systemNM,
 					Include:       Always,
 					ExpectSuccess: Always,
-					ExpectMTLS:    Never,
+					ExpectMTLS:    bothZTunnelCaptured,
 					// Without TLS we can't perform SNI routing required for multi-network
 					ExpectDestinations: SameNetwork,
 				},
@@ -2145,7 +2255,7 @@ func TestMTLS(t *testing.T) {
 					Namespace:     systemNM,
 					Include:       Always,
 					ExpectSuccess: Always,
-					ExpectMTLS:    Never,
+					ExpectMTLS:    bothZTunnelCaptured,
 					// Since we are only sending plaintext and Without TLS
 					// we can't perform SNI routing required for multi-network
 					ExpectDestinations: SameNetwork,
@@ -2155,10 +2265,6 @@ func TestMTLS(t *testing.T) {
 					Namespace:  apps.Namespace,
 					Include:    Always,
 					ExpectSuccess: func(from echo.Instance, opts echo.CallOptions) bool {
-						if !from.Config().HasProxyCapabilities() && !opts.To.Config().HasSidecar() {
-							// TODO: https://github.com/istio/istio/issues/42696
-							return true
-						}
 						// autoMtls doesn't work for client that doesn't have proxy, unless target doesn't
 						// have proxy neither.
 						if !from.Config().HasProxyCapabilities() {
@@ -2180,10 +2286,6 @@ func TestMTLS(t *testing.T) {
 							// Sidecar respects it
 							return false
 						}
-						if from.Config().HasAnyWaypointProxy() && !opts.To.Config().HasProxyCapabilities() {
-							// Waypoint respects it
-							return false
-						}
 						return true
 					},
 					ExpectMTLS: mtlsOnExpect,
@@ -2196,7 +2298,7 @@ func TestMTLS(t *testing.T) {
 						return match.Network(from.Config().Cluster.NetworkName()).GetMatches(to.Instances())
 					},
 					ExpectSuccess: Always,
-					ExpectMTLS:    Never,
+					ExpectMTLS:    bothZTunnelCaptured,
 				},
 				{
 					ConfigFile: "automtls-passthrough.yaml",
@@ -2207,18 +2309,17 @@ func TestMTLS(t *testing.T) {
 						// EndpointSlice's for VMs this might work.
 						return !opts.To.Config().IsVM()
 					},
-					ExpectSuccess: func(from echo.Instance, opts echo.CallOptions) bool {
-						// nolint: gosimple
-						if from.Config().HasAnyWaypointProxy() {
-							if opts.To.Config().HasServiceAddressedWaypointProxy() {
-								return true
-							}
-							// TODO: https://github.com/istio/istio/issues/43242
+					ExpectSuccess: Always,
+					ExpectMTLS: func(from echo.Instance, opts echo.CallOptions) bool {
+						// PASSTHROUGH makes the cluster ORIGINAL_DST, which never uses HBONE. A sidecar
+						// sends plaintext to a captured pod, and a waypoint sends plaintext to the
+						// Service VIP. See https://github.com/istio/istio/issues/54921.
+						if from.Config().HasSidecar() && opts.To.Config().ZTunnelCaptured() {
 							return false
 						}
-						return true
-					},
-					ExpectMTLS: func(from echo.Instance, opts echo.CallOptions) bool {
+						if opts.To.Config().HasServiceAddressedWaypointProxy() {
+							return false
+						}
 						return mtlsOnExpect(from, opts)
 					},
 
@@ -2893,7 +2994,9 @@ func RunReachability(testCases []reachability.TestCase, t framework.TestContext)
 				for _, dst := range svcs {
 					t.NewSubTestf("to %v", dst.Config().Service).RunParallel(func(t framework.TestContext) {
 						for _, opt := range basicCalls {
-							t.NewSubTestf("%v", opt.Scheme).RunParallel(func(t framework.TestContext) {
+							// Not parallel: the HTTP and TCP calls of one pair can raise the same
+							// connection counter, which the mTLS check reads.
+							t.NewSubTestf("%v", opt.Scheme).Run(func(t framework.TestContext) {
 								opt := opt.DeepCopy()
 								opt.To = dst
 								opt.Check = check.OK()
@@ -2920,13 +3023,22 @@ func RunReachability(testCases []reachability.TestCase, t framework.TestContext)
 				expectMTLS := c.ExpectMTLS(src, opt)
 
 				var tpe string
+				// ztunnel can't add the XFCC header that check.MTLSForHTTP reads, so for a
+				// ztunnel-captured destination we read the connection metric instead.
+				var securityQuery *prometheus.Query
 				if expectSuccess {
 					tpe = "positive"
 					opt.Check = check.And(
 						check.OK(),
 						check.ReachedTargetClusters(t))
-					if expectMTLS {
+					switch {
+					case expectMTLS && !dst.Config().ZTunnelCaptured():
 						opt.Check = check.And(opt.Check, check.MTLSForHTTP())
+					case expectMTLS:
+						securityQuery = securityCounterQuery(src, dst, opt, "mutual_tls")
+					case !src.Config().HasProxyCapabilities() && dst.Config().ZTunnelCaptured():
+						// ztunnel reports plaintext as "unknown".
+						securityQuery = securityCounterQuery(src, dst, opt, "unknown")
 					}
 				} else {
 					tpe = "negative"
@@ -2941,10 +3053,103 @@ func RunReachability(testCases []reachability.TestCase, t framework.TestContext)
 				if !include(src, opt) {
 					t.Skip("excluded")
 				}
+				if securityQuery == nil {
+					src.CallOrFail(t, opt)
+					return
+				}
+				// Each request must open a connection for the counter to grow.
+				opt.NewConnectionPerRequest = true
+				dstCluster := dst.Config().Cluster
+				// The pair's counter for any policy must grow by the same amount, so that one
+				// connection with the wrong policy fails the check.
+				anyPolicyQuery := *securityQuery
+				anyPolicyQuery.Labels = maps.Clone(securityQuery.Labels)
+				delete(anyPolicyQuery.Labels, "connection_security_policy")
+				before := stableCounterValues(t, dstCluster, *securityQuery, anyPolicyQuery)
 				src.CallOrFail(t, opt)
+				err := retry.UntilSuccess(func() error {
+					after, err := counterValues(dstCluster, *securityQuery, anyPolicyQuery)
+					if err != nil {
+						return err
+					}
+					grew, grewAny := after[0]-before[0], after[1]-before[1]
+					if grew <= 0 {
+						return fmt.Errorf("counter did not grow: before %v, after %v", before[0], after[0])
+					}
+					if grewAny != grew {
+						return fmt.Errorf("%v new connections, but only %v have the expected policy", grewAny, grew)
+					}
+					return nil
+				}, retry.Timeout(30*time.Second), retry.Delay(time.Second))
+				if err != nil {
+					util.PromDiff(t, prom, dstCluster, anyPolicyQuery)
+					t.Fatalf("expected only %s traffic in %s: %v",
+						securityQuery.Labels["connection_security_policy"], securityQuery, err)
+				}
 			})
 		})
 	}
+}
+
+// promScrapeInterval must match the scrape interval that pkg/test/framework/components/prometheus/kube.go
+// sets, or stableCounterValues can read a counter that a late scrape still changes.
+const promScrapeInterval = 5 * time.Second
+
+// securityCounterQuery leaves out version labels, so calls that land on any version count.
+func securityCounterQuery(src, dst echo.Instance, opt echo.CallOptions, policy string) *prometheus.Query {
+	labels := map[string]string{
+		"reporter":                      "destination",
+		"connection_security_policy":    policy,
+		"source_canonical_service":      src.ServiceName(),
+		"source_workload_namespace":     src.NamespaceName(),
+		"destination_service_name":      dst.Config().Service,
+		"destination_service_namespace": dst.NamespaceName(),
+	}
+	metric := "istio_tcp_connections_opened_total"
+	if dst.Config().HasServiceAddressedWaypointProxy() && src.Config().WaypointClient() {
+		// The client's HBONE connection ends at the waypoint, so the destination ztunnel sees
+		// the waypoint as the source. This proves mTLS only from the client to the waypoint.
+		labels["reporter"] = "waypoint"
+		if opt.Scheme == scheme.HTTP {
+			metric = "istio_requests_total"
+		}
+	}
+	return &prometheus.Query{Metric: metric, Aggregation: "sum", Labels: labels}
+}
+
+func counterValues(c cluster.Cluster, qs ...prometheus.Query) ([]float64, error) {
+	values := make([]float64, 0, len(qs))
+	for _, q := range qs {
+		// "or vector(0)" gives 0 instead of an error before the first connection.
+		v, err := prom.RawQuery(c, q.String()+" or vector(0)")
+		if err != nil {
+			return nil, err
+		}
+		vec, ok := v.(model.Vector)
+		if !ok || len(vec) != 1 {
+			return nil, fmt.Errorf("unexpected result for %s: %v", q, v)
+		}
+		values = append(values, float64(vec[0].Value))
+	}
+	return values, nil
+}
+
+// stableCounterValues waits until two reads two scrapes apart agree, so that a late scrape
+// of an earlier call does not look like growth from the next call.
+func stableCounterValues(t framework.TestContext, c cluster.Cluster, qs ...prometheus.Query) []float64 {
+	var last []float64
+	retry.UntilSuccessOrFail(t, func() error {
+		got, err := counterValues(c, qs...)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got, last) {
+			last = got
+			return fmt.Errorf("counters changed to %v", got)
+		}
+		return nil
+	}, retry.Timeout(time.Minute), retry.Delay(2*promScrapeInterval))
+	return last
 }
 
 func TestIngress(t *testing.T) {

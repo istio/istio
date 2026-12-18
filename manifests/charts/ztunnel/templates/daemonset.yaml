@@ -65,7 +65,7 @@ spec:
 {{- if contains "/" .Values.image }}
         image: "{{ .Values.image }}"
 {{- else }}
-        image: "{{ .Values.hub }}/{{ .Values.image | default "ztunnel" }}:{{ .Values.tag }}{{with (.Values.variant )}}-{{.}}{{end}}"
+        image: "{{ .Values.hub }}/{{ .Values.image | default "ztunnel" }}:{{ $imageTag := .Values.tag }}{{ $imageVariant := .Values.variant }}{{ $imageTag }}{{ if and $imageVariant (not (contains "@" (toString $imageTag))) }}-{{ $imageVariant }}{{ end }}"
 {{- end }}
         ports:
         - containerPort: 15020
@@ -126,6 +126,14 @@ spec:
         {{- if .Values.network }}
         - name: NETWORK
           value: {{ .Values.network | quote }}
+        {{- end }}
+        {{- $env := .Values.env | default dict }}
+        {{- $proxyMetadata := .Values.meshConfig.defaultConfig.proxyMetadata | default dict }}
+        {{- if not (or (hasKey $env "CLUSTER_DOMAIN") (hasKey $proxyMetadata "CLUSTER_DOMAIN")) }}
+        {{- with .Values.global.proxy.clusterDomain }}
+        - name: CLUSTER_DOMAIN
+          value: {{ . | quote }}
+        {{- end }}
         {{- end }}
         - name: RUST_LOG
           value: {{ .Values.logLevel | quote }}

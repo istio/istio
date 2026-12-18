@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+  - |
+    **Added** connection draining for terminating ambient pods. When a pod starts terminating, the istio-cni
+    node agent sends a notification to ztunnel to allow graceful termination of the pod's inbound HBONE connections.
+    This functionality only activates with a compatible version of ztunnel and does not break compatibility with older
+    versions.

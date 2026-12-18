@@ -40,6 +40,7 @@ import (
 	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pilot/pkg/serviceregistry/util/xdsfake"
 	"istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/activenotifier"
@@ -1625,6 +1626,68 @@ func TestAmbientIndex_PeerAuthenticationNamespacePolicyChange(t *testing.T) {
 	assert.EventuallyEqual(t, convertedPolicyExists, false)
 }
 
+func TestAmbientIndex_PeerAuthenticationInheritedStrict(t *testing.T) {
+	s := newAmbientTestServer(t, testC, testNW, "")
+	setupPolicyTest(t, s)
+
+	workloadPolicies := func() []string {
+		addrs := s.lookup(s.addrXdsName("127.0.0.1"))
+		if len(addrs) == 0 {
+			return nil
+		}
+		return addrs[0].Address.GetWorkload().AuthorizationPolicies
+	}
+	convertedSelector := fmt.Sprintf("%s/%s", testNS, model.GetAmbientPolicyConfigName(model.ConfigKey{
+		Kind:      kind.PeerAuthentication,
+		Name:      "selector",
+		Namespace: testNS,
+	}))
+	staticStrict := fmt.Sprintf("%s/%s", systemNS, staticStrictPolicyName)
+	convertedPolicyExists := func() bool {
+		return s.authorizationPolicies.GetKey(convertedSelector) != nil
+	}
+
+	// A mesh-wide STRICT policy with an explicit empty selector is still mesh-wide
+	s.addPolicy(t, "default", systemNS, map[string]string{}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.Mtls = &auth.PeerAuthentication_MutualTLS{Mode: auth.PeerAuthentication_MutualTLS_STRICT}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{staticStrict})
+
+	// A present-but-UNSET namespace policy inherits the mesh-wide STRICT mode
+	s.addPolicy(t, "namespace", testNS, nil, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.Mtls = &auth.PeerAuthentication_MutualTLS{Mode: auth.PeerAuthentication_MutualTLS_UNSET}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{staticStrict})
+
+	// A workload policy exempting one port converts to a merged policy carrying the inherited
+	// strictness, and the policy the workload references must actually be generated
+	s.addPolicy(t, "selector", testNS, map[string]string{"app": "a"}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.PortLevelMtls = map[uint32]*auth.PeerAuthentication_MutualTLS{
+			9090: {Mode: auth.PeerAuthentication_MutualTLS_PERMISSIVE},
+		}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+
+	// Same for a DISABLE port exemption
+	s.addPolicy(t, "selector", testNS, map[string]string{"app": "a"}, gvk.PeerAuthentication, func(c controllers.Object) {
+		pol := c.(*clientsecurityv1beta1.PeerAuthentication)
+		pol.Spec.PortLevelMtls = map[uint32]*auth.PeerAuthentication_MutualTLS{
+			9090: {Mode: auth.PeerAuthentication_MutualTLS_DISABLE},
+		}
+	})
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+
+	// Still holds with the empty-selector mesh policy alone
+	s.pa.Delete("namespace", testNS)
+	assert.EventuallyEqual(t, workloadPolicies, []string{convertedSelector})
+	assert.EventuallyEqual(t, convertedPolicyExists, true)
+}
+
 func TestDefaultAllowWaypointPolicy(t *testing.T) {
 	// while the Waypoint is in testNS, the policies live in the Pods' namespaces
 	policyName := "ns1/istio_allow_waypoint_" + testNS + "_" + "waypoint-ns"
@@ -1805,7 +1868,7 @@ func TestRBACConvert(t *testing.T) {
 					var o *security.Authorization
 					switch pol[0].GroupVersionKind {
 					case gvk.AuthorizationPolicy:
-						o, _ = convertAuthorizationPolicy(systemNS, &clientsecurityv1beta1.AuthorizationPolicy{
+						o, _ = convertAuthorizationPolicy(systemNS, trustdomain.NewBundle(constants.DefaultClusterLocalDomain, nil), &clientsecurityv1beta1.AuthorizationPolicy{
 							TypeMeta: metav1.TypeMeta{},
 							ObjectMeta: metav1.ObjectMeta{
 								Name:      pol[0].Name,
@@ -3373,6 +3436,41 @@ func TestPushXdsAddressWaypointRefs(t *testing.T) {
 			PushXdsAddress(rec, (*model.WorkloadInfo).ResourceName, (*model.WorkloadInfo).WaypointRef)([]krt.Event[*model.WorkloadInfo]{tt.event})
 			assert.Equal(t, rec.req.WaypointsUpdated, tt.want)
 			assert.Equal(t, rec.req.AddressesUpdated, sets.New("cluster0//Pod/default/a"))
+		})
+	}
+}
+
+func TestPushXdsAddressServiceWaypointRefs(t *testing.T) {
+	waypoint := &workloadapi.GatewayAddress{
+		Destination: &workloadapi.GatewayAddress_Hostname{
+			Hostname: &workloadapi.NamespacedHostname{Namespace: "default", Hostname: "waypoint.default.svc.cluster.local"},
+		},
+	}
+	waypointRef := model.WaypointReference{Namespace: "default", Hostname: "waypoint.default.svc.cluster.local"}
+	svc := func(wp *workloadapi.GatewayAddress) *model.ServiceInfo {
+		return &model.ServiceInfo{Service: &workloadapi.Service{Namespace: "default", Hostname: "a.default.svc.cluster.local", Waypoint: wp}}
+	}
+	attached, unattached := svc(waypoint), svc(nil)
+
+	cases := []struct {
+		name  string
+		event krt.Event[*model.ServiceInfo]
+		want  sets.Set[model.WaypointReference]
+	}{
+		{"service attached", krt.Event[*model.ServiceInfo]{New: &attached, Event: controllers.EventAdd}, sets.New(waypointRef)},
+		{
+			// The waypoint a service detaches from must still see the change to drop it from its scope
+			"service detached",
+			krt.Event[*model.ServiceInfo]{Old: &attached, New: &unattached, Event: controllers.EventUpdate},
+			sets.New(waypointRef),
+		},
+		{"attached service deleted", krt.Event[*model.ServiceInfo]{Old: &attached, Event: controllers.EventDelete}, sets.New(waypointRef)},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &pushRequestRecorder{}
+			PushXdsAddress(rec, (*model.ServiceInfo).ResourceName, (*model.ServiceInfo).WaypointRef)([]krt.Event[*model.ServiceInfo]{tt.event})
+			assert.Equal(t, rec.req.WaypointsUpdated, tt.want)
 		})
 	}
 }

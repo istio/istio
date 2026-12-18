@@ -15,11 +15,121 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
+	rbacpb "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
+	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
+	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+
+	extensions "istio.io/api/extensions/v1alpha1"
+	security "istio.io/api/security/v1beta1"
+	selectorpb "istio.io/api/type/v1beta1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	authzbuilder "istio.io/istio/pilot/pkg/security/authz/builder"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
+	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
+	"istio.io/istio/pkg/wellknown"
 )
+
+func TestWaypointHTTPRouteAuthorizationFilterOrder(t *testing.T) {
+	const (
+		authn       = model.TrafficExtensionResourceNamePrefix + "foo.lua-authn"
+		authz       = model.TrafficExtensionResourceNamePrefix + "foo.lua-authz"
+		stats       = model.TrafficExtensionResourceNamePrefix + "foo.lua-stats"
+		unspecified = model.TrafficExtensionResourceNamePrefix + "foo.lua-unspecified"
+		allow       = authzbuilder.RBACFilterNameAllow
+		deny        = authzbuilder.RBACFilterNameRouteDeny
+		baseline    = wellknown.HTTPRoleBasedAccessControl
+	)
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		baseline  bool
+		directPod bool
+		want      []string
+	}{
+		{
+			name: "empty anchors follow all extension phases", enabled: true,
+			want: []string{authn, authz, stats, unspecified, deny, allow},
+		},
+		{
+			name: "baseline deny stays early, overridable allow moves late", enabled: true, baseline: true,
+			want: []string{authn, authz, baseline, stats, unspecified, allow, deny},
+		},
+		{
+			name: "disabled preserves baseline names and ordering", baseline: true,
+			want: []string{authn, authz, baseline, baseline, stats, unspecified},
+		},
+		{
+			name: "direct pod retains empty anchors without service extensions", enabled: true, directPod: true,
+			want: []string{deny, allow},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableGatewayAPIHTTPRouteAuth, tc.enabled)
+			var configs []config.Config
+			if tc.baseline {
+				configs = append(configs,
+					waypointAuthzPolicy("service-allow", gvk.Service, "service-a", security.AuthorizationPolicy_ALLOW),
+					waypointAuthzPolicy("service-deny", gvk.Service, "service-a", security.AuthorizationPolicy_DENY))
+			}
+			for _, phase := range []extensions.TrafficExtension_ExecutionPhase{
+				extensions.TrafficExtension_AUTHN, extensions.TrafficExtension_AUTHZ,
+				extensions.TrafficExtension_STATS, extensions.TrafficExtension_UNSPECIFIED,
+			} {
+				configs = append(configs, config.Config{
+					Meta: config.Meta{Name: "lua-" + strings.ToLower(phase.String()), Namespace: "foo", GroupVersionKind: gvk.TrafficExtension},
+					Spec: &extensions.TrafficExtension{
+						TargetRefs: []*selectorpb.PolicyTargetReference{{Group: gvk.Service.Group, Kind: gvk.Service.Kind, Name: "service-a"}},
+						Phase:      phase,
+						FilterConfig: &extensions.TrafficExtension_Lua{Lua: &extensions.LuaConfig{
+							InlineCode: "function envoy_on_request(h) h:clearRouteCache() end",
+						}},
+					},
+				})
+			}
+			lb, svc, cc := newWaypointAuthzTest(t, configs...)
+			if tc.directPod {
+				svc = nil
+			}
+			filters := lb.buildWaypointInboundHTTPFilters(svc, cc)
+			http := &hcm.HttpConnectionManager{}
+			assert.NoError(t, filters[0].GetTypedConfig().UnmarshalTo(http))
+			assert.Equal(t, http.HttpFilters[len(http.HttpFilters)-1].Name, wellknown.Router)
+			var ordering []string
+			for _, filter := range http.HttpFilters {
+				switch filter.Name {
+				case authn, authz, stats, unspecified, allow, deny, baseline:
+					ordering = append(ordering, filter.Name)
+				}
+				switch filter.Name {
+				case baseline:
+					rbac := &rbachttp.RBAC{}
+					assert.NoError(t, filter.GetTypedConfig().UnmarshalTo(rbac))
+					assert.Equal(t, len(rbac.GetRules().GetPolicies()), 1)
+					if tc.enabled {
+						assert.Equal(t, rbac.GetRules().GetAction(), rbacpb.RBAC_DENY)
+						assert.Equal(t, rbac.GetRules().GetPolicies()["ns[foo]-policy[service-deny]-rule[0]"] != nil, true)
+					}
+				case deny, allow:
+					rbac := &rbachttp.RBAC{}
+					assert.NoError(t, filter.GetTypedConfig().UnmarshalTo(rbac))
+					if filter.Name == deny || !tc.baseline {
+						assert.Equal(t, rbac.GetRules() == nil, true, "empty anchors must not enforce baseline rules")
+					} else {
+						assert.Equal(t, rbac.GetRules().GetPolicies()["ns[foo]-policy[service-allow]-rule[0]"] != nil, true)
+					}
+				}
+			}
+			assert.Equal(t, ordering, tc.want)
+		})
+	}
+}
 
 func TestXFCCIncludeClientIdentityEnabled(t *testing.T) {
 	cases := []struct {

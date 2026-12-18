@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+releaseNotes:
+- |
+  **Enabled** `peerCaCrl` by default in the ztunnel Helm chart, so ztunnel mounts the `istio-ca-crl` ConfigMap and enforces a CRL configured for a plugged-in CA, consistent with sidecars, gateways and waypoints.
+upgradeNotes:
+  - title: ztunnel enforces the plugged-in CA CRL by default
+    content: |
+      The ztunnel Helm chart now sets `peerCaCrl.enabled=true` by default. If a `ca-crl.pem` is present in the
+      `cacerts` secret, ztunnel will start rejecting revoked certificates after the upgrade. Set
+      `peerCaCrl.enabled=false` to keep the previous behavior. Clusters without a CRL are unaffected.

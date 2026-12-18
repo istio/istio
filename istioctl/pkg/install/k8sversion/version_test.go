@@ -109,6 +109,11 @@ var (
 		Minor:      "33",
 		GitVersion: "v1.33",
 	}
+	version1_34 = &version.Info{
+		Major:      "1",
+		Minor:      "34",
+		GitVersion: "v1.34",
+	}
 	version1_19RC = &version.Info{
 		Major:      "1",
 		Minor:      "19",
@@ -304,6 +309,11 @@ func TestIsK8VersionSupported(t *testing.T) {
 		},
 		{
 			version: version1_33,
+			logMsg:  fmt.Sprintf(UnSupportedK8SVersionLogMsg, version1_33.GitVersion, pkgVersion.Info.Version, MinK8SVersion),
+			isValid: false,
+		},
+		{
+			version: version1_34,
 			isValid: true,
 		},
 	}

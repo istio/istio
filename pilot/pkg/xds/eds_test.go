@@ -36,6 +36,8 @@ import (
 	uatomic "go.uber.org/atomic"
 
 	networking "istio.io/api/networking/v1alpha3"
+	security "istio.io/api/security/v1beta1"
+	typev1beta1 "istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
@@ -226,6 +228,100 @@ func TestIncrementalPush(t *testing.T) {
 	})
 }
 
+func TestPeerAuthenticationUpdateAppliesToExistingEndpoints(t *testing.T) {
+	const (
+		hostname = "foo.com"
+		ns       = "default"
+		clusterN = "outbound|80||foo.com"
+	)
+	makePA := func(mode security.PeerAuthentication_MutualTLS_Mode) config.Config {
+		return config.Config{
+			Meta: config.Meta{Name: "pa", Namespace: ns, GroupVersionKind: gvk.PeerAuthentication},
+			Spec: &security.PeerAuthentication{
+				Selector: &typev1beta1.WorkloadSelector{MatchLabels: map[string]string{"app": "a"}},
+				Mtls:     &security.PeerAuthentication_MutualTLS{Mode: mode},
+			},
+		}
+	}
+	se := config.Config{
+		Meta: config.Meta{Name: "foo", Namespace: ns, GroupVersionKind: gvk.ServiceEntry},
+		Spec: &networking.ServiceEntry{
+			Hosts:      []string{hostname},
+			Ports:      []*networking.ServicePort{{Number: 80, Protocol: "HTTP", Name: "http"}},
+			Resolution: networking.ServiceEntry_STATIC,
+		},
+	}
+	ep := func(ip, app string) *model.IstioEndpoint {
+		return &model.IstioEndpoint{
+			Addresses:       []string{ip},
+			EndpointPort:    8080,
+			ServicePortName: "http",
+			Labels:          map[string]string{"app": app},
+			TLSMode:         model.IstioMutualTLSModeLabel,
+			HealthStatus:    model.Healthy,
+			Namespace:       ns,
+		}
+	}
+	shard := model.ShardKey{Cluster: cluster.ID("Kubernetes"), Provider: provider.Kubernetes}
+
+	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{Configs: []config.Config{se, makePA(security.PeerAuthentication_MutualTLS_DISABLE)}})
+	s.Discovery.EDSCacheUpdate(shard, hostname, ns, []*model.IstioEndpoint{ep("10.0.0.1", "a"), ep("10.0.0.2", "a"), ep("10.0.0.3", "b")})
+	eds := s.Discovery.Generators[v3.EndpointType].(*xds.EdsGenerator)
+	w := &model.WatchedResource{TypeUrl: v3.EndpointType, ResourceNames: sets.New(clusterN)}
+	proxy := s.SetupProxy(&model.Proxy{Type: model.Router, ID: "gw." + ns, IPAddresses: []string{"1.1.1.1"}})
+
+	// mtls returns whether each endpoint is marked for the mTLS transport socket.
+	mtls := func() map[string]bool {
+		t.Helper()
+		req := &model.PushRequest{
+			Push:           s.PushContext(),
+			Forced:         true,
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.PeerAuthentication, Name: "pa", Namespace: ns}),
+			Start:          time.Now(),
+		}
+		s.Discovery.Cache.Clear(req.ConfigsUpdated)
+		proxy.SetSidecarScope(req.Push)
+		res, _, err := eds.Generate(proxy, w, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cla := &endpoint.ClusterLoadAssignment{}
+		if err := res[0].Resource.UnmarshalTo(cla); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, le := range cla.Endpoints {
+			for _, lb := range le.LbEndpoints {
+				addr := lb.GetEndpoint().GetAddress().GetSocketAddress().GetAddress()
+				md := lb.GetMetadata().GetFilterMetadata()[util.EnvoyTransportSocketMetadataKey]
+				out[addr] = md.GetFields()[model.TLSModeLabelShortname].GetStringValue() == model.IstioMutualTLSModeLabel
+			}
+		}
+		return out
+	}
+	assertMTLS := func(step string, want map[string]bool) {
+		t.Helper()
+		retry.UntilSuccessOrFail(t, func() error {
+			if got := mtls(); !reflect.DeepEqual(got, want) {
+				return fmt.Errorf("%s: got %v, want %v", step, got, want)
+			}
+			return nil
+		}, retry.Timeout(5*time.Second))
+	}
+
+	assertMTLS("DISABLE", map[string]bool{"10.0.0.1": false, "10.0.0.2": false, "10.0.0.3": true})
+
+	if _, err := s.Store().Update(makePA(security.PeerAuthentication_MutualTLS_STRICT)); err != nil {
+		t.Fatal(err)
+	}
+	assertMTLS("STRICT", map[string]bool{"10.0.0.1": true, "10.0.0.2": true, "10.0.0.3": true})
+
+	if _, err := s.Store().Update(makePA(security.PeerAuthentication_MutualTLS_DISABLE)); err != nil {
+		t.Fatal(err)
+	}
+	assertMTLS("DISABLE again", map[string]bool{"10.0.0.1": false, "10.0.0.2": false, "10.0.0.3": true})
+}
+
 // Regression test for https://github.com/istio/istio/issues/38709
 func TestSAUpdate(t *testing.T) {
 	test.SetAtomicBoolForTest(t, features.GlobalSendUnhealthyEndpoints, false)
@@ -262,8 +358,9 @@ func TestSAUpdate(t *testing.T) {
 	}
 	transport := &tls.UpstreamTlsContext{}
 	ads.GetEdsClusters()["outbound|80||test1"].GetTransportSocketMatches()[0].GetTransportSocket().GetTypedConfig().UnmarshalTo(transport)
-	sans := transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() //nolint: staticcheck
-	if len(sans) != 1 {
+	sans := xdstest.ExtractSubjectAltNames(transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext(),
+		"spiffe://td1/ns/def/sa/def")
+	if len(sans) != 1 || sans[0] != "spiffe://td1/ns/def/sa/def" {
 		t.Fatalf("expected 1 san, got %v", sans)
 	}
 }
@@ -304,8 +401,9 @@ func TestSAUpdateWithMulAddrsInstance(t *testing.T) {
 	}
 	transport := &tls.UpstreamTlsContext{}
 	ads.GetEdsClusters()["outbound|80||test1"].GetTransportSocketMatches()[0].GetTransportSocket().GetTypedConfig().UnmarshalTo(transport)
-	sans := transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchSubjectAltNames() //nolint: staticcheck
-	if len(sans) != 1 {
+	sans := xdstest.ExtractSubjectAltNames(transport.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext(),
+		"spiffe://td1/ns/def/sa/def")
+	if len(sans) != 1 || sans[0] != "spiffe://td1/ns/def/sa/def" {
 		t.Fatalf("expected 1 san, got %v", sans)
 	}
 }
@@ -1200,7 +1298,6 @@ func multipleRequest(s *xdsfake.FakeDiscoveryServer, inc bool, nclients,
 					Kind: kind.Endpoints,
 					Name: edsIncSvc,
 				}),
-				Push: s.Discovery.Env.PushContext(),
 			})
 		} else {
 			xds.AdsPushAll(s.Discovery)
@@ -2443,7 +2540,7 @@ func TestEdsCacheNotPoisonedByMergedPush(t *testing.T) {
 		}
 		return xdstest.ExtractEndpoints(cla)
 	}
-	// push mirrors DiscoveryServer.Push + StartPush: drop the cache for the updated configs, then stamp Start.
+	// push mirrors DiscoveryServer.Push: drop the cache for the updated configs, then stamp Start.
 	push := func(configs ...model.ConfigKey) *model.PushRequest {
 		req := &model.PushRequest{Push: s.PushContext(), ConfigsUpdated: sets.New(configs...), Reason: model.NewReasonStats(model.EndpointUpdate)}
 		s.Discovery.Cache.Clear(req.ConfigsUpdated)
@@ -2499,4 +2596,123 @@ func TestEdsCacheNotPoisonedByMergedPush(t *testing.T) {
 	// [3] A gateway (re)connecting to this istiod is served the new pod from the cache.
 	assertEndpoints("[3] newly connected gateway",
 		gen(gateway("gw-reconnect", "1.1.1.3"), &model.PushRequest{Push: s.PushContext(), Start: time.Now(), Forced: true}, true))
+}
+
+// TestEdsCacheNotPoisonedByTrimmedServicePorts covers EDS cache poisoning by a proxy whose SidecarScope only has a
+// subset of a service's ports.
+//
+// The trimmed proxy can still watch a cluster for a port outside its scope and get an empty EDS response.
+// The cache key includes the port through the cluster name but doesn't reflect the service's port list
+// after SidecarScope trimming.
+// If cached, the empty response would also be served to proxies that see the full service.
+func TestEdsCacheNotPoisonedByTrimmedServicePorts(t *testing.T) {
+	const (
+		hostname = "foo.com"
+		ns       = "default"
+		missing  = "outbound|9090||foo.com"
+	)
+	se := config.Config{
+		Meta: config.Meta{Name: "foo", Namespace: ns, GroupVersionKind: gvk.ServiceEntry},
+		Spec: &networking.ServiceEntry{
+			Hosts: []string{hostname},
+			Ports: []*networking.ServicePort{
+				{Number: 80, Protocol: "HTTP", Name: "http"},
+				{Number: 9090, Protocol: "HTTP", Name: "http-admin"},
+			},
+			Resolution: networking.ServiceEntry_STATIC,
+		},
+	}
+	cases := []struct {
+		name    string
+		configs []config.Config
+	}{
+		{
+			name: "egress listener port",
+			configs: []config.Config{{
+				Meta: config.Meta{Name: "trimmed", Namespace: "trimmed", GroupVersionKind: gvk.Sidecar},
+				Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{
+					Port:  &networking.SidecarPort{Number: 80, Protocol: "HTTP", Name: "http"},
+					Hosts: []string{"*/" + hostname},
+				}}},
+			}},
+		},
+		{
+			name: "virtual service destination ports",
+			configs: []config.Config{
+				{
+					Meta: config.Meta{Name: "trimmed", Namespace: "trimmed", GroupVersionKind: gvk.Sidecar},
+					Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"routes/*"}}}},
+				},
+				{
+					Meta: config.Meta{Name: "bar", Namespace: "routes", GroupVersionKind: gvk.VirtualService},
+					Spec: &networking.VirtualService{
+						Hosts: []string{"bar.com"},
+						Http: []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{
+							Destination: &networking.Destination{Host: hostname, Port: &networking.PortSelector{Number: 80}},
+						}}}},
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{Configs: append([]config.Config{se}, tt.configs...)})
+			shard := model.ShardKey{Cluster: cluster.ID("Kubernetes"), Provider: provider.Kubernetes}
+			s.Discovery.EDSCacheUpdate(shard, hostname, ns, []*model.IstioEndpoint{
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 80, ServicePortName: "http", HealthStatus: model.Healthy, Namespace: ns},
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 9090, ServicePortName: "http-admin", HealthStatus: model.Healthy, Namespace: ns},
+			})
+			eds := s.Discovery.Generators[v3.EndpointType].(*xds.EdsGenerator)
+			w := &model.WatchedResource{TypeUrl: v3.EndpointType, ResourceNames: sets.New(missing)}
+
+			gen := func(p *model.Proxy, wantCached bool) []string {
+				t.Helper()
+				req := &model.PushRequest{Push: s.PushContext(), Start: time.Now(), Forced: true}
+				res, details, err := eds.Generate(p, w, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "cached:0/1"
+				if wantCached {
+					want = "cached:1/1"
+				}
+				if !strings.Contains(details.AdditionalInfo, " "+want+" ") {
+					t.Fatalf("%s: expected %s, got %q", p.ID, want, details.AdditionalInfo)
+				}
+				cla := &endpoint.ClusterLoadAssignment{}
+				if err := res[0].Resource.UnmarshalTo(cla); err != nil {
+					t.Fatal(err)
+				}
+				return xdstest.ExtractEndpoints(cla)
+			}
+
+			trimmed := s.SetupProxy(&model.Proxy{ID: "trimmed.trimmed", ConfigNamespace: "trimmed", IPAddresses: []string{"1.1.1.1"}})
+			svc := trimmed.SidecarScope.GetService(hostname)
+			if svc == nil || len(svc.Ports) != 1 || svc.Ports[0].Port != 80 {
+				t.Fatalf("expected the trimmed proxy to see %s with only port 80, got %v", hostname, svc)
+			}
+			full := func(id, ip string) *model.Proxy {
+				return s.SetupProxy(&model.Proxy{ID: id + "." + ns, ConfigNamespace: ns, IPAddresses: []string{ip}})
+			}
+
+			// Trimmed proxy: empty EDS, not cached.
+			if got := gen(trimmed, false); len(got) != 0 {
+				t.Fatalf("trimmed proxy: expected no endpoints for %s, got %v", missing, got)
+			}
+			// Full proxy: not served the trimmed proxy's result.
+			want := []string{"10.0.0.1:9090"}
+			if got := gen(full("full", "1.1.1.2"), false); !reflect.DeepEqual(got, want) {
+				t.Fatalf("full proxy: expected %v, got %v", want, got)
+			}
+			// Full proxies share the cached result.
+			if got := gen(full("full2", "1.1.1.3"), true); !reflect.DeepEqual(got, want) {
+				t.Fatalf("second full proxy: expected %v, got %v", want, got)
+			}
+			// Trimmed proxy: not served the full proxy's result.
+			if got := gen(trimmed, false); len(got) != 0 {
+				t.Fatalf("trimmed proxy after full proxy: expected no endpoints, got %v", got)
+			}
+		})
+	}
 }

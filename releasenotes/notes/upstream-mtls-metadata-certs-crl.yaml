@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+
+releaseNotes:
+  - |
+    **Fixed** upstream mutual TLS connections dropping the `caCrl` (CRL) configured on a
+    `DestinationRule`'s `ClientTLSSettings` when the proxy used metadata-provided client
+    certificates (`ISTIO_META_TLS_CLIENT_CERT_CHAIN`/`TLS_CLIENT_ROOT_CERT`), silently
+    skipping certificate revocation checks on those connections.

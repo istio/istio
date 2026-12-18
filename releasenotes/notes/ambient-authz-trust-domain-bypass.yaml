@@ -1,0 +1,29 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: security
+issue: []
+releaseNotes:
+  - |
+    **Fixed** an issue in ambient mode where ztunnel did not enforce the `trustDomains` and `notTrustDomains` 
+    fields and the `source.trustDomain` condition of an `AuthorizationPolicy`.
+securityNotes:
+  - |
+    __[CVE-2026-145367](https://nvd.nist.gov/vuln/detail/CVE-2026-145367)__ / __[GHSA-2crx-44xc-8wq7](https://github.com/istio/istio/security/advisories/GHSA-2crx-44xc-8wq7)__: In ambient mode, ztunnel did not enforce the `trustDomains` 
+    and `notTrustDomains` fields or the `source.trustDomain` condition of an `AuthorizationPolicy`, so a `DENY` policy 
+    relying on them could have no effect, and an `ALLOW` policy could admit identities it was meant to exclude.
+    Likewise, ztunnel did not expand trust domain aliases in `principals`, `notPrincipals` and the `source.principal` condition,
+    so a `DENY` policy on a principal using an aliased trust domain was not enforced.
+    Sidecars and waypoint proxies were not affected.
+    - CVSS Score: 6.8 [AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:N)
+
+    **Credit**: This vulnerability was discovered and reported by Kadirhan Emre Memis (https://github.com/kassvl).
+upgradeNotes:
+  - title: Ambient mode now enforces AuthorizationPolicy trust domain restrictions
+    content: |
+      ztunnel now enforces trust domain restrictions, including trust domain aliases (also in `principals`, `notPrincipals`
+      and `source.principal`, as sidecars do), so `ALLOW` and `DENY` 
+      policies that use them can match more or less traffic than before.
+      Where ztunnel cannot enforce a restriction as written, such as `principals` combined with `trustDomains` when the principals are wildcards 
+      or none belong to the trust domains, or a wildcard other than `*` or a single trailing one, `ALLOW` rules are omitted and `DENY` rules can 
+      deny more traffic than requested, including all traffic in their scope.
+      Review these policies before upgrading and check their status afterwards.
