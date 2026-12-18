@@ -465,7 +465,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 		return patchErr
 	})
 	if err != nil {
-		// A later DEL for this sandbox retries, and the next sandbox's enrollment replaces the condition.
+		// If this fails, the next sandbox's enrollment replaces the condition.
 		log.Warnf("failed to withdraw ambient PodIPs condition for %s/%s: %v", ns, name, err)
 	} else if withdrawn {
 		log.Debugf("withdrew ambient PodIPs condition for %s/%s", ns, name)
