@@ -59,6 +59,13 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 			wantMessage: "10.0.0.1",
 		},
 		{
+			name:        "re-enrollment replaces condition",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			conditions:  []corev1.PodCondition{{Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "10.0.0.9;sandbox=old1"}},
+			wantMessage: "10.0.0.1;sandbox=new1",
+			sandboxID:   "new1",
+		},
+		{
 			name:       "no IPs preserves ambient condition",
 			conditions: []corev1.PodCondition{{Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "10.0.0.9"}},
 		},
@@ -95,7 +102,8 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 					Reason:  constants.AmbientPodIPsConditionReason,
 					Message: tt.wantMessage,
 				}}
-				want = append(want, tt.conditions...)
+				// Enrollment replaces any earlier PodIPs condition and keeps the others.
+				want = append(want, slices.Filter(tt.conditions, func(c corev1.PodCondition) bool { return c.Type != constants.AmbientPodIPsCondition })...)
 				assert.Equal(t, got.Status.Conditions[0].LastTransitionTime.IsZero(), false)
 				got.Status.Conditions[0].LastTransitionTime = metav1.Time{}
 				assert.Equal(t, got.Status.Conditions, want)

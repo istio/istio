@@ -567,6 +567,28 @@ func TestCmdDelete(t *testing.T) {
 	}
 }
 
+func TestCmdDeleteGetError(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
+		}}},
+	}
+	client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+	client.PrependReactor("get", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInternalError(fmt.Errorf("temporary API failure"))
+	})
+	test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+		return client, nil
+	})
+	args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+	args.Args += ";K8S_POD_UID=old"
+	assert.NoError(t, CmdDelete(args))
+	for _, action := range client.Actions() {
+		assert.Equal(t, action.GetVerb() == "patch", false)
+	}
+}
+
 func TestCmdDeleteRetriesConflict(t *testing.T) {
 	for _, tt := range []struct {
 		name                string
