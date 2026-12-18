@@ -164,7 +164,7 @@ func (s *meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIP
 	// - Annotate IF rule injection doesn't fail.
 	// - Add pod IP to ipset IF none of the above has failed, as a last step
 	log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
-	if err := s.netServer.AddPodToMesh(ctx, pod, podIPs, netNs, ""); err != nil {
+	if err := s.netServer.AddPodToMesh(ctx, pod, podIPs, netNs, sandboxID); err != nil {
 		// iptables injection failed, this is not a "retryable partial add"
 		// this is a nonrecoverable/nonretryable error and we won't even bother to
 		// annotate the pod or retry the event.

@@ -397,7 +397,8 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 var cmdDeleteTimeout = 2 * time.Second
 
 // otherSandboxOwnsCondition reports whether this is a late DEL for an old sandbox: the condition
-// names a different, valid sandbox ID and this DEL has no netns.
+// names a different, valid sandbox ID and this DEL has no netns. A DEL with a netns is the
+// sandbox's own teardown, so it always withdraws its condition.
 func otherSandboxOwnsCondition(message, containerID, netns string) bool {
 	_, owner, found := strings.Cut(message, configconstants.AmbientPodIPsSandboxSeparator)
 	return found && cniutils.ValidateContainerID(owner) == nil && owner != containerID && netns == ""
