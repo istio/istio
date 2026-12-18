@@ -1,0 +1,17 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+issue: []
+releaseNotes:
+  - |
+    **Improved** the Istio CA to tell authentication backend failures apart from rejected caller credentials. When the
+    Kubernetes TokenReview API fails, `CreateCertificate` now returns `Unavailable` instead of `Unauthenticated`, so
+    clients retry, and the failure is counted in the new `citadel_server_authentication_backend_failures_total` metric
+    instead of `citadel_server_authentication_failure_count`.
+upgradeNotes:
+  - title: CA returns `Unavailable` when the TokenReview API fails
+    content: |
+      Certificate requests that fail because the Kubernetes TokenReview API is unavailable now return the gRPC status
+      `Unavailable` instead of `Unauthenticated`, and are counted in `citadel_server_authentication_backend_failures_total`
+      rather than `citadel_server_authentication_failure_count`. Alerts or dashboards that read
+      `citadel_server_authentication_failure_count` as the sign of an authentication outage should also watch the new metric.
