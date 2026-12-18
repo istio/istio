@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+
+kind: bug-fix
+
+area: traffic-management
+
+releaseNotes:
+- |
+  **Fixed** the `kube_client_deadline_fired_total` metric and its warning log occasionally missing a
+  Kubernetes API request timeout when the response was closed right after the deadline fired.
