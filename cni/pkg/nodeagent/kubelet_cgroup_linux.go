@@ -113,25 +113,40 @@ func (r *kubeletCgroupReconciler) Run(ctx context.Context) {
 		} else {
 			lastError = ""
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case event, ok := <-events:
-			if !ok {
-				events = nil
-			} else if event.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
-				continue
+		// Block until something could have changed the kubelet cgroup: a
+		// relevant event, the ticker, a watcher error or a closed channel.
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			case event, ok := <-events:
+				if !ok {
+					events = nil
+				} else if !relevantCgroupEvent(event.Op) {
+					// Keep waiting without rescanning.
+					continue wait
+				}
+			case err, ok := <-watchErrors:
+				if !ok {
+					watchErrors = nil
+				} else {
+					// Includes queue overflow. A fresh scan recovers missed events.
+					log.Warnf("kubelet cgroup watcher: %v", err)
+				}
 			}
-		case err, ok := <-watchErrors:
-			if !ok {
-				watchErrors = nil
-			} else {
-				// Includes queue overflow. A fresh scan recovers missed events.
-				log.Warnf("kubelet cgroup watcher: %v", err)
-			}
+			break wait
 		}
 	}
+}
+
+// relevantCgroupEvent reports whether a watched-directory event can change
+// which cgroup the kubelet path resolves to. cgroupfs also emits Write and
+// Chmod events for interface files such as cgroup.events and memory.events in
+// watched directories; those cannot, and on a busy node they are frequent.
+func relevantCgroupEvent(op fsnotify.Op) bool {
+	return op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0
 }
 
 func (r *kubeletCgroupReconciler) updateWatches(w *fsnotify.Watcher, watched map[string]os.FileInfo) {

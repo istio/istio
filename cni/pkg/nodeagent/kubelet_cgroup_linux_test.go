@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
+
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 )
@@ -124,6 +126,28 @@ func TestKubeletCgroupWatch(t *testing.T) {
 	// The new parent's watch must follow subsequent leaf replacements too.
 	replaceCgroup(t, r.path)
 	waitFor(4)
+}
+
+func TestRelevantCgroupEvent(t *testing.T) {
+	cases := []struct {
+		op   fsnotify.Op
+		want bool
+	}{
+		{fsnotify.Create, true},
+		{fsnotify.Remove, true},
+		{fsnotify.Rename, true},
+		{fsnotify.Write, false},
+		{fsnotify.Chmod, false},
+		{fsnotify.Write | fsnotify.Chmod, false},
+		// Coalesced events count if any part is relevant.
+		{fsnotify.Write | fsnotify.Create, true},
+		{fsnotify.Chmod | fsnotify.Remove, true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.op.String(), func(t *testing.T) {
+			assert.Equal(t, relevantCgroupEvent(tt.op), tt.want)
+		})
+	}
 }
 
 func TestKubeletCgroupPeriodicRetry(t *testing.T) {
