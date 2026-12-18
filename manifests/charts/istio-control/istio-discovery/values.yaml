@@ -323,6 +323,13 @@ _internal_defaults_do_not_set:
 
     omitSidecarInjectorConfigMap: false
 
+    # Whether to render the `values` ConfigMap, which contains the final Helm values used to render the chart.
+    # It is rendered for debugging purposes and external tooling only; disabling it has no effect on istiod.
+    # Disable it to avoid large diffs in the rendered output whenever any value changes.
+    # Defaults to true when unset. The default is intentionally not set here, so the key does not
+    # appear in the rendered values dumps.
+    # enableValuesConfigMap: false
+
     # resourceScope controls what resources will be processed by helm.
     # This is useful when installing Istio on a cluster where some resources need to be owned by a cluster administrator and some can be owned by the mesh administrator.
     # It can be one of:
