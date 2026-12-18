@@ -310,6 +310,26 @@ func TestAmbientIndex_WorkloadNotFound(t *testing.T) {
 	}
 }
 
+func TestAmbientIndex_PendingPodEnrollmentAddress(t *testing.T) {
+	s := newAmbientTestServer(t, testC, testNW, "")
+	s.addPods(t, "", "pending-address", "sa1", map[string]string{"app": "a"}, nil, false, corev1.PodPending)
+	created := s.pc.Get("pending-address", testNS)
+	created.Status.PodIP = ""
+	created.Status.PodIPs = nil
+	created.Status.Conditions = []corev1.PodCondition{{
+		Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "127.0.0.10",
+	}}
+	s.pc.UpdateStatus(created)
+	s.assertAddresses(t, s.addrXdsName("127.0.0.10"), "pending-address")
+
+	updated := s.pc.Get(created.Name, created.Namespace)
+	updated.Status.PodIP = "127.0.0.11"
+	updated.Status.PodIPs = []corev1.PodIP{{IP: "127.0.0.11"}}
+	s.pc.UpdateStatus(updated)
+	s.assertAddresses(t, s.addrXdsName("127.0.0.11"), "pending-address")
+	s.assertAddresses(t, s.addrXdsName("127.0.0.10"))
+}
+
 func TestAmbientIndex_LookupWorkloads(t *testing.T) {
 	cases := []struct {
 		name         string

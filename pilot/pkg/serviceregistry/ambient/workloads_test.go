@@ -47,6 +47,25 @@ import (
 	"istio.io/istio/pkg/workloadapi/security"
 )
 
+func TestGetPodIPsFromEnrollmentCondition(t *testing.T) {
+	condition := v1.PodCondition{Type: constants.AmbientPodIPsCondition, Status: v1.ConditionTrue, Message: "10.0.0.1,fd00::1"}
+	for _, tt := range []struct {
+		name   string
+		phase  v1.PodPhase
+		podIPs []v1.PodIP
+		want   []v1.PodIP
+	}{
+		{name: "pending fallback", phase: v1.PodPending, want: []v1.PodIP{{IP: "10.0.0.1"}, {IP: "fd00::1"}}},
+		{name: "status wins", phase: v1.PodPending, podIPs: []v1.PodIP{{IP: "10.0.0.2"}}, want: []v1.PodIP{{IP: "10.0.0.2"}}},
+		{name: "running ignores stale condition", phase: v1.PodRunning},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &v1.Pod{Status: v1.PodStatus{Phase: tt.phase, PodIPs: tt.podIPs, Conditions: []v1.PodCondition{condition}}}
+			assert.Equal(t, getPodIPs(pod), tt.want)
+		})
+	}
+}
+
 func TestPodWorkloads(t *testing.T) {
 	waypointAddr := &workloadapi.GatewayAddress{
 		Destination: &workloadapi.GatewayAddress_Hostname{
