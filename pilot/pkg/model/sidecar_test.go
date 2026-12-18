@@ -2888,7 +2888,7 @@ func TestCreateSidecarScope(t *testing.T) {
 
 			sidecarScope := convertToSidecarScope(ps, sidecarConfig, "mynamespace")
 			if features.EnableLazySidecarEvaluation {
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 
 			numberListeners := len(sidecarScope.EgressListeners)
@@ -3486,7 +3486,7 @@ func TestContainsEgressDependencies(t *testing.T) {
 				sidecarScope = convertToSidecarScope(ps, nil, "default")
 			}
 			if features.EnableLazySidecarEvaluation {
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 
 			for k, v := range tt.contains {
@@ -3630,7 +3630,7 @@ func TestShadowedServiceDependencies(t *testing.T) {
 					Meta: config.Meta{Name: "sidecar", Namespace: "default"},
 					Spec: &networking.Sidecar{Egress: tt.listeners},
 				}, "default")
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 			for k, v := range tt.want {
 				if got := sidecarScope.DependsOnConfig(k, ps.Mesh.RootNamespace); got != v {
@@ -3700,7 +3700,7 @@ func TestRootNsSidecarDependencies(t *testing.T) {
 				sidecarScope = convertToSidecarScope(ps, nil, "default")
 			}
 			if features.EnableLazySidecarEvaluation {
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 
 			for k, v := range tt.contains {
@@ -3818,7 +3818,7 @@ func TestSidecarScopeAuthnPolicies(t *testing.T) {
 
 	sidecarScope := convertToSidecarScope(ps, sidecarCfg, configNs)
 	if features.EnableLazySidecarEvaluation {
-		sidecarScope.initFunc()
+		sidecarScope.initialize(ps)
 	}
 
 	// AuthnPolicies should be populated
@@ -3988,7 +3988,7 @@ outboundTrafficPolicy:
 			}
 
 			if features.EnableLazySidecarEvaluation {
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 
 			if !reflect.DeepEqual(test.outboundTrafficPolicy, sidecarScope.OutboundTrafficPolicy) {
@@ -4030,7 +4030,7 @@ func TestSidecarOutboundTrafficPolicyAllowAnyDynamicDNS(t *testing.T) {
 
 			sidecarScope := convertToSidecarScope(ps, nil, "not-default")
 			if features.EnableLazySidecarEvaluation {
-				sidecarScope.initFunc()
+				sidecarScope.initialize(ps)
 			}
 
 			gotMode := sidecarScope.OutboundTrafficPolicy.Mode
@@ -4188,7 +4188,7 @@ func TestInboundConnectionPoolForPort(t *testing.T) {
 			}
 			scope := convertToSidecarScope(ps, sidecar, sidecar.Namespace)
 			if features.EnableLazySidecarEvaluation {
-				scope.initFunc()
+				scope.initialize(ps)
 			}
 
 			for port, expected := range tt.want {

@@ -17,10 +17,12 @@ package model
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"sort"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -2339,7 +2341,7 @@ func TestInitPushContext(t *testing.T) {
 
 	for _, sidecars := range old.sidecarIndex.sidecarsByNamespace {
 		for _, sidecar := range sidecars {
-			sidecar.initFunc()
+			sidecar.initialize(old)
 		}
 	}
 
@@ -2354,7 +2356,7 @@ func TestInitPushContext(t *testing.T) {
 
 	for _, sidecars := range newPush.sidecarIndex.sidecarsByNamespace {
 		for _, sidecar := range sidecars {
-			sidecar.initFunc()
+			sidecar.initialize(newPush)
 		}
 	}
 
@@ -2368,7 +2370,7 @@ func TestInitPushContext(t *testing.T) {
 			AuthenticationPolicies{}, AuthorizationPolicies{}, NetworkManager{}, sidecarIndex{}, Telemetries{}, ProxyConfigs{}, ConsolidatedDestRule{},
 			ClusterLocalHosts{}),
 		// These are not feasible/worth comparing
-		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, func() {}),
+		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}),
 		cmpopts.IgnoreUnexported(IstioEndpoint{}),
 		cmpopts.IgnoreFields(PushContext{}, "seq"),
 		cmpopts.IgnoreInterfaces(struct{ mesh.Holder }{}),
@@ -5049,4 +5051,54 @@ func TestReferencedDestinationsMatchesWildcardHosts(t *testing.T) {
 	assert.Equal(t, ps.ReferencedDestinations("b.team-a.svc.cluster.local"), sets.New("wild"))
 	assert.Equal(t, ps.ReferencedDestinations("c.team-c.svc.cluster.local"), sets.String(nil))
 	assert.Equal(t, idx.referencedDestinations["a.team-a.svc.cluster.local"], sets.New("exact"))
+}
+
+// Unresolved scopes reused by incremental Sidecar updates must not keep the PushContext that created them alive.
+func TestIncrementalSidecarScopeUpdateReleasesOldPushContexts(t *testing.T) {
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	env := NewEnvironment()
+	env.ConfigStore = store
+	env.ServiceDiscovery = &localServiceDiscovery{}
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	env.Init()
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go store.Run(stop)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+	sc := func(name string, hosts ...string) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "ns-" + name, Name: name},
+			Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: hosts}}},
+		}
+	}
+	for _, n := range []string{"a", "b"} {
+		if _, err := store.Create(sc(n, "./*")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := NewPushContext()
+	push.InitContext(env, nil, nil)
+	var refs []weak.Pointer[PushContext]
+	for i := range 100 {
+		refs = append(refs, weak.Make(push))
+		n := []string{"a", "b"}[i%2]
+		hosts := []string{"./*", "*/*"}[i%2]
+		if _, err := store.Update(sc(n, hosts)); err != nil {
+			t.Fatal(err)
+		}
+		next := NewPushContext()
+		next.InitContext(env, push, &PushRequest{ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-" + n, Name: n})})
+		push = next
+	}
+	//revive:disable-next-line:call-to-gc Collect unreachable PushContexts so weak pointers to them are cleared
+	runtime.GC()
+	retained := 0
+	for _, r := range refs[1:] {
+		if r.Value() != nil {
+			retained++
+		}
+	}
+	runtime.KeepAlive(push)
+	assert.Equal(t, retained, 0)
 }

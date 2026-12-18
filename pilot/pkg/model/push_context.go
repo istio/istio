@@ -1199,7 +1199,7 @@ func (ps *PushContext) getSidecarScope(proxy *Proxy, workloadLabels labels.Insta
 	sidecar := ps.doGetSidecarScope(proxy, workloadLabels)
 	// we need to make sure sidecar scope is initialized before returning
 	if sidecar != nil && features.EnableLazySidecarEvaluation {
-		sidecar.initFunc()
+		sidecar.initialize(ps)
 	}
 
 	return sidecar
