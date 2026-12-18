@@ -105,8 +105,9 @@ func (d *deadlineRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	// A watch or a large list is still streaming long after RoundTrip returns, so the
 	// ctx is released on body close rather than here.
 	resp.Body = &closeBody{ReadCloser: resp.Body, release: func() {
-		stop()
+		// cancel first: it waits for a firing deadline to start the AfterFunc, which stop() could otherwise skip.
 		cancel()
+		stop()
 	}}
 	return resp, nil
 }
