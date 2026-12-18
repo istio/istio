@@ -19,8 +19,18 @@ package incluster
 import (
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"istio.io/api/label"
+	"istio.io/istio/pilot/pkg/config/memory"
+	"istio.io/istio/pilot/pkg/status"
 	"istio.io/istio/pkg/config/analysis/diag"
 	"istio.io/istio/pkg/config/analysis/msg"
+	"istio.io/istio/pkg/config/schema/collections"
+	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -105,4 +115,43 @@ func TestLogNewAnalysisMessages(t *testing.T) {
 			t.Errorf("expected 2 entries, got %d", result.Len())
 		}
 	})
+}
+
+func TestNewControllerReadsWebhooksOfOtherRevisions(t *testing.T) {
+	kc := kube.NewFakeClient(&admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "istio-sidecar-injector-a",
+			Labels: map[string]string{label.IoIstioRev.Name: "a"},
+		},
+		Webhooks: []admissionregistrationv1.MutatingWebhook{{
+			Name:              "rev.namespace.sidecar-injector.istio.io",
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{label.IoIstioRev.Name: "a"}},
+		}},
+	}, &admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "istio-revision-tag-default",
+			Labels: map[string]string{label.IoIstioRev.Name: "b", label.IoIstioTag.Name: "default"},
+		},
+		Webhooks: []admissionregistrationv1.MutatingWebhook{{
+			Name: "namespace.sidecar-injector.istio.io",
+			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key: "istio-injection", Operator: metav1.LabelSelectorOpIn, Values: []string{"enabled"},
+			}}},
+		}},
+	})
+	stop := test.NewStop(t)
+	store := memory.NewController(collections.Pilot, false)
+	c, err := NewController(stop, store, kc, "a", "istio-system", status.NewManager(store), "cluster.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.analyzer.ReAnalyzeSubset(sets.New(gvk.MutatingWebhookConfiguration), stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range res.Messages {
+		if m.Type == msg.NoDefaultRevision {
+			t.Fatalf("default tag of revision b was not seen by the revision a controller: %v", m)
+		}
+	}
 }
