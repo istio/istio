@@ -397,10 +397,10 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 
 var cmdDeleteTimeout = 2 * time.Second
 
-// otherSandboxOwnsCondition reports whether this is a late DEL for an old sandbox: the condition
-// names a different, valid sandbox ID and this DEL has no netns. A DEL with a netns is the
-// sandbox's own teardown, so it always withdraws its condition.
-func otherSandboxOwnsCondition(message, containerID, netns string) bool {
+// newerSandboxOwnsCondition reports whether the condition was written by a sandbox created after
+// the one this DEL tears down. A DEL with a netns is a sandbox's first teardown, which kubelet
+// finishes before it creates the next sandbox, so it returns false for any DEL with a netns.
+func newerSandboxOwnsCondition(message, containerID, netns string) bool {
 	_, owner, found := strings.Cut(message, configconstants.AmbientPodIPsSandboxSeparator)
 	return found && cniutils.ValidateContainerID(owner) == nil && owner != containerID && netns == ""
 }
@@ -449,7 +449,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 		condition := slices.FindFunc(pod.Status.Conditions, func(c v1.PodCondition) bool {
 			return c.Type == configconstants.AmbientPodIPsCondition
 		})
-		if condition == nil || otherSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
+		if condition == nil || newerSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
 			return nil
 		}
 		patch := fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"status":{"conditions":%s}}`,

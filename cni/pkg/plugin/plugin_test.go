@@ -456,7 +456,7 @@ func TestCmdAdd(t *testing.T) {
 	testDoAddRun(t, buildMockConf(true), testNSName, pod, ns)
 }
 
-func TestOtherSandboxOwnsCondition(t *testing.T) {
+func TestNewerSandboxOwnsCondition(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		message     string
@@ -472,7 +472,7 @@ func TestOtherSandboxOwnsCondition(t *testing.T) {
 		{name: "no suffix", message: "10.0.0.2", containerID: "owner2"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, otherSandboxOwnsCondition(tt.message, tt.containerID, tt.netns), tt.want)
+			assert.Equal(t, newerSandboxOwnsCondition(tt.message, tt.containerID, tt.netns), tt.want)
 		})
 	}
 }
