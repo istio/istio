@@ -1158,6 +1158,9 @@ func (a Builder) endpointSlicesBuilder(
 func setTunnelProtocol(labels, annotations map[string]string, w *workloadapi.Workload, flags FeatureFlags) {
 	if flags.EnableMtlsTransportProtocol && labels[label.SecurityTlsMode.Name] == model.IstioMutualTLSModeLabel {
 		w.TunnelProtocol = workloadapi.TunnelProtocol_LEGACY_ISTIO_MTLS
+		// The workload advertises istio mTLS, so clients must not fall back to plaintext.
+		// RequireMtls stays set even when HBONE overrides the protocol below: HBONE satisfies it.
+		w.RequireMtls = true
 	}
 	if annotations[annotation.AmbientRedirection.Name] == constants.AmbientRedirectionEnabled {
 		// Configured for override
@@ -1168,8 +1171,6 @@ func setTunnelProtocol(labels, annotations map[string]string, w *workloadapi.Wor
 		w.TunnelProtocol = workloadapi.TunnelProtocol_HBONE
 		w.NativeTunnel = true
 	}
-	// TODO: add TunnelProtocol_LEGACY_ISTIO_MTLS. This requires Ztunnel to support it for 1 version, though, since a new
-	// enum field would be rejected.
 }
 
 func pickTrustDomain(mesh *MeshConfig) string {

@@ -270,15 +270,41 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 		}
 		disableBaggageDiscovery = true
 	}
+
+	// Endpoints marked tlsMode=istio accept istio mTLS but not HBONE (sidecars without HBONE
+	// support). Without a dedicated transport they would receive plaintext on the final hop.
+	// Originate istio mTLS to them, like sidecar auto-mTLS does. The endpoint metadata is
+	// already PeerAuthentication-aware. A DestinationRule TLS setting takes precedence; DISABLE
+	// is the per-service opt-out.
+	var legacyIstioMtlsSocket *core.TransportSocket
+	if features.EnableLegacyIstioMtlsTunnel && tls == nil && proxyProtocol == nil {
+		serviceAccounts := cb.req.Push.ServiceAccounts(svc.Hostname, svc.Attributes.Namespace)
+		istioTLS := cb.buildIstioMutualTLS(serviceAccounts, "", nil)
+		if tlsContext, err := cb.buildUpstreamClusterTLSContext(opts, istioTLS); err != nil {
+			log.Errorf("failed to build legacy istio mTLS context for %s: %v", clusterName, err)
+		} else if tlsContext != nil {
+			legacyIstioMtlsSocket = util.WaypointInternalUpstreamTransportSocket(&core.TransportSocket{
+				Name:       wellknown.TransportSocketTLS,
+				ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: protoconv.MessageToAny(tlsContext)},
+			})
+		}
+	}
 	// Replace any existing matches with the waypoint transports.
 	localCluster.cluster.TransportSocketMatches = nil
 
 	// Wrap the transportSocket with internal listener upstream. Note this could be a raw buffer, PROXY, TLS, etc
 	localCluster.cluster.TransportSocket = util.WaypointInternalUpstreamTransportSocket(transportSocket)
+	legacyIstioMtlsMatch := func() *cluster.Cluster_TransportSocketMatch {
+		return &cluster.Cluster_TransportSocketMatch{
+			Name:            "tlsMode-" + model.IstioMutualTLSModeLabel,
+			Match:           istioMtlsTransportSocketMatch,
+			TransportSocket: legacyIstioMtlsSocket,
+		}
+	}
 	if cb.hboneConnectWaitEligible(localCluster.cluster, svc, policy) {
 		// Only HBONE endpoints use internal listeners. Preserve the native transport
 		// for ordinary socket endpoints in mixed services.
-		localCluster.cluster.TransportSocketMatches = []*cluster.Cluster_TransportSocketMatch{
+		matches := []*cluster.Cluster_TransportSocketMatch{
 			{
 				Name: "hbone",
 				Match: &structpb.Struct{Fields: map[string]*structpb.Value{
@@ -286,6 +312,21 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 				}},
 				TransportSocket: util.WaypointHBONEOriginationAdapterTransportSocket(),
 			},
+		}
+		if legacyIstioMtlsSocket != nil {
+			matches = append(matches, legacyIstioMtlsMatch())
+		}
+		matches = append(matches, &cluster.Cluster_TransportSocketMatch{
+			Name:            "default",
+			Match:           &structpb.Struct{},
+			TransportSocket: localCluster.cluster.TransportSocket,
+		})
+		localCluster.cluster.TransportSocketMatches = matches
+		localCluster.cluster.TransportSocket = nil
+		applyHBONEConnectWaitPool(localCluster.cluster)
+	} else if legacyIstioMtlsSocket != nil {
+		localCluster.cluster.TransportSocketMatches = []*cluster.Cluster_TransportSocketMatch{
+			legacyIstioMtlsMatch(),
 			{
 				Name:            "default",
 				Match:           &structpb.Struct{},
@@ -293,7 +334,6 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 			},
 		}
 		localCluster.cluster.TransportSocket = nil
-		applyHBONEConnectWaitPool(localCluster.cluster)
 	}
 
 	cb.maybeApplyBaggageMetadataDiscovery(localCluster.cluster)

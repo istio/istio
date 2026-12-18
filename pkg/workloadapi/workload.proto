@@ -245,6 +245,13 @@ message Workload {
   // Protocol that should be used to connect to this workload.
   TunnelProtocol tunnel_protocol = 5;
 
+  // If set, this workload requires mutual TLS and clients must not send it plaintext.
+  // A client that cannot satisfy this (for example, ztunnel cannot originate the
+  // LEGACY_ISTIO_MTLS tunnel protocol) must refuse the connection rather than fall
+  // back to plaintext. Clients that do not understand this field ignore it and
+  // retain their previous behavior.
+  bool require_mtls = 28;
+
   // The SPIFFE identity of the workload. The identity is joined to form spiffe://<trust_domain>/ns/<namespace>/sa/<service_account>.
   // TrustDomain of the workload. May be elided if this is the mesh wide default (typically cluster.local)
   string trust_domain = 6;

@@ -1041,6 +1041,12 @@ type Workload struct {
 	Network string `protobuf:"bytes,4,opt,name=network,proto3" json:"network,omitempty"`
 	// Protocol that should be used to connect to this workload.
 	TunnelProtocol TunnelProtocol `protobuf:"varint,5,opt,name=tunnel_protocol,json=tunnelProtocol,proto3,enum=istio.workload.TunnelProtocol" json:"tunnel_protocol,omitempty"`
+	// If set, this workload requires mutual TLS and clients must not send it plaintext.
+	// A client that cannot satisfy this (for example, ztunnel cannot originate the
+	// LEGACY_ISTIO_MTLS tunnel protocol) must refuse the connection rather than fall
+	// back to plaintext. Clients that do not understand this field ignore it and
+	// retain their previous behavior.
+	RequireMtls bool `protobuf:"varint,28,opt,name=require_mtls,json=requireMtls,proto3" json:"require_mtls,omitempty"`
 	// The SPIFFE identity of the workload. The identity is joined to form spiffe://<trust_domain>/ns/<namespace>/sa/<service_account>.
 	// TrustDomain of the workload. May be elided if this is the mesh wide default (typically cluster.local)
 	TrustDomain string `protobuf:"bytes,6,opt,name=trust_domain,json=trustDomain,proto3" json:"trust_domain,omitempty"`
@@ -1171,6 +1177,13 @@ func (x *Workload) GetTunnelProtocol() TunnelProtocol {
 		return x.TunnelProtocol
 	}
 	return TunnelProtocol_NONE
+}
+
+func (x *Workload) GetRequireMtls() bool {
+	if x != nil {
+		return x.RequireMtls
+	}
+	return false
 }
 
 func (x *Workload) GetTrustDomain() string {
@@ -1919,7 +1932,7 @@ const file_workloadapi_workload_proto_rawDesc = "" +
 	"\vPASSTHROUGH\x10\x03\"/\n" +
 	"\fHealthPolicy\x12\x10\n" +
 	"\fONLY_HEALTHY\x10\x00\x12\r\n" +
-	"\tALLOW_ALL\x10\x01\"\x9f\n" +
+	"\tALLOW_ALL\x10\x01\"\xc2\n" +
 	"\n" +
 	"\bWorkload\x12\x10\n" +
 	"\x03uid\x18\x14 \x01(\tR\x03uid\x12\x12\n" +
@@ -1929,6 +1942,7 @@ const file_workloadapi_workload_proto_rawDesc = "" +
 	"\bhostname\x18\x15 \x01(\tR\bhostname\x12\x18\n" +
 	"\anetwork\x18\x04 \x01(\tR\anetwork\x12G\n" +
 	"\x0ftunnel_protocol\x18\x05 \x01(\x0e2\x1e.istio.workload.TunnelProtocolR\x0etunnelProtocol\x12!\n" +
+	"\frequire_mtls\x18\x1c \x01(\bR\vrequireMtls\x12!\n" +
 	"\ftrust_domain\x18\x06 \x01(\tR\vtrustDomain\x12'\n" +
 	"\x0fservice_account\x18\a \x01(\tR\x0eserviceAccount\x12:\n" +
 	"\bwaypoint\x18\b \x01(\v2\x1e.istio.workload.GatewayAddressR\bwaypoint\x12G\n" +
