@@ -605,12 +605,7 @@ func TestCmdDeleteRetriesConflict(t *testing.T) {
 		{name: "keep newer sandbox after conflict", conditionAfterRetry: "10.0.0.3;sandbox=owner2", wantPatches: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
-				Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
-					Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
-				}}},
-			}
+			pod := pendingPodWithCondition("10.0.0.2")
 			client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
 			gets, patches := 0, 0
 			client.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
