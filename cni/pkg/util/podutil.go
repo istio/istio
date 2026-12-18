@@ -32,21 +32,10 @@ import (
 	"istio.io/istio/pkg/log"
 )
 
-var annotationEnabledPatch = []byte(fmt.Sprintf(
-	`{"metadata":{"annotations":{"%s":"%s"}}}`,
-	annotation.AmbientRedirection.Name,
-	constants.AmbientRedirectionEnabled,
-))
-
 var annotationPendingPatch = []byte(fmt.Sprintf(
 	`{"metadata":{"annotations":{"%s":"%s"}}}`,
 	annotation.AmbientRedirection.Name,
 	constants.AmbientRedirectionPending,
-))
-
-var annotationRemovePatch = []byte(fmt.Sprintf(
-	`{"metadata":{"annotations":{"%s":null}}}`,
-	annotation.AmbientRedirection.Name,
 ))
 
 // SplitExcludeNamespaces splits a comma-separated namespace string into a slice,
@@ -101,14 +90,33 @@ func IsZtunnelPod(systemNs string, pod *corev1.Pod) bool {
 	return pod.Namespace == systemNs && pod.GetLabels()["app"] == "ztunnel"
 }
 
-func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta) error {
+func firstPerFamily(ips []netip.Addr) []string {
+	seen := map[bool]bool{}
+	var selected []string
+	for _, ip := range ips {
+		v6 := ip.Is6()
+		if !seen[v6] {
+			selected = append(selected, ip.String())
+			seen[v6] = true
+		}
+	}
+	return selected
+}
+
+func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr) error {
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
+	if len(podIPs) > 0 {
+		patch = fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%q:%q}},"status":{"conditions":[{"type":%q,"status":"True","message":%q}]}}`,
+			pod.UID, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled,
+			constants.AmbientPodIPsCondition, strings.Join(firstPerFamily(podIPs), ","))
+	}
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
 		Patch(
 			context.Background(),
 			pod.Name,
-			types.MergePatchType,
-			annotationEnabledPatch,
+			types.StrategicMergePatchType,
+			[]byte(patch),
 			metav1.PatchOptions{},
 			// Both "pods" and "pods/status" can mutate the metadata. However, pods/status is lower privilege, so we use that instead.
 			"status",
@@ -132,13 +140,15 @@ func AnnotatePartiallyEnrolledPod(client kubernetes.Interface, pod *metav1.Objec
 }
 
 func AnnotateUnenrollPod(client kubernetes.Interface, pod *metav1.ObjectMeta) error {
+	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}},"status":{"conditions":%s}}`,
+		annotation.AmbientRedirection.Name, PodConditionDeletePatch(constants.AmbientPodIPsCondition)))
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
 		Patch(
 			context.Background(),
 			pod.Name,
-			types.MergePatchType,
-			annotationRemovePatch,
+			types.StrategicMergePatchType,
+			patch,
 			metav1.PatchOptions{},
 			// Both "pods" and "pods/status" can mutate the metadata. However, pods/status is lower privilege, so we use that instead.
 			"status",
@@ -147,6 +157,11 @@ func AnnotateUnenrollPod(client kubernetes.Interface, pod *metav1.ObjectMeta) er
 		return nil
 	}
 	return err
+}
+
+// PodConditionDeletePatch returns a strategic merge patch fragment that deletes a Pod condition.
+func PodConditionDeletePatch(condition corev1.PodConditionType) string {
+	return fmt.Sprintf(`[{"type":%q,"$patch":"delete"}]`, condition)
 }
 
 // Get any IPs currently assigned to the Pod.

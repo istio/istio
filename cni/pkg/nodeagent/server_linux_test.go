@@ -171,6 +171,9 @@ func TestMeshDataplaneAddsAnnotationOnAdd(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, len(pod.Annotations), 1)
 	assert.Equal(t, pod.Annotations[annotation.AmbientRedirection.Name], constants.AmbientRedirectionEnabled)
+	assert.Equal(t, pod.Status.Conditions, []corev1.PodCondition{{
+		Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "99.9.9.1",
+	}})
 }
 
 func TestMeshDataplaneAddsAnnotationOnAddWithPartialError(t *testing.T) {

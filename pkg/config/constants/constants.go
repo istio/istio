@@ -208,6 +208,8 @@ const (
 	// The presence of this annotation with this specific value indicates the pod is captured.
 	// Anything else indicates it is not.
 	AmbientRedirectionEnabled = "enabled"
+	// AmbientPodIPsCondition records addresses assigned during CNI enrollment.
+	AmbientPodIPsCondition = "ambient.istio.io/PodIPs"
 
 	// The presence of this annotation with this specific value indicates the pod is
 	// *partially* captured but no ztunnel has accepted it for proxying yet.
