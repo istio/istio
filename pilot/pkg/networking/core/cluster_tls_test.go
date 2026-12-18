@@ -2375,3 +2375,37 @@ func TestBuildAutoMtlsSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestUpstreamTLSDefaultsSignatureAlgorithms(t *testing.T) {
+	mesh := &meshconfig.MeshConfig{
+		TlsDefaults: &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512"}},
+	}
+	cases := []struct {
+		name     string
+		tls      *networking.ClientTLSSettings
+		expected []string
+	}{
+		{
+			name:     "SIMPLE uses the mesh default",
+			tls:      &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE, CredentialName: "cred"},
+			expected: []string{"ecdsa_secp521r1_sha512"},
+		},
+		{
+			name:     "ISTIO_MUTUAL ignores the mesh default",
+			tls:      &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_ISTIO_MUTUAL},
+			expected: nil,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cb := NewClusterBuilder(newGatewayProxy(), &model.PushRequest{Push: &model.PushContext{Mesh: mesh}}, model.DisabledCache{})
+			opts := &buildClusterOpts{mutable: newTestCluster(), mesh: mesh, proxyVersion: model.ParseIstioVersion("")}
+			ret, err := cb.buildUpstreamClusterTLSContext(opts, tt.tls)
+			assert.NoError(t, err)
+			if ret == nil {
+				t.Fatal("expected a TLS context")
+			}
+			assert.Equal(t, ret.GetCommonTlsContext().GetTlsParams().GetSignatureAlgorithms(), tt.expected)
+		})
+	}
+}
