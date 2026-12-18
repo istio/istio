@@ -27,6 +27,7 @@ import (
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -550,6 +551,53 @@ func TestCmdDelete(t *testing.T) {
 				}
 				assert.Equal(t, got.Status.Conditions, want)
 			}
+		})
+	}
+}
+
+func TestCmdDeleteRetriesConflict(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		conditionAfterRetry string
+		wantPatches         int
+	}{
+		{name: "withdraw after conflict", conditionAfterRetry: "10.0.0.2", wantPatches: 2},
+		{name: "keep newer sandbox after conflict", conditionAfterRetry: "10.0.0.3;sandbox=owner2", wantPatches: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
+				Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+					Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
+				}}},
+			}
+			client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+			gets, patches := 0, 0
+			client.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				gets++
+				if gets == 2 {
+					updated := pod.DeepCopy()
+					updated.ResourceVersion = "44"
+					updated.Status.Conditions[0].Message = tt.conditionAfterRetry
+					return true, updated, nil
+				}
+				return false, nil, nil
+			})
+			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				patches++
+				if patches == 1 {
+					return true, nil, apierrors.NewConflict(corev1.Resource("pods"), testPodName, fmt.Errorf("stale resource version"))
+				}
+				return false, nil, nil
+			})
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
+			args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+			args.Args += ";K8S_POD_UID=old"
+			args.Netns = ""
+			args.ContainerID = "owner1"
+			assert.NoError(t, CmdDelete(args))
+			assert.Equal(t, gets, 2)
+			assert.Equal(t, patches, tt.wantPatches)
 		})
 	}
 }

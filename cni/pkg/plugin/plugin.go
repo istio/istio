@@ -37,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
@@ -431,25 +432,33 @@ func CmdDelete(args *skel.CmdArgs) error {
 	if err != nil {
 		return nil
 	}
-	pod, err := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil || string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
-		return nil
-	}
-	condition := slices.FindFunc(pod.Status.Conditions, func(c v1.PodCondition) bool {
-		return c.Type == configconstants.AmbientPodIPsCondition
+	withdrawn := false
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		pod, getErr := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+		if getErr != nil {
+			return nil
+		}
+		if string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
+			return nil
+		}
+		condition := slices.FindFunc(pod.Status.Conditions, func(c v1.PodCondition) bool {
+			return c.Type == configconstants.AmbientPodIPsCondition
+		})
+		if condition == nil || otherSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
+			return nil
+		}
+		patch := fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"status":{"conditions":%s}}`,
+			k8sArgs.K8S_POD_UID, pod.ResourceVersion, util.PodConditionDeletePatch(configconstants.AmbientPodIPsCondition))
+		// The resourceVersion precondition makes the PATCH fail if the pod changed after the GET; RetryOnConflict then re-reads it and decides again.
+		_, patchErr := client.CoreV1().Pods(ns).Patch(ctx, name, k8stypes.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+		if patchErr == nil {
+			withdrawn = true
+		}
+		return patchErr
 	})
-	if condition == nil {
-		return nil
-	}
-	if otherSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
-		return nil
-	}
-	patch := fmt.Sprintf(`{"metadata":{"uid":%q},"status":{"conditions":%s}}`,
-		k8sArgs.K8S_POD_UID, util.PodConditionDeletePatch(configconstants.AmbientPodIPsCondition))
-	_, err = client.CoreV1().Pods(ns).Patch(ctx, name, k8stypes.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
 	if err != nil {
 		log.Infof("failed to withdraw ambient PodIPs condition for %s/%s: %v", ns, name, err)
-	} else {
+	} else if withdrawn {
 		log.Infof("withdrew ambient PodIPs condition for %s/%s", ns, name)
 	}
 	return nil
