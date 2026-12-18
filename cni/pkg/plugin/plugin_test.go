@@ -218,6 +218,29 @@ func setupCNIEventClientWithMockServer(serverErr bool) func() bool {
 	}
 }
 
+func patchMetadata(t *testing.T, patch []byte) metav1.ObjectMeta {
+	var body struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	assert.NoError(t, json.Unmarshal(patch, &body))
+	return body.Metadata
+}
+
+func pendingPodWithCondition(message string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: constants.AmbientPodIPsCondition, Message: message,
+		}}},
+	}
+}
+
+func buildDelArgs(uid string) *skel.CmdArgs {
+	args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+	args.Args += ";K8S_POD_UID=" + uid
+	return args
+}
+
 func buildCmdArgs(stdinData, podName, podNamespace string) *skel.CmdArgs {
 	return &skel.CmdArgs{
 		ContainerID: "testContainerID",
@@ -525,12 +548,9 @@ func TestCmdDelete(t *testing.T) {
 				patch := a.(clienttesting.PatchAction)
 				assert.Equal(t, patch.GetSubresource(), "status")
 				assert.Equal(t, patch.GetPatchType(), k8stypes.StrategicMergePatchType)
-				var body struct {
-					Metadata metav1.ObjectMeta `json:"metadata"`
-				}
-				assert.NoError(t, json.Unmarshal(patch.GetPatch(), &body))
-				assert.Equal(t, body.Metadata.UID, k8stypes.UID(tt.uid))
-				assert.Equal(t, body.Metadata.ResourceVersion, "42")
+				metadata := patchMetadata(t, patch.GetPatch())
+				assert.Equal(t, metadata.UID, k8stypes.UID(tt.uid))
+				assert.Equal(t, metadata.ResourceVersion, "42")
 				return false, nil, nil
 			})
 			clients := 0
@@ -538,14 +558,10 @@ func TestCmdDelete(t *testing.T) {
 				clients++
 				return client, nil
 			})
-			conf := buildMockConf(true)
-			args := buildCmdArgs(conf, name, ns)
+			args := buildDelArgs(tt.uid)
 			args.ContainerID = tt.containerID
 			if tt.noNetns {
 				args.Netns = ""
-			}
-			if tt.uid != "" {
-				args.Args += ";K8S_POD_UID=" + tt.uid
 			}
 			assert.NoError(t, CmdDelete(args))
 			assert.Equal(t, clients, 1)
@@ -568,25 +584,15 @@ func TestCmdDelete(t *testing.T) {
 }
 
 func TestCmdDeleteGetError(t *testing.T) {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
-		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
-			Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
-		}}},
-	}
-	client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
-	client.PrependReactor("get", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewInternalError(fmt.Errorf("temporary API failure"))
-	})
+	pod := pendingPodWithCondition("10.0.0.2")
+	podGVR, _ := gvk.ToGVR(gvk.Pod)
+	client := kube.NewFakeClientWithNFailures(1, sets.New(podGVR), pod).Kube().(*fake.Clientset)
 	test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
 		return client, nil
 	})
-	args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
-	args.Args += ";K8S_POD_UID=old"
+	args := buildDelArgs("old")
 	assert.NoError(t, CmdDelete(args))
-	for _, action := range client.Actions() {
-		assert.Equal(t, action.GetVerb() == "patch", false)
-	}
+	assert.Equal(t, len(client.Actions()), 1)
 }
 
 func TestCmdDeleteRetriesConflict(t *testing.T) {
@@ -620,19 +626,15 @@ func TestCmdDeleteRetriesConflict(t *testing.T) {
 			patchVersions := []string{}
 			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 				patches++
-				var body struct {
-					Metadata metav1.ObjectMeta `json:"metadata"`
-				}
-				assert.NoError(t, json.Unmarshal(a.(clienttesting.PatchAction).GetPatch(), &body))
-				patchVersions = append(patchVersions, body.Metadata.ResourceVersion)
+				metadata := patchMetadata(t, a.(clienttesting.PatchAction).GetPatch())
+				patchVersions = append(patchVersions, metadata.ResourceVersion)
 				if patches == 1 {
 					return true, nil, apierrors.NewConflict(corev1.Resource("pods"), testPodName, fmt.Errorf("stale resource version"))
 				}
 				return false, nil, nil
 			})
 			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
-			args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
-			args.Args += ";K8S_POD_UID=old"
+			args := buildDelArgs("old")
 			args.Netns = ""
 			args.ContainerID = "owner1"
 			assert.NoError(t, CmdDelete(args))
@@ -649,12 +651,7 @@ func TestCmdDeleteRetriesConflict(t *testing.T) {
 
 func TestCmdDeleteDeadline(t *testing.T) {
 	test.SetForTest(t, &cmdDeleteTimeout, 200*time.Millisecond)
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
-		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
-			Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
-		}}},
-	}
+	pod := pendingPodWithCondition("10.0.0.2")
 	for _, stall := range []string{http.MethodGet, http.MethodPatch} {
 		t.Run(stall, func(t *testing.T) {
 			requests := make(chan string, 2)
@@ -678,8 +675,7 @@ func TestCmdDeleteDeadline(t *testing.T) {
 			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
 			assert.NoError(t, err)
 			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
-			args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
-			args.Args += ";K8S_POD_UID=old"
+			args := buildDelArgs("old")
 			started := time.Now()
 			assert.NoError(t, CmdDelete(args))
 			if elapsed := time.Since(started); elapsed < cmdDeleteTimeout || elapsed > 3*time.Second {
