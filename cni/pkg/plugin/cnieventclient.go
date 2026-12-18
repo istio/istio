@@ -55,7 +55,7 @@ func buildClient(address, path string) CNIEventClient {
 	return eventC
 }
 
-func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*cniv1.IPConfig, podName, podNamespace string) error {
+func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*cniv1.IPConfig, podName, podNamespace, podUID string) error {
 	if event == nil {
 		return fmt.Errorf("unable to push CNI event, CmdArgs event was nil")
 	}
@@ -65,7 +65,10 @@ func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*c
 		ncconfigs = append(ncconfigs, nodeagent.IPConfig{Interface: ipc.Interface, Address: ipc.Address, Gateway: ipc.Gateway})
 	}
 	// The node agent uses the netns, sandbox ID, and IPs from the original CNI event
-	addEvent := nodeagent.CNIPluginAddEvent{Netns: event.Netns, ContainerID: event.ContainerID, PodName: podName, PodNamespace: podNamespace, IPs: ncconfigs}
+	addEvent := nodeagent.CNIPluginAddEvent{
+		Netns: event.Netns, ContainerID: event.ContainerID, PodUID: podUID,
+		PodName: podName, PodNamespace: podNamespace, IPs: ncconfigs,
+	}
 	eventData, err := json.Marshal(addEvent)
 	if err != nil {
 		return err

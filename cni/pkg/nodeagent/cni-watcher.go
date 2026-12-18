@@ -47,6 +47,7 @@ var (
 type CNIPluginAddEvent struct {
 	Netns        string
 	ContainerID  string
+	PodUID       string
 	PodName      string
 	PodNamespace string
 	IPs          []IPConfig
@@ -185,6 +186,10 @@ func (s *CniPluginServer) ReconcileCNIAddEvent(ctx context.Context, addCmd CNIPl
 	ambientPod, err := s.getPodWithRetry(log, addCmd.PodName, addCmd.PodNamespace)
 	if err != nil {
 		return err
+	}
+	// Prevent a delayed ADD from enrolling a replacement pod with the same name.
+	if addCmd.PodUID != "" && string(ambientPod.UID) != addCmd.PodUID {
+		return fmt.Errorf("pod %s/%s UID mismatch: event UID %s, cached pod UID %s", addCmd.PodNamespace, addCmd.PodName, addCmd.PodUID, ambientPod.UID)
 	}
 	log.Debugf("Pod: %s in ns: %s is enabled for ambient, adding to mesh.", addCmd.PodName, addCmd.PodNamespace)
 

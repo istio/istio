@@ -266,7 +266,7 @@ func doAddRun(args *skel.CmdArgs, conf *Config, kClient kubernetes.Interface, ru
 		if podIsAmbient {
 			cniEventAddr := filepath.Join(conf.CNIAgentRunDir, constants.CNIEventSocketName)
 			cniClient := newCNIClient(cniEventAddr, constants.CNIAddEventPath)
-			if err = PushCNIEvent(cniClient, args, prevResIps, podName, podNamespace); err != nil {
+			if err = PushCNIEvent(cniClient, args, prevResIps, podName, podNamespace, string(k8sArgs.K8S_POD_UID)); err != nil {
 				// return a more informative error in the pod event log if CNI plugin fails
 				wrapErr := fmt.Errorf("istio-cni cmdAdd failed to contact node Istio CNI agent: %s", err)
 				return wrapErr
