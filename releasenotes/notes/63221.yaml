@@ -10,18 +10,19 @@ releaseNotes:
     Kubernetes Gateway listener. This lets a gateway accept client certificates, such as P-521 certificates over TLS 1.3,
     that need an algorithm outside the Envoy default list.
 
-    The setting applies to Gateway servers and Sidecar ingress listeners in `SIMPLE`, `MUTUAL` and `OPTIONAL_MUTUAL`
-    mode. `meshConfig.tlsDefaults` also applies to `DestinationRule` TLS origination in `SIMPLE` and `MUTUAL` mode.
-    Istio mutual TLS (`ISTIO_MUTUAL` and mesh mTLS between workloads) is not changed, and
-    `meshConfig.meshMTLS.signatureAlgorithms` is rejected.
+    The setting applies to Gateway servers in `SIMPLE`, `MUTUAL` and `OPTIONAL_MUTUAL` mode, and to Sidecar ingress
+    listeners with those modes on ports where mesh mTLS is disabled. `meshConfig.tlsDefaults` also applies to
+    `DestinationRule` TLS origination in `SIMPLE` and `MUTUAL` mode. Istio mutual TLS (`ISTIO_MUTUAL` and mesh mTLS
+    between workloads) is not changed, and `meshConfig.meshMTLS.signatureAlgorithms` is rejected.
 
-    A list on a Gateway server, or the Kubernetes Gateway option, overrides `meshConfig.tlsDefaults`. Unsupported values
-    are ignored. If no value is left after that, the `meshConfig.tlsDefaults` list is used.
+    A list on a Gateway or Sidecar server, or the Kubernetes Gateway option, overrides `meshConfig.tlsDefaults`.
+    Unsupported values are ignored. If no value is left after that, the `meshConfig.tlsDefaults` list is used.
 
     The list replaces the Envoy default for both sides of the handshake: it limits the algorithms the proxy signs with
     and the algorithms it accepts from the peer. It must include an algorithm for the key type of the proxy's own
-    certificate and of every peer certificate, for example client certificates on a `MUTUAL` gateway. If it does not,
-    the TLS handshake fails.
+    certificate and of every peer's leaf certificate, for example client certificates on a `MUTUAL` gateway. If it
+    does not, the TLS handshake fails.
 
-    The ML-DSA names are only sent to proxies at 1.31.2 or newer. With the `fips-140-2` compliance policy only
-    FIPS-approved algorithms are kept, and with `fips-140-3` Envoy's FIPS list is always used.
+    The ML-DSA names are only sent to proxies at 1.31.2 or newer, or to proxies that report no version. With the
+    `fips-140-2` compliance policy only FIPS-approved algorithms are kept from the final list, and if none are left the
+    Envoy default is used. With `fips-140-3` Envoy's FIPS list is always used.
