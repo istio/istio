@@ -40,8 +40,8 @@ type PodInfo struct {
 	ProxyGID          *int64
 }
 
-// newK8sClient returns a Kubernetes client
-var newK8sClient = func(conf Config) (kubernetes.Interface, error) {
+// buildK8sClient returns a Kubernetes client
+func buildK8sClient(conf Config) (kubernetes.Interface, error) {
 	// Some config can be passed in a kubeconfig file
 	kubeconfig := filepath.Join(conf.CNIAgentRunDir, constants.CNIPluginKubeconfName)
 
@@ -56,6 +56,9 @@ var newK8sClient = func(conf Config) (kubernetes.Interface, error) {
 	// Create the client
 	return kubernetes.NewForConfig(config)
 }
+
+// newK8sClient is a unit test override variable for mocking.
+var newK8sClient = buildK8sClient
 
 // getK8sPodInfo returns information of a POD
 func getK8sPodInfo(client kubernetes.Interface, podName, podNamespace string) (*PodInfo, error) {
