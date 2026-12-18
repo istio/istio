@@ -34,6 +34,8 @@ type kubeletCgroupReconciler struct {
 	apply    func() error
 	applied  os.FileInfo
 	interval time.Duration
+	// scanned, if set, is called at the start of each Run pass. Tests only.
+	scanned func()
 }
 
 func newKubeletCgroupReconciler(root, path string, apply func() error) (*kubeletCgroupReconciler, error) {
@@ -99,6 +101,9 @@ func (r *kubeletCgroupReconciler) Run(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if r.scanned != nil {
+			r.scanned()
 		}
 		if watcher != nil {
 			// Watch ancestors before inspecting the object. Watching only the

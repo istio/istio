@@ -128,6 +128,50 @@ func TestKubeletCgroupWatch(t *testing.T) {
 	waitFor(4)
 }
 
+func TestKubeletCgroupIgnoresIrrelevantEvents(t *testing.T) {
+	r := cgroupFixture(t, func() error { return nil })
+	// A long interval means only filesystem events can start a pass.
+	r.interval = time.Hour
+	parent := filepath.Dir(r.path)
+	// Stand-ins for cgroupfs interface files, created before Run so their
+	// Create events are not part of the test.
+	files := []string{filepath.Join(parent, "cgroup.events"), filepath.Join(parent, "memory.events")}
+	for _, f := range files {
+		assert.NoError(t, os.WriteFile(f, nil, 0o644))
+	}
+	scans := atomic.Int32{}
+	r.scanned = func() { scans.Add(1) }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor := func(want int32) {
+		t.Helper()
+		retry.UntilSuccessOrFail(t, func() error {
+			if scans.Load() < want {
+				return errors.New("waiting for scan")
+			}
+			return nil
+		}, retry.Timeout(5*time.Second), retry.Delay(10*time.Millisecond))
+	}
+	// The first pass sets up the watches.
+	waitFor(1)
+	modes := []os.FileMode{0o600, 0o644}
+	for i := range 10 {
+		for _, f := range files {
+			assert.NoError(t, os.WriteFile(f, []byte{byte(i)}, 0o644))
+			assert.NoError(t, os.Chmod(f, modes[i%2]))
+		}
+	}
+	// inotify delivers events in order, so once this Create has woken the
+	// loop, every Write and Chmod before it has been read and skipped.
+	assert.NoError(t, os.Mkdir(filepath.Join(parent, "sentinel"), 0o755))
+	waitFor(2)
+	// Leave time for any extra passes a regression would start.
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, scans.Load(), int32(2))
+}
+
 func TestRelevantCgroupEvent(t *testing.T) {
 	cases := []struct {
 		op   fsnotify.Op
