@@ -39,24 +39,24 @@ var defaultAmbientSelector = compileDefaultSelectors()
 
 func TestAnnotateEnrolledPod(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		ips        []netip.Addr
-		conditions []corev1.PodCondition
-		wantIPs    string
-		sandboxID  string
+		name        string
+		ips         []netip.Addr
+		conditions  []corev1.PodCondition
+		wantMessage string
+		sandboxID   string
 	}{
 		{
-			name:       "dual stack selects first IP per family",
-			ips:        []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::1")},
-			conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
-			wantIPs:    "10.0.0.1,fd00::1;sandbox=abc123",
-			sandboxID:  "abc123",
+			name:        "dual stack selects first IP per family",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::1")},
+			conditions:  []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+			wantMessage: "10.0.0.1,fd00::1;sandbox=abc123",
+			sandboxID:   "abc123",
 		},
 		{
-			name:       "single stack",
-			ips:        []netip.Addr{netip.MustParseAddr("10.0.0.1")},
-			conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
-			wantIPs:    "10.0.0.1",
+			name:        "single stack",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			conditions:  []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+			wantMessage: "10.0.0.1",
 		},
 		{
 			name:       "no IPs preserves ambient condition",
@@ -88,12 +88,12 @@ func TestAnnotateEnrolledPod(t *testing.T) {
 			if got.Annotations[annotation.AmbientRedirection.Name] != constants.AmbientRedirectionEnabled {
 				t.Fatalf("unexpected annotations: %+v", got.Annotations)
 			}
-			if tt.wantIPs != "" {
+			if tt.wantMessage != "" {
 				want := []corev1.PodCondition{{
 					Type:    constants.AmbientPodIPsCondition,
 					Status:  corev1.ConditionTrue,
 					Reason:  constants.AmbientPodIPsConditionReason,
-					Message: tt.wantIPs,
+					Message: tt.wantMessage,
 				}}
 				want = append(want, tt.conditions...)
 				assert.Equal(t, got.Status.Conditions[0].LastTransitionTime.IsZero(), false)

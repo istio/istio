@@ -515,6 +515,7 @@ func TestCmdDelete(t *testing.T) {
 				}
 				assert.NoError(t, json.Unmarshal(patch.GetPatch(), &body))
 				assert.Equal(t, body.Metadata.UID, k8stypes.UID(tt.uid))
+				assert.Equal(t, body.Metadata.ResourceVersion, "42")
 				return false, nil, nil
 			})
 			clients := 0
@@ -583,8 +584,14 @@ func TestCmdDeleteRetriesConflict(t *testing.T) {
 				}
 				return false, nil, nil
 			})
+			patchVersions := []string{}
 			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 				patches++
+				var body struct {
+					Metadata metav1.ObjectMeta `json:"metadata"`
+				}
+				assert.NoError(t, json.Unmarshal(a.(clienttesting.PatchAction).GetPatch(), &body))
+				patchVersions = append(patchVersions, body.Metadata.ResourceVersion)
 				if patches == 1 {
 					return true, nil, apierrors.NewConflict(corev1.Resource("pods"), testPodName, fmt.Errorf("stale resource version"))
 				}
@@ -598,6 +605,11 @@ func TestCmdDeleteRetriesConflict(t *testing.T) {
 			assert.NoError(t, CmdDelete(args))
 			assert.Equal(t, gets, 2)
 			assert.Equal(t, patches, tt.wantPatches)
+			wantVersions := []string{"42"}
+			if tt.wantPatches == 2 {
+				wantVersions = append(wantVersions, "44")
+			}
+			assert.Equal(t, patchVersions, wantVersions)
 		})
 	}
 }
