@@ -1959,3 +1959,35 @@ func TestWaypointAndEastWestGatewaySkipSidecarUpdates(t *testing.T) {
 		})
 	}
 }
+
+// A root default Sidecar deletion picked up by an unrelated push must still reset scopes built from it.
+func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
+	root := config.Config{
+		Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "istio-system", Name: "root-default"},
+		Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}},
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{root}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	push0 := cg.PushContext()
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: push0,
+	}
+	server.computeProxyState(p, nil)
+	assert.Equal(t, p.SidecarScope.Name, "root-default")
+
+	// Delete is visible in the store, but an unrelated EnvoyFilter push rebuilds the index first.
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "root-default", "istio-system", nil))
+	ef := model.ConfigKey{Kind: kind.EnvoyFilter, Namespace: "ns-x", Name: "ef"}
+	push1 := model.NewPushContext()
+	push1.InitContext(cg.Env(), push0, &model.PushRequest{ConfigsUpdated: sets.New(ef)})
+	server.computeProxyState(p, &model.PushRequest{Push: push1, ConfigsUpdated: sets.New(ef)})
+
+	// Now the delete event is processed.
+	del := model.ConfigKey{Kind: kind.Sidecar, Namespace: "istio-system", Name: "root-default"}
+	push2 := model.NewPushContext()
+	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(del)})
+	server.computeProxyState(p, &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(del)})
+
+	assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
+}

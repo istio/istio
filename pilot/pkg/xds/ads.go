@@ -451,11 +451,13 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication:
 				shouldResetSidecarScope = true
 			case kind.Sidecar:
+				// Reset if the Sidecar may now apply to the proxy, or if the proxy's current scope was built
+				// from it. Checking the scope rather than earlier push contexts handles a root default Sidecar
+				// whose removal was already picked up by an unrelated push that did not reset the scope.
 				if proxy.Type == model.SidecarProxy &&
 					(conf.Namespace == proxy.ConfigNamespace ||
 						push.IsRootDefaultSidecar(conf) ||
-						proxy.LastPushContext.IsRootDefaultSidecar(conf) ||
-						(proxy.LastPushContext == nil && conf.Namespace == push.Mesh.GetRootNamespace())) {
+						proxy.SidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace())) {
 					shouldResetSidecarScope = true
 				}
 			case kind.EnvoyFilter, kind.RequestAuthentication, kind.TrafficExtension:
