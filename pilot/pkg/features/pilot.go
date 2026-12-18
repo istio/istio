@@ -368,6 +368,13 @@ var (
 		true,
 		"If enabled, managed GatewayAPI Gateways will not be merged with Istio Gateways from different namespaces.").Get()
 
+	EnableSidecarTLSForIgnoredCredentialName = env.Register(
+		"PILOT_ENABLE_SIDECAR_TLS_FOR_IGNORED_CREDENTIAL_NAME",
+		true,
+		"If enabled, a sidecar that ignores a DestinationRule Secret credentialName, because the DestinationRule has no "+
+			"workloadSelector, still originates TLS: SIMPLE verifies the server against the system CA and MUTUAL fails closed. "+
+			"If disabled, the sidecar sends that traffic without TLS.").Get()
+
 	EnableNativeSidecars = func() NativeSidecarMode {
 		v := env.Register("ENABLE_NATIVE_SIDECARS", "auto",
 			"If set to true, use Kubernetes native sidecar container support. Requires SidecarContainer feature flag. "+
