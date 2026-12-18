@@ -314,7 +314,6 @@ func TestAmbientIndex_PendingPodEnrollmentAddress(t *testing.T) {
 	s := newAmbientTestServer(t, testC, testNW, "")
 	s.addPods(t, "", "pending-address", "sa1", map[string]string{"app": "a"}, nil, false, corev1.PodPending)
 	created := s.pc.Get("pending-address", testNS)
-	created.Status.PodIP = ""
 	created.Status.PodIPs = nil
 	created.Status.Conditions = []corev1.PodCondition{{
 		Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "127.0.0.10",

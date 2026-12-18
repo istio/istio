@@ -454,18 +454,41 @@ func TestOtherSandboxOwnsCondition(t *testing.T) {
 	}
 }
 
+func TestCmdDeleteSkipsWithoutClient(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		podName   string
+		namespace string
+		uid       string
+		disabled  bool
+	}{
+		{name: "empty UID", podName: testPodName, namespace: testNSName},
+		{name: "ambient disabled", podName: testPodName, namespace: testNSName, uid: "old", disabled: true},
+		{name: "excluded namespace", podName: testPodName, namespace: "testExcludeNS", uid: "old"},
+		// The mock config's pod_namespace is empty, so a pod in the empty namespace with this prefix is the CNI pod.
+		{name: "CNI pod", podName: "istio-cni-node-abcde", namespace: "", uid: "old"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+				t.Fatal("Kubernetes client should not be constructed")
+				return nil, nil
+			})
+			args := buildCmdArgs(buildMockConf(!tt.disabled), tt.podName, tt.namespace)
+			if tt.uid != "" {
+				args.Args += ";K8S_POD_UID=" + tt.uid
+			}
+			assert.NoError(t, CmdDelete(args))
+		})
+	}
+}
+
 func TestCmdDelete(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		phase       corev1.PodPhase
 		message     string
 		uid         string
-		podName     string
-		namespace   string
-		disabled    bool
 		missing     bool
-		noClient    bool
-		cniPod      bool
 		noNetns     bool
 		containerID string
 		wantPatch   bool
@@ -477,20 +500,10 @@ func TestCmdDelete(t *testing.T) {
 		{name: "Running pod", phase: corev1.PodRunning, message: "10.0.0.2", uid: "old"},
 		{name: "UID mismatch", phase: corev1.PodPending, message: "10.0.0.2", uid: "replacement"},
 		{name: "missing pod", uid: "old", missing: true},
-		{name: "empty UID", noClient: true},
-		{name: "ambient disabled", uid: "old", disabled: true, noClient: true},
-		{name: "excluded namespace", uid: "old", namespace: "testExcludeNS", noClient: true},
-		{name: "CNI pod", uid: "old", podName: "istio-cni-node-abcde", cniPod: true, noClient: true},
 		{name: "no condition", phase: corev1.PodPending, uid: "old"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			name, ns := tt.podName, tt.namespace
-			if name == "" {
-				name = testPodName
-			}
-			if ns == "" && !tt.cniPod {
-				ns = testNSName
-			}
+			name, ns := testPodName, testNSName
 			pod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, UID: "old", ResourceVersion: "42"},
 				Status:     corev1.PodStatus{Phase: tt.phase, Conditions: []corev1.PodCondition{{Type: corev1.PodReady}}},
@@ -500,9 +513,11 @@ func TestCmdDelete(t *testing.T) {
 					Type: constants.AmbientPodIPsCondition, Message: tt.message,
 				})
 			}
-			client := kube.NewFakeClient().Kube().(*fake.Clientset)
-			if !tt.missing {
-				assert.NoError(t, client.Tracker().Add(pod))
+			var client *fake.Clientset
+			if tt.missing {
+				client = kube.NewFakeClient().Kube().(*fake.Clientset)
+			} else {
+				client = kube.NewFakeClient(pod).Kube().(*fake.Clientset)
 			}
 			patches := 0
 			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
@@ -523,7 +538,7 @@ func TestCmdDelete(t *testing.T) {
 				clients++
 				return client, nil
 			})
-			conf := buildMockConf(!tt.disabled)
+			conf := buildMockConf(true)
 			args := buildCmdArgs(conf, name, ns)
 			args.ContainerID = tt.containerID
 			if tt.noNetns {
@@ -533,10 +548,6 @@ func TestCmdDelete(t *testing.T) {
 				args.Args += ";K8S_POD_UID=" + tt.uid
 			}
 			assert.NoError(t, CmdDelete(args))
-			if tt.noClient {
-				assert.Equal(t, clients, 0)
-				return
-			}
 			assert.Equal(t, clients, 1)
 			wantPatches := 0
 			if tt.wantPatch {
