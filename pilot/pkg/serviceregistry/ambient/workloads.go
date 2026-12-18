@@ -772,6 +772,8 @@ func getPodIPs(p *v1.Pod) []v1.PodIP {
 	if len(k8sPodIPs) == 0 && p.Status.PodIP != "" {
 		k8sPodIPs = []v1.PodIP{{IP: p.Status.PodIP}}
 	}
+	// The condition is only read while the pod is Pending and kubelet has not published an IP yet.
+	// It stays on the pod afterwards and is ignored.
 	if len(k8sPodIPs) == 0 && p.Status.Phase == v1.PodPending {
 		if _, condition := GetPodCondition(&p.Status, constants.AmbientPodIPsCondition); condition != nil && condition.Status == v1.ConditionTrue {
 			message, _, _ := strings.Cut(condition.Message, constants.AmbientPodIPsSandboxSeparator)

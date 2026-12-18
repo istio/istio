@@ -400,6 +400,7 @@ var cmdDeleteTimeout = 2 * time.Second
 // newerSandboxOwnsCondition reports whether the condition was written by a sandbox created after
 // the one this DEL tears down. A DEL with a netns is a sandbox's first teardown, which kubelet
 // finishes before it creates the next sandbox, so it returns false for any DEL with a netns.
+// (kubelet's SyncPod kills the old sandbox before it creates a new one.)
 func newerSandboxOwnsCondition(message, containerID, netns string) bool {
 	_, owner, found := strings.Cut(message, configconstants.AmbientPodIPsSandboxSeparator)
 	return found && cniutils.ValidateContainerID(owner) == nil && owner != containerID && netns == ""
@@ -423,6 +424,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 	}
 	_ = log.Configure(GetLoggingOptions(conf))
 	k8sArgs := K8sArgs{}
+	// Without K8S_POD_UID, DEL can't tell this pod from a replacement with the same name.
 	if err := types.LoadArgs(args.Args, &k8sArgs); err != nil || k8sArgs.K8S_POD_UID == "" {
 		return nil
 	}
