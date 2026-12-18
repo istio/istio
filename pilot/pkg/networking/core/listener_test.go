@@ -4388,9 +4388,16 @@ func TestSignatureAlgorithmsForProxy(t *testing.T) {
 			expected: []string{"ecdsa_secp256r1_sha256"},
 		},
 		{
-			name:     "unknown version drops ML-DSA",
+			name:     "nil version drops ML-DSA",
 			in:       in,
 			expected: []string{"ecdsa_secp256r1_sha256"},
+		},
+		{
+			// A proxy that reports no version parses to MaxIstioVersion and counts as the latest.
+			name:     "unparsed version keeps ML-DSA",
+			in:       in,
+			version:  model.ParseIstioVersion(""),
+			expected: []string{"mldsa65", "ecdsa_secp256r1_sha256", "mldsa87"},
 		},
 		{
 			name:     "only ML-DSA on old proxy is empty",

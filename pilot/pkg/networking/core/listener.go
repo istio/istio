@@ -212,6 +212,8 @@ var minMLDSAProxyVersion = &model.IstioVersion{Major: 1, Minor: 31, Patch: 2}
 
 // signatureAlgorithmsForProxy drops invalid and duplicate signature algorithms. It also drops ML-DSA
 // for proxies too old to know it, since Envoy would NACK the config.
+// A nil version counts as an old proxy, like in tracing.go. A proxy that reports no version or an
+// unknown one gets MaxIstioVersion from ParseIstioVersion, so it counts as the latest and keeps ML-DSA.
 func signatureAlgorithmsForProxy(algs []string, version *model.IstioVersion) []string {
 	algs = security.FilterSignatureAlgorithms(algs)
 	if len(algs) == 0 || (version != nil && version.Compare(minMLDSAProxyVersion) >= 0) {
