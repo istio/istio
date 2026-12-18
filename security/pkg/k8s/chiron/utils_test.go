@@ -17,6 +17,7 @@ package chiron
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,7 @@ import (
 
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/test"
 	csrctrl "istio.io/istio/pkg/test/csrctrl/controllers"
 	"istio.io/istio/pkg/test/util/assert"
@@ -207,6 +209,26 @@ func TestSubmitCSR(t *testing.T) {
 			} else if err != nil || r == nil {
 				t.Errorf("test case (%s) failed unexpectedly: %v", tcName, err)
 			}
+		})
+	}
+}
+
+func TestSubmitCSRExpirationSeconds(t *testing.T) {
+	cases := map[string]struct {
+		lifetime time.Duration
+		want     *int32
+	}{
+		"zero lifetime leaves it unset": {lifetime: 0, want: nil},
+		"one hour":                      {lifetime: time.Hour, want: ptr.Of(int32(3600))},
+		"above int32 is capped":         {lifetime: (math.MaxInt32 + 1) * time.Second, want: ptr.Of(int32(math.MaxInt32))},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := fake.NewClientset()
+			r, err := submitCSR(context.Background(), client, []byte("test-pem"), "test-signer",
+				[]cert.KeyUsage{cert.UsageServerAuth}, tc.lifetime)
+			assert.NoError(t, err)
+			assert.Equal(t, r.Spec.ExpirationSeconds, tc.want)
 		})
 	}
 }
