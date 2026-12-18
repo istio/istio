@@ -15,23 +15,32 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -421,6 +430,158 @@ func TestCmdAddPodInExcludedNamespace(t *testing.T) {
 func TestCmdAdd(t *testing.T) {
 	pod, ns := buildFakePodAndNSForClient()
 	testDoAddRun(t, buildMockConf(true), testNSName, pod, ns)
+}
+
+func TestCmdDelete(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		phase     corev1.PodPhase
+		message   string
+		uid       string
+		podName   string
+		namespace string
+		disabled  bool
+		missing   bool
+		noClient  bool
+		cniPod    bool
+		noNetns   bool
+		wantPatch bool
+	}{
+		{name: "Pending", phase: corev1.PodPending, message: "10.0.0.2", uid: "old", wantPatch: true},
+		// DEL after a node reboot carries no netns and must still withdraw.
+		{name: "Pending without netns", phase: corev1.PodPending, message: "10.0.0.2", uid: "old", noNetns: true, wantPatch: true},
+		{name: "Running pod", phase: corev1.PodRunning, message: "10.0.0.2", uid: "old"},
+		{name: "UID mismatch", phase: corev1.PodPending, message: "10.0.0.2", uid: "replacement"},
+		{name: "missing pod", uid: "old", missing: true},
+		{name: "empty UID", noClient: true},
+		{name: "ambient disabled", uid: "old", disabled: true, noClient: true},
+		{name: "excluded namespace", uid: "old", namespace: "testExcludeNS", noClient: true},
+		{name: "CNI pod", uid: "old", podName: "istio-cni-node-abcde", cniPod: true, noClient: true},
+		{name: "no condition", phase: corev1.PodPending, uid: "old"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			name, ns := tt.podName, tt.namespace
+			if name == "" {
+				name = testPodName
+			}
+			if ns == "" && !tt.cniPod {
+				ns = testNSName
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, UID: "old", ResourceVersion: "42"},
+				Status:     corev1.PodStatus{Phase: tt.phase, Conditions: []corev1.PodCondition{{Type: corev1.PodReady}}},
+			}
+			if tt.message != "" {
+				pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+					Type: constants.AmbientPodIPsCondition, Message: tt.message,
+				})
+			}
+			client := kube.NewFakeClient().Kube().(*fake.Clientset)
+			if !tt.missing {
+				assert.NoError(t, client.Tracker().Add(pod))
+			}
+			patches := 0
+			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				patches++
+				patch := a.(clienttesting.PatchAction)
+				assert.Equal(t, patch.GetSubresource(), "status")
+				assert.Equal(t, patch.GetPatchType(), k8stypes.StrategicMergePatchType)
+				var body struct {
+					Metadata metav1.ObjectMeta `json:"metadata"`
+				}
+				assert.NoError(t, json.Unmarshal(patch.GetPatch(), &body))
+				assert.Equal(t, body.Metadata.UID, k8stypes.UID(tt.uid))
+				return false, nil, nil
+			})
+			clients := 0
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+				clients++
+				return client, nil
+			})
+			conf := buildMockConf(!tt.disabled)
+			args := buildCmdArgs(conf, name, ns)
+			if tt.noNetns {
+				args.Netns = ""
+			}
+			if tt.uid != "" {
+				args.Args += ";K8S_POD_UID=" + tt.uid
+			}
+			assert.NoError(t, CmdDelete(args))
+			if tt.noClient {
+				assert.Equal(t, clients, 0)
+				return
+			}
+			assert.Equal(t, clients, 1)
+			wantPatches := 0
+			if tt.wantPatch {
+				wantPatches = 1
+			}
+			assert.Equal(t, patches, wantPatches)
+			if !tt.missing {
+				got, err := client.CoreV1().Pods(ns).Get(t.Context(), name, metav1.GetOptions{})
+				assert.NoError(t, err)
+				want := pod.Status.Conditions
+				if tt.wantPatch {
+					want = want[:1]
+				}
+				assert.Equal(t, got.Status.Conditions, want)
+			}
+		})
+	}
+}
+
+func TestCmdDeleteDeadline(t *testing.T) {
+	test.SetForTest(t, &cmdDeleteTimeout, 200*time.Millisecond)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: constants.AmbientPodIPsCondition, Message: "10.0.0.2",
+		}}},
+	}
+	for _, stall := range []string{http.MethodGet, http.MethodPatch} {
+		t.Run(stall, func(t *testing.T) {
+			requests := make(chan string, 2)
+			release := make(chan struct{})
+			defer close(release)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.Method
+				_, _ = io.Copy(io.Discard, r.Body)
+				if r.Method == stall {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					case <-time.After(30 * time.Second):
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(pod)
+			}))
+			t.Cleanup(server.Close)
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			assert.NoError(t, err)
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
+			args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+			args.Args += ";K8S_POD_UID=old"
+			started := time.Now()
+			assert.NoError(t, CmdDelete(args))
+			if elapsed := time.Since(started); elapsed < cmdDeleteTimeout || elapsed > 3*time.Second {
+				t.Errorf("DEL took %s; want between %s and 3s", elapsed, cmdDeleteTimeout)
+			}
+			methods := []string{http.MethodGet}
+			if stall == http.MethodPatch {
+				methods = append(methods, http.MethodPatch)
+			}
+			for _, method := range methods {
+				select {
+				case got := <-requests:
+					assert.Equal(t, got, method)
+				case <-time.After(time.Second):
+					t.Fatalf("DEL sent no %s request", method)
+				}
+			}
+		})
+	}
 }
 
 // TestCmdAddCNIPodSkipsK8sClient verifies that the istio-cni node agent pod itself is

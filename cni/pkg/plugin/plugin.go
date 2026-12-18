@@ -34,12 +34,14 @@ import (
 	"github.com/containernetworking/cni/pkg/version"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/cni/pkg/util"
+	configconstants "istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/file"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/slices"
@@ -390,7 +392,48 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 	return nil
 }
 
-func CmdDelete(args *skel.CmdArgs) (err error) {
+var cmdDeleteTimeout = 2 * time.Second
+
+func CmdDelete(args *skel.CmdArgs) error {
+	defer func() {
+		if e := recover(); e != nil {
+			log.Errorf("istio-cni panicked during cmdDel: %v\n%v", e, string(debug.Stack()))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), cmdDeleteTimeout)
+	defer cancel()
+	conf, err := parseConfig(args.StdinData)
+	if err != nil || !conf.AmbientEnabled {
+		return nil
+	}
+	_ = log.Configure(GetLoggingOptions(conf))
+	k8sArgs := K8sArgs{}
+	if err := types.LoadArgs(args.Args, &k8sArgs); err != nil || k8sArgs.K8S_POD_UID == "" {
+		return nil
+	}
+	ns, name := string(k8sArgs.K8S_POD_NAMESPACE), string(k8sArgs.K8S_POD_NAME)
+	if slices.Contains(conf.ExcludeNamespaces, ns) || isCNIPod(conf, &k8sArgs) {
+		return nil
+	}
+	client, err := newK8sClient(*conf)
+	if err != nil {
+		return nil
+	}
+	pod, err := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil || string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
+		return nil
+	}
+	if !slices.ContainsFunc(pod.Status.Conditions, func(c v1.PodCondition) bool { return c.Type == configconstants.AmbientPodIPsCondition }) {
+		return nil
+	}
+	patch := fmt.Sprintf(`{"metadata":{"uid":%q},"status":{"conditions":%s}}`,
+		k8sArgs.K8S_POD_UID, util.PodConditionDeletePatch(configconstants.AmbientPodIPsCondition))
+	_, err = client.CoreV1().Pods(ns).Patch(ctx, name, k8stypes.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+	if err != nil {
+		log.Infof("failed to withdraw ambient PodIPs condition for %s/%s: %v", ns, name, err)
+	} else {
+		log.Infof("withdrew ambient PodIPs condition for %s/%s", ns, name)
+	}
 	return nil
 }
 

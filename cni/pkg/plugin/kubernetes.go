@@ -41,7 +41,7 @@ type PodInfo struct {
 }
 
 // newK8sClient returns a Kubernetes client
-func newK8sClient(conf Config) (kubernetes.Interface, error) {
+var newK8sClient = func(conf Config) (kubernetes.Interface, error) {
 	// Some config can be passed in a kubeconfig file
 	kubeconfig := filepath.Join(conf.CNIAgentRunDir, constants.CNIPluginKubeconfName)
 
