@@ -210,6 +210,7 @@ func New(
 		ca:             ca,
 		monitoring:     newMonitoringMetrics(),
 	}
+	server.monitoring.initCounters()
 
 	if len(features.CATrustedNodeAccounts) > 0 {
 		// TODO: do we need some way to delayed readiness until this is synced? Probably
