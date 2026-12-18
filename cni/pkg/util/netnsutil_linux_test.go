@@ -17,6 +17,7 @@ package util
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/containernetworking/plugins/pkg/ns"
@@ -24,6 +25,7 @@ import (
 	_ "github.com/howardjohn/unshare-go/userns"
 	"golang.org/x/sys/unix"
 
+	pconstants "istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -68,4 +70,22 @@ func TestRunInNamespacesPartialFailure(t *testing.T) {
 	}, func() error { called = true; return nil })
 	assert.Error(t, err)
 	assert.Equal(t, called, false)
+}
+
+func TestHostCgroupSelection(t *testing.T) {
+	original := pconstants.HostMountsPath
+	t.Cleanup(func() { pconstants.HostMountsPath = original })
+	pconstants.HostMountsPath = t.TempDir()
+
+	// Without the host procfs, fall back to the agent's own namespace and mount.
+	assert.Equal(t, HostProcfsMounted(), false)
+	assert.Equal(t, HostCgroupNSPath(), pconstants.SelfCgroupNSPath)
+	assert.Equal(t, HostCgroupRoot(), "/sys/fs/cgroup")
+
+	// With it, always target the host, independent of ALLOW_SWITCH_TO_HOST_NS
+	// (which is unset when the agent shares the host network namespace).
+	assert.NoError(t, os.Mkdir(filepath.Join(pconstants.HostMountsPath, "proc"), 0o755))
+	assert.Equal(t, HostProcfsMounted(), true)
+	assert.Equal(t, HostCgroupNSPath(), filepath.Join(pconstants.HostMountsPath, "proc/1/ns/cgroup"))
+	assert.Equal(t, HostCgroupRoot(), filepath.Join(pconstants.HostMountsPath, "proc/1/root/sys/fs/cgroup"))
 }

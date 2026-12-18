@@ -39,6 +39,12 @@ func initMeshDataplane(client kube.Client, args AmbientArgs) (_ *meshDataplane, 
 	if err != nil {
 		return nil, err
 	}
+	// Without the host procfs, cgroup lookups would silently resolve against the
+	// agent's private cgroup namespace and never find kubelet.
+	if cgroupPath != "" && !util.HostProcfsMounted() {
+		return nil, fmt.Errorf("kubelet cgroup matching requires the host procfs mounted at %s",
+			filepath.Join(pconstants.HostMountsPath, "proc"))
+	}
 	var probeRoutes *routing.HostProbeRoutes
 	probeRoutesRequired, err := routing.HostProbeRoutesRequired(args.CNIAgentRunDir, EnableHostProbeLocalRoute)
 	if err != nil {

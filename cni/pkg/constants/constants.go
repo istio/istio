@@ -104,13 +104,11 @@ var (
 	// even during test development. At runtime, it is overridden when the ALLOW_SWITCH_TO_HOST_NS
 	// environment variable is set to true (see CNI daemonset), which updates it to "/host/proc/1/ns/net" to align with the actual
 	// host network namespace.
-	HostNetNSPath    = SelfNetNSPath
-	HostCgroupNSPath = SelfCgroupNSPath
+	HostNetNSPath = SelfNetNSPath
 )
 
 func init() {
 	if allowSwitch, err := strconv.ParseBool(os.Getenv("ALLOW_SWITCH_TO_HOST_NS")); err == nil && allowSwitch {
 		HostNetNSPath = HostMountsPath + "/proc/1/ns/net"
-		HostCgroupNSPath = HostMountsPath + "/proc/1/ns/cgroup"
 	}
 }

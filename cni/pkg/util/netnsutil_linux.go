@@ -38,11 +38,32 @@ func RunAsHost(f func() error) error {
 	return netns.WithNetNSPath(pconstants.HostNetNSPath, func(_ netns.NetNS) error { return f() })
 }
 
+// HostCgroupNSPath returns the host's cgroup namespace when the host procfs is
+// mounted, and the agent's own cgroup namespace otherwise (e.g. in tests).
+//
+// Unlike the network namespace, this does not depend on ALLOW_SWITCH_TO_HOST_NS:
+// the agent never shares the host cgroup namespace. On cgroup v2 it gets a
+// private one even when it shares the host network namespace, which is exactly
+// when ALLOW_SWITCH_TO_HOST_NS is unset. The ambient daemonset always mounts the
+// host procfs, so use it whenever it is present.
+func HostCgroupNSPath() string {
+	if !HostProcfsMounted() {
+		return pconstants.SelfCgroupNSPath
+	}
+	return filepath.Join(pconstants.HostMountsPath, "proc/1/ns/cgroup")
+}
+
+// HostProcfsMounted reports whether the host procfs is mounted under HostMountsPath.
+func HostProcfsMounted() bool {
+	info, err := os.Stat(filepath.Join(pconstants.HostMountsPath, "proc"))
+	return err == nil && info.IsDir()
+}
+
 // HostCgroupRoot returns the host's cgroup mount, including when the agent has
 // a private cgroup namespace. The existing host procfs mount provides access to
 // the node's mount without changing the agent's mount namespace.
 func HostCgroupRoot() string {
-	if pconstants.HostCgroupNSPath == pconstants.SelfCgroupNSPath {
+	if !HostProcfsMounted() {
 		return "/sys/fs/cgroup"
 	}
 	return filepath.Join(pconstants.HostMountsPath, "proc/1/root/sys/fs/cgroup")
@@ -56,7 +77,7 @@ func RunAsHostWithCgroup(f func() error) error {
 	}
 	return runInNamespaces([]namespaceTarget{
 		{"net", pconstants.HostNetNSPath, unix.CLONE_NEWNET},
-		{"cgroup", pconstants.HostCgroupNSPath, unix.CLONE_NEWCGROUP},
+		{"cgroup", HostCgroupNSPath(), unix.CLONE_NEWCGROUP},
 	}, f)
 }
 
