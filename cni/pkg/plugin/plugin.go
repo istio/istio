@@ -34,6 +34,7 @@ import (
 	cniutils "github.com/containernetworking/cni/pkg/utils"
 	"github.com/containernetworking/cni/pkg/version"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -437,7 +438,10 @@ func CmdDelete(args *skel.CmdArgs) error {
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		pod, getErr := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 		if getErr != nil {
-			return nil
+			if apierrors.IsNotFound(getErr) {
+				return nil
+			}
+			return getErr
 		}
 		if string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
 			return nil
