@@ -406,15 +406,15 @@ func newerSandboxOwnsCondition(message, containerID, netns string) bool {
 }
 
 // CmdDelete withdraws the ambient PodIPs condition from a Pending pod, so istiod stops
-// advertising an IP this sandbox has released. It keeps the condition only when the
-// condition names a different sandbox and this DEL has no netns: that is a late DEL for an
-// old sandbox, after a newer sandbox enrolled. Withdrawal is best effort and never fails DEL.
+// advertising an IP this sandbox has released. It leaves the condition alone when
+// newerSandboxOwnsCondition reports that a newer sandbox wrote it.
 func CmdDelete(args *skel.CmdArgs) error {
 	defer func() {
 		if e := recover(); e != nil {
 			log.Errorf("istio-cni panicked during cmdDel: %v\n%v", e, string(debug.Stack()))
 		}
 	}()
+	// Since DEL never fails, withdrawal is best effort within this deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), cmdDeleteTimeout)
 	defer cancel()
 	conf, err := parseConfig(args.StdinData)
@@ -436,6 +436,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 	}
 	withdrawn := false
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// Every DEL reads the pod; only a Pending pod that still has the condition is patched.
 		pod, getErr := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 		if getErr != nil {
 			if apierrors.IsNotFound(getErr) {
@@ -462,6 +463,7 @@ func CmdDelete(args *skel.CmdArgs) error {
 		return patchErr
 	})
 	if err != nil {
+		// A later DEL for this sandbox retries, and the next sandbox's enrollment replaces the condition.
 		log.Infof("failed to withdraw ambient PodIPs condition for %s/%s: %v", ns, name, err)
 	} else if withdrawn {
 		log.Infof("withdrew ambient PodIPs condition for %s/%s", ns, name)
