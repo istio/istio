@@ -2625,6 +2625,8 @@ func TestIncrementalSidecarScopeUpdate(t *testing.T) {
 	scopeC := push1.getSidecarScope(proxyC, nil)
 	scopeGW := push1.getSidecarScope(gateway, nil)
 	assert.Equal(t, scopeC.Name, "root-default")
+	assert.Equal(t, push1.IsRootDefaultSidecar(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}), true)
+	assert.Equal(t, push1.IsRootDefaultSidecar(ConfigKey{Kind: kind.EnvoyFilter, Namespace: rootNS, Name: "root-default"}), false)
 
 	// Update sc-a1 in ns-a: only sc-a1 is rebuilt; sc-a2, ns-b, root fallback, and gateway scopes are reused.
 	_, err = store.Update(sc("ns-a", "sc-a1", map[string]string{"app": "a1"}, "*/*"))

@@ -1635,7 +1635,8 @@ func (ps *PushContext) updateContext(
 
 	// Must be initialized in the end
 	// Sidecars need to be updated if services, virtual services, destination rules, envoy filters, or the sidecar configs change
-	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || envoyFiltersChanged {
+	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || envoyFiltersChanged ||
+		(sidecarsChanged && !features.ScopeSidecarUpdates) {
 		ps.initSidecarScopes(env)
 	} else if sidecarsChanged {
 		ps.updateSidecarScopes(env, oldPushContext, changedSidecars)
@@ -2051,7 +2052,7 @@ func (ps *PushContext) initSidecarScopes(env *Environment) {
 
 // IsRootDefaultSidecar reports whether conf is the mesh root namespace's selectorless default Sidecar.
 func (ps *PushContext) IsRootDefaultSidecar(conf ConfigKey) bool {
-	if ps == nil || ps.sidecarIndex.meshRootSidecarConfig == nil {
+	if conf.Kind != kind.Sidecar || ps == nil || ps.sidecarIndex.meshRootSidecarConfig == nil {
 		return false
 	}
 	root := ps.sidecarIndex.meshRootSidecarConfig

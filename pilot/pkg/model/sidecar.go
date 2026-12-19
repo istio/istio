@@ -217,6 +217,9 @@ type SidecarScope struct {
 	// that are fully built on creation. The PushContext is passed at initialization rather than
 	// captured, so scopes reused across pushes do not retain the PushContext that created them.
 	initOnce *sync.Once
+	// initPush pins initialization to the creating PushContext when ScopeSidecarUpdates is disabled.
+	// It is cleared once initialized.
+	initPush *PushContext
 }
 
 // initialize builds the internal indexes of a lazily evaluated scope from ps. Reused scopes are only
@@ -226,6 +229,10 @@ func (sc *SidecarScope) initialize(ps *PushContext) {
 		return
 	}
 	sc.initOnce.Do(func() {
+		if sc.initPush != nil {
+			ps = sc.initPush
+			sc.initPush = nil
+		}
 		initSidecarScopeInternalIndexes(ps, sc, sc.Namespace)
 	})
 }
@@ -393,6 +400,9 @@ func convertToSidecarScope(ps *PushContext, sidecarConfig *config.Config, config
 	}
 
 	out.initOnce = &sync.Once{}
+	if !features.ScopeSidecarUpdates {
+		out.initPush = ps
+	}
 
 	if features.ConvertSidecarScopeConcurrency > 1 || !features.EnableLazySidecarEvaluation {
 		out.initialize(ps)

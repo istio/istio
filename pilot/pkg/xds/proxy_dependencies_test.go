@@ -1991,3 +1991,32 @@ func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
 
 	assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
 }
+
+func TestScopeSidecarUpdatesDisabled(t *testing.T) {
+	test.SetForTest(t, &features.ScopeSidecarUpdates, false)
+	sc := func(ns, name string) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: name},
+			Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}},
+		}
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{sc("ns-a", "sc-a"), sc("ns-b", "sc-b")}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	push1 := cg.PushContext()
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: push1,
+	}
+	server.computeProxyState(p, nil)
+	old := p.SidecarScope
+
+	// A Sidecar change in another namespace rebuilds every scope and resets every sidecar proxy.
+	key := model.ConfigKey{Kind: kind.Sidecar, Namespace: "ns-a", Name: "sc-a"}
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "sc-a", "ns-a", nil))
+	push2 := model.NewPushContext()
+	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(key)})
+	server.computeProxyState(p, &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(key)})
+	assert.Equal(t, p.SidecarScope != old, true)
+	assert.Equal(t, p.PrevSidecarScope == old, true)
+	assert.Equal(t, p.SidecarScope.Name, "sc-b")
+}

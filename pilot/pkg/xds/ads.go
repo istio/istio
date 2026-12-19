@@ -454,7 +454,9 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 				// Reset if the Sidecar may now apply to the proxy, or if the proxy's current scope was built
 				// from it. Checking the scope rather than earlier push contexts handles a root default Sidecar
 				// whose removal was already picked up by an unrelated push that did not reset the scope.
-				if proxy.Type == model.SidecarProxy &&
+				if !features.ScopeSidecarUpdates {
+					shouldResetSidecarScope = true
+				} else if proxy.Type == model.SidecarProxy &&
 					(conf.Namespace == proxy.ConfigNamespace ||
 						push.IsRootDefaultSidecar(conf) ||
 						proxy.SidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace())) {

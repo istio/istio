@@ -3,4 +3,4 @@ kind: feature
 area: traffic-management
 releaseNotes:
 - |
-  **Improved** control plane efficiency on `Sidecar` CRD updates by incrementally updating the `SidecarScope` index for changed namespaces, scoping per-proxy `SidecarScope` recomputation to affected `SidecarProxy` nodes, and skipping unnecessary xDS pushes to waypoint proxies and ambient east-west gateways.
+  **Improved** control plane efficiency on `Sidecar` CRD updates by incrementally updating the `SidecarScope` index for changed namespaces, scoping per-proxy `SidecarScope` recomputation to affected `SidecarProxy` nodes, and skipping unnecessary xDS pushes to waypoint proxies and ambient east-west gateways. The feature flag `PILOT_SCOPE_SIDECAR_UPDATES` gates the `SidecarScope` changes but not the skipped pushes to waypoint proxies and ambient east-west gateways.
