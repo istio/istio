@@ -31,8 +31,10 @@ import (
 
 	admin "github.com/envoyproxy/go-control-plane/envoy/admin/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
-	wasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/wasm/v3"
+	httpwasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/wasm/v3"
+	networkwasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/wasm/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	wasmextensions "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/protobuf/proto"
 	anypb "google.golang.org/protobuf/types/known/anypb"
@@ -682,6 +684,20 @@ func newPushRequestWithoutCacheWrites(push *model.PushContext) *model.PushReques
 	return &model.PushRequest{Push: push, Forced: true}
 }
 
+// redactWasmPullSecret replaces the Wasm image pull secret that istiod resolved into the Wasm VM
+// environment of an ECDS resource with a placeholder. The credential is only put there so that
+// istio-agent can pull the module, and the agent strips it before forwarding the config to Envoy;
+// it must never be served back out of the debug interface, which any authenticated proxy can reach.
+func redactWasmPullSecret(cfg *wasmextensions.PluginConfig) {
+	vmenvs := cfg.GetVmConfig().GetEnvironmentVariables()
+	if vmenvs == nil {
+		return
+	}
+	if _, found := vmenvs.KeyValues[model.WasmSecretEnv]; found {
+		vmenvs.KeyValues[model.WasmSecretEnv] = "<Redacted>"
+	}
+}
+
 func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *model.PushRequest, ts []string) map[string][]*discoveryv3.Resource {
 	dumps := make(map[string][]*discoveryv3.Resource)
 	if req == nil {
@@ -728,23 +744,33 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 						continue
 					}
 
-					switch tce.TypedConfig.TypeUrl {
+					switch tce.GetTypedConfig().GetTypeUrl() {
 					case xds.WasmHTTPFilterType:
-						w := &wasm.Wasm{}
-						if err := tce.TypedConfig.UnmarshalTo(w); err != nil {
+						w := &httpwasm.Wasm{}
+						if err := tce.GetTypedConfig().UnmarshalTo(w); err != nil {
 							istiolog.Warnf("failed to unmarshal wasm filter: %v", err)
 							continue
 						}
 						// Redact Wasm secret env variable.
-						vmenvs := w.GetConfig().GetVmConfig().EnvironmentVariables
-						if vmenvs != nil {
-							if _, found := vmenvs.KeyValues[model.WasmSecretEnv]; found {
-								vmenvs.KeyValues[model.WasmSecretEnv] = "<Redacted>"
-							}
-						}
+						redactWasmPullSecret(w.GetConfig())
 						dumps[resourceType] = append(dumps[resourceType], &discoveryv3.Resource{
-							Name:     w.Config.Name,
+							Name:     w.GetConfig().GetName(),
 							Resource: protoconv.MessageToAny(w),
+						})
+					case xds.WasmNetworkFilterType:
+						w := &networkwasm.Wasm{}
+						if err := tce.GetTypedConfig().UnmarshalTo(w); err != nil {
+							istiolog.Warnf("failed to unmarshal wasm filter: %v", err)
+							continue
+						}
+						// Redact Wasm secret env variable. tce is a local copy, so the redacted
+						// filter is put back into it and dumped under the generated resource name,
+						// keeping the shape consumers already see for these entries.
+						redactWasmPullSecret(w.GetConfig())
+						tce.TypedConfig = protoconv.MessageToAny(w)
+						dumps[resourceType] = append(dumps[resourceType], &discoveryv3.Resource{
+							Name:     rr.GetName(),
+							Resource: protoconv.MessageToAny(tce),
 						})
 					default:
 						dumps[resourceType] = append(dumps[resourceType], rr)
