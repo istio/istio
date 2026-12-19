@@ -208,8 +208,9 @@ func filterUnaffectedUpdates(proxy *model.Proxy, req *model.PushRequest) (*model
 	}
 	filtered := *req
 	filtered.ConfigsUpdated = relevant
-	// Matches filterWaypointUpdates: if all configs are filtered out while AddressesUpdated is set,
-	// empty ConfigsUpdated is returned so downstream treats it as a full push for workload updates.
+	// Matches filterWaypointUpdates: if every config is filtered out but AddressesUpdated is set, the push proceeds
+	// with empty ConfigsUpdated. The workload generator still selects resources from AddressesUpdated, while the
+	// other generators find no config changes and skip the push.
 	workloadsUpdated := len(req.AddressesUpdated) > 0 && proxy.GetWatchedResource(v3.WorkloadType) != nil
 	return &filtered, len(relevant) > 0 || workloadsUpdated
 }
