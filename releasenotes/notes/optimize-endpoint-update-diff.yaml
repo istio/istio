@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+- |
+  **Optimized** how istiod compares endpoint lists during EDS updates to reduce
+  memory allocations for Services with many endpoints.

@@ -399,58 +399,47 @@ func (e *EndpointIndex) updateServiceEndpoints(
 	return pushType
 }
 
-// endpointUpdateRequiresPush determines if an endpoint update is required.
+// endpointUpdateRequiresPush returns the endpoints to store in the shard and whether to push the update.
 func endpointUpdateRequiresPush(oldIstioEndpoints []*IstioEndpoint, incomingEndpoints []*IstioEndpoint) ([]*IstioEndpoint, bool) {
 	if oldIstioEndpoints == nil {
 		// If there are no old endpoints, we should push with incoming endpoints as there is nothing to compare.
 		return incomingEndpoints, true
 	}
-	needPush := false
-	newIstioEndpoints := make([]*IstioEndpoint, 0, len(incomingEndpoints))
-	// Check if new Endpoints are ready to be pushed. This check
-	// will ensure that if a new pod comes with a non ready endpoint,
-	// we do not unnecessarily push that config to Envoy.
-	omap := make(map[string]*IstioEndpoint, len(oldIstioEndpoints))
-	nmap := make(map[string]*IstioEndpoint, len(incomingEndpoints))
-	// Add new endpoints only if they are ever ready once to shards
-	// so that full push does not send them from shards.
-	for _, oie := range oldIstioEndpoints {
-		omap[oie.Key()] = oie
-	}
-	for _, nie := range incomingEndpoints {
-		nmap[nie.Key()] = nie
-	}
-	for _, nie := range incomingEndpoints {
-		if oie, exists := omap[nie.Key()]; exists {
-			// If endpoint exists already, we should push if it's changed.
-			// Skip this check if we already decide we need to push to avoid expensive checks
-			if !needPush && !oie.Equals(nie) {
-				needPush = true
-			}
-			newIstioEndpoints = append(newIstioEndpoints, nie)
-		} else {
-			// If the endpoint does not exist in shards that means it is a
-			// new endpoint. Always send new healthy endpoints.
-			// Also send new unhealthy endpoints when SendUnhealthyEndpoints is enabled.
-			// This is OK since we disable panic threshold when SendUnhealthyEndpoints is enabled.
-			if nie.HealthStatus != UnHealthy || nie.SendUnhealthyEndpoints {
-				needPush = true
-			}
-			newIstioEndpoints = append(newIstioEndpoints, nie)
-		}
-	}
-	// Next, check for endpoints that were in old but no longer exist. If there are any, there is a
-	// removal so we need to push an update.
-	if !needPush {
-		for _, oie := range oldIstioEndpoints {
-			if _, f := nmap[oie.Key()]; !f {
-				needPush = true
-				break
-			}
-		}
-	}
+	// Keep a separate slice for the shard, even if the comparison stops early.
+	endpoints := make([]*IstioEndpoint, len(incomingEndpoints))
+	copy(endpoints, incomingEndpoints)
 
-	return newIstioEndpoints, needPush
+	// Compare against the last old endpoint for each key.
+	oldByKey := make(map[string]int, len(oldIstioEndpoints))
+	for i, ep := range oldIstioEndpoints {
+		oldByKey[ep.Key()] = i
+	}
+	// If there are more distinct old keys than incoming endpoints, at least one key was removed.
+	if len(oldByKey) > len(incomingEndpoints) {
+		return endpoints, true
+	}
+	// Count each old key only once so duplicate incoming endpoints cannot hide a removal.
+	seen := make([]bool, len(oldIstioEndpoints))
+	remaining := len(oldByKey)
+	for _, ep := range incomingEndpoints {
+		i, exists := oldByKey[ep.Key()]
+		if !exists {
+			// A new unhealthy endpoint may be stored without triggering a push.
+			if ep.HealthStatus != UnHealthy || ep.SendUnhealthyEndpoints {
+				return endpoints, true
+			}
+			continue
+		}
+		if !oldIstioEndpoints[i].Equals(ep) {
+			return endpoints, true
+		}
+		if !seen[i] {
+			seen[i] = true
+			remaining--
+		}
+	}
+	// Any old key we did not see has been removed.
+	return endpoints, remaining != 0
 }
 
 // UpdateInferredMTLS records which ports of the service would be inferred as mTLS by
