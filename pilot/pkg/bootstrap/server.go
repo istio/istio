@@ -1224,6 +1224,10 @@ func (s *Server) initControllers(args *PilotArgs) error {
 	log.Info("initializing controllers")
 	s.initMulticluster(args)
 
+	if s.multiclusterController != nil && features.EnableAmbientRemoteServiceIPAllocation {
+		s.initRemoteServicesController(args)
+	}
+
 	s.initSDSServer()
 
 	if features.EnableNodeUntaintControllers {
@@ -1277,6 +1281,21 @@ func (s *Server) initIPAutoallocateController(args *PilotArgs) {
 			AddRunFunction(func(leaderStop <-chan struct{}) {
 				ipallocate := ipallocate.NewIPAllocator(leaderStop, s.kubeClient)
 				ipallocate.Run(leaderStop)
+			}).Run(stop)
+		return nil
+	})
+}
+
+func (s *Server) initRemoteServicesController(args *PilotArgs) {
+	if s.kubeClient == nil {
+		return
+	}
+	s.addStartFunc("remote services controller", func(stop <-chan struct{}) error {
+		go leaderelection.
+			NewLeaderElection(args.Namespace, args.PodName, leaderelection.RemoteServicesAddressController, args.Revision, s.kubeClient).
+			AddRunFunction(func(leaderStop <-chan struct{}) {
+				allocator := ambient.NewIPAllocator(s.kubeClient, leaderStop, s.multiclusterController, s.environment.Watcher)
+				allocator.Run(leaderStop)
 			}).Run(stop)
 		return nil
 	})
