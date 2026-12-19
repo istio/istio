@@ -288,6 +288,144 @@ func TestGatewayScopeDependencies(t *testing.T) {
 	})
 }
 
+func TestEnvoyFilterWorkloadSelectorNeedsPush(t *testing.T) {
+	const (
+		rootNamespace = "root"
+		proxyNs       = "app"
+		otherNs       = "other"
+	)
+	envoyFilter := func(ns string, selector map[string]string) config.Config {
+		spec := &networking.EnvoyFilter{}
+		if selector != nil {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: selector}
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.EnvoyFilter, Name: "ef", Namespace: ns},
+			Spec: spec,
+		}
+	}
+	newPush := func(cfgs ...config.Config) *model.PushContext {
+		return core.NewConfigGenTest(t, core.TestOptions{
+			Configs:    cfgs,
+			MeshConfig: &mesh.MeshConfig{RootNamespace: rootNamespace},
+		}).PushContext()
+	}
+	matching := map[string]string{"app": "a"}
+	nonMatching := map[string]string{"app": "b"}
+
+	cases := []struct {
+		name string
+		// previous is the PushContext the proxy was last evaluated against, nil if there is none.
+		previous *model.PushContext
+		current  *model.PushContext
+		key      model.ConfigKey
+		want     bool
+	}{
+		{
+			name:    "selector matches proxy",
+			current: newPush(envoyFilter(proxyNs, matching)),
+			key:     model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:    true,
+		},
+		{
+			name:    "no selector matches proxy",
+			current: newPush(envoyFilter(rootNamespace, nil)),
+			key:     model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: rootNamespace},
+			want:    true,
+		},
+		{
+			name:     "selector does not match proxy, was never selecting it",
+			previous: newPush(envoyFilter(proxyNs, nonMatching)),
+			current:  newPush(envoyFilter(proxyNs, nonMatching)),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:     false,
+		},
+		{
+			name:     "root namespace selector does not match proxy",
+			previous: newPush(envoyFilter(rootNamespace, nonMatching)),
+			current:  newPush(envoyFilter(rootNamespace, nonMatching)),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: rootNamespace},
+			want:     false,
+		},
+		{
+			name:     "selector no longer matches proxy",
+			previous: newPush(envoyFilter(proxyNs, matching)),
+			current:  newPush(envoyFilter(proxyNs, nonMatching)),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:     true,
+		},
+		{
+			name:     "selector starts matching proxy",
+			previous: newPush(envoyFilter(proxyNs, nonMatching)),
+			current:  newPush(envoyFilter(proxyNs, matching)),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:     true,
+		},
+		{
+			name:     "matching EnvoyFilter deleted",
+			previous: newPush(envoyFilter(proxyNs, matching)),
+			current:  newPush(),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:     true,
+		},
+		{
+			name:     "non matching EnvoyFilter deleted",
+			previous: newPush(envoyFilter(proxyNs, nonMatching)),
+			current:  newPush(),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:     false,
+		},
+		{
+			name:    "no previous PushContext assumes it may apply",
+			current: newPush(envoyFilter(proxyNs, nonMatching)),
+			key:     model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs},
+			want:    true,
+		},
+		{
+			name:     "EnvoyFilter in an unrelated namespace is still skipped",
+			previous: newPush(envoyFilter(otherNs, matching)),
+			current:  newPush(envoyFilter(otherNs, matching)),
+			key:      model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: otherNs},
+			want:     false,
+		},
+	}
+	for _, nodeType := range []model.NodeType{model.SidecarProxy, model.Router} {
+		for _, tt := range cases {
+			t.Run(fmt.Sprintf("%s/%s", nodeType, tt.name), func(t *testing.T) {
+				proxy := &model.Proxy{
+					Type:            nodeType,
+					ConfigNamespace: proxyNs,
+					Labels:          map[string]string{"app": "a"},
+					Metadata:        &model.NodeMetadata{},
+				}
+				proxy.SetSidecarScope(tt.current)
+				proxy.PrevPushContext = tt.previous
+				_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+					Push: tt.current, ConfigsUpdated: sets.New(tt.key),
+				})
+				assert.Equal(t, needsPush, tt.want)
+			})
+		}
+	}
+
+	t.Run("unrelated update still pushes alongside a skipped EnvoyFilter", func(t *testing.T) {
+		current := newPush(envoyFilter(proxyNs, nonMatching))
+		proxy := &model.Proxy{
+			Type: model.SidecarProxy, ConfigNamespace: proxyNs, Labels: map[string]string{"app": "a"},
+			Metadata: &model.NodeMetadata{},
+		}
+		proxy.SetSidecarScope(current)
+		proxy.PrevPushContext = current
+		efKey := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "ef", Namespace: proxyNs}
+		authzKey := model.ConfigKey{Kind: kind.AuthorizationPolicy, Name: "ap", Namespace: proxyNs}
+		filtered, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+			Push: current, ConfigsUpdated: sets.New(efKey, authzKey),
+		})
+		assert.Equal(t, needsPush, true)
+		assert.Equal(t, filtered.ConfigsUpdated.Contains(efKey), false)
+	})
+}
+
 func TestGatewayVirtualServiceDependencies(t *testing.T) {
 	for _, change := range []string{"rebound", "deleted", "hidden"} {
 		t.Run(change, func(t *testing.T) {

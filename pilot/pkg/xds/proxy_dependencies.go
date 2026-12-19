@@ -124,16 +124,28 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 	// Detailed config dependencies check.
 	switch proxy.Type {
 	case model.Router, model.SidecarProxy:
-		if proxy.SidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
-			return true
-		} else if proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
-			return true
+		if proxy.SidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) ||
+			(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace)) {
+			return config.Kind != kind.EnvoyFilter || envoyFilterMayAffectProxy(proxy, config, push)
 		}
 	default:
 		// TODO We'll add the check for other proxy types later.
 		return true
 	}
 	return false
+}
+
+// envoyFilterMayAffectProxy reports whether a change to an EnvoyFilter in the proxy's namespace or the root namespace
+// can change the proxy's config. 
+func envoyFilterMayAffectProxy(proxy *model.Proxy, config model.ConfigKey, push *model.PushContext) bool {
+	if push.EnvoyFilterAttachesToProxy(proxy, config.Name, config.Namespace) {
+		return true
+	}
+	prev := proxy.PrevPushContext
+	if prev == nil {
+		return true
+	}
+	return prev.EnvoyFilterAttachesToProxy(proxy, config.Name, config.Namespace)
 }
 
 // filteredForGateway reports whether a gateway with filtered gateway clusters skips the config. Only services
