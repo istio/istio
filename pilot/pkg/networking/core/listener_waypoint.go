@@ -262,7 +262,9 @@ func (lb *ListenerBuilder) buildHCMConnectTerminateChain(routes []*route.Route) 
 		UpgradeType: ConnectUpgradeType,
 	}}
 	h.Http2ProtocolOptions = &core.Http2ProtocolOptions{
-		AllowConnect: true,
+		AllowConnect:                true,
+		InitialStreamWindowSize:     features.HBONEInboundInitialStreamWindowSize,
+		InitialConnectionWindowSize: features.HBONEInboundInitialConnectionWindowSize,
 		// TODO(https://github.com/istio/istio/issues/43443)
 		// All streams are bound to the same worker. Therefore, we need to limit for better fairness.
 		// TODO: This is probably too low for east/west gateways; maybe need to let this be configurable.
