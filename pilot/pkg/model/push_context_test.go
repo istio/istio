@@ -5104,3 +5104,56 @@ func TestIncrementalSidecarScopeUpdateReleasesOldPushContexts(t *testing.T) {
 	runtime.KeepAlive(push)
 	assert.Equal(t, retained, 0)
 }
+
+// A reused scope must not keep a stale spec when the store already has a newer one whose event is pending,
+// since ordering uses the stored spec and matching uses the scope's spec.
+func TestIncrementalSidecarScopeUpdateStaleUnchangedSidecar(t *testing.T) {
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	env := NewEnvironment()
+	env.ConfigStore = store
+	env.ServiceDiscovery = &localServiceDiscovery{}
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	env.Init()
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go store.Run(stop)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+
+	now := time.Now()
+	sc := func(name string, created time.Time, selector map[string]string, hosts ...string) config.Config {
+		spec := &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: hosts}}}
+		if selector != nil {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: selector}
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "ns", Name: name, CreationTimestamp: created},
+			Spec: spec,
+		}
+	}
+	_, err := store.Create(sc("b", now, nil, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc("a", now.Add(time.Minute), map[string]string{"app": "foo"}, "./*"))
+	assert.NoError(t, err)
+	push1 := NewPushContext()
+	push1.InitContext(env, nil, nil)
+	foo := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns", Labels: map[string]string{"app": "foo"}}
+	assert.Equal(t, push1.getSidecarScope(foo, foo.Labels).Name, "a")
+
+	// Both updates are in the store, but only a's event is in this push.
+	_, err = store.Update(sc("b", now, map[string]string{"app": "bar"}, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Update(sc("a", now.Add(time.Minute), map[string]string{"app": "foo"}, "*/*"))
+	assert.NoError(t, err)
+	push2 := NewPushContext()
+	push2.InitContext(env, push1, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "a"}),
+	})
+	assert.Equal(t, push2.getSidecarScope(foo, foo.Labels).Name, "a")
+
+	push3 := NewPushContext()
+	push3.InitContext(env, push2, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "b"}),
+	})
+	assert.Equal(t, push3.getSidecarScope(foo, foo.Labels).Name, "a")
+}

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"go.uber.org/atomic"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/types"
 
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -2114,7 +2115,8 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 			}
 			oldRoot := oldPushContext.sidecarIndex.meshRootSidecarConfig
 			if (oldRoot == nil) != (rootNSConfig == nil) ||
-				(rootNSConfig != nil && (oldRoot.Name != rootNSConfig.Name || changed.Contains(rootNSConfig.NamespacedName()))) {
+				(rootNSConfig != nil && (oldRoot.Name != rootNSConfig.Name || changed.Contains(rootNSConfig.NamespacedName()) ||
+					!proto.Equal(oldRoot.Spec.(*networking.Sidecar), rootNSConfig.Spec.(*networking.Sidecar)))) {
 				rootNSChanged = true
 			}
 			ps.sidecarIndex.meshRootSidecarConfig = rootNSConfig
@@ -2131,7 +2133,9 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 		var toConvertIdx []int
 		for i, sidecarConfig := range sidecarConfigs {
 			if !changed.Contains(sidecarConfig.NamespacedName()) {
-				if prev, ok := prevByName[sidecarConfig.Name]; ok {
+				// The store may already hold a newer spec whose event is still pending. Ordering above uses that
+				// spec, so a scope is reused only if it was built from the same spec.
+				if prev, ok := prevByName[sidecarConfig.Name]; ok && proto.Equal(prev.Sidecar, sidecarConfig.Spec.(*networking.Sidecar)) {
 					// Reused scopes intentionally keep their old Version, matching pushes that share the full index.
 					scopes[i] = prev
 					continue
