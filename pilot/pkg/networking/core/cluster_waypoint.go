@@ -295,7 +295,7 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 		applyHBONEConnectWaitPool(localCluster.cluster)
 	}
 
-	cb.maybeApplyBaggageMetadataDiscovery(localCluster.cluster)
+	cb.maybeApplyBaggageMetadataDiscovery(localCluster)
 	if disableBaggageDiscovery {
 		cb.maybeDisableBaggageDiscovery(localCluster.cluster)
 	}

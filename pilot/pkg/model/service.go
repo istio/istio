@@ -840,6 +840,10 @@ type K8sAttributes struct {
 
 	// spec.PublishNotReadyAddresses
 	PublishNotReadyAddresses bool
+
+	// HeadlessHBONE is set by the HeadlessTransportAnnotation. Sidecars then reach the pods of the headless Service
+	// over HBONE instead of legacy Istio mTLS. See https://github.com/istio/istio/issues/54921.
+	HeadlessHBONE bool
 }
 
 type TrafficDistribution int
@@ -914,6 +918,23 @@ func GetDNSConnectStrategy(annotations map[string]string) DNSConnectStrategy {
 		return DNSConnectStrategyRaceFirstTCPConnect
 	}
 	return DNSConnectStrategyDefault
+}
+
+// HeadlessTransportAnnotation selects how sidecars connect to the pods of a headless Kubernetes Service. With the
+// value "hbone", and PILOT_ENABLE_HEADLESS_HBONE_SEND enabled, sidecars send HBONE to each pod on TCP ports. Every pod
+// must accept HBONE. This is for a sidecar to ambient migration of a StatefulSet.
+// See https://github.com/istio/istio/issues/54921.
+const HeadlessTransportAnnotation = "networking.istio.io/headless-transport"
+
+// GetHeadlessHBONE reads the HeadlessTransportAnnotation.
+func GetHeadlessHBONE(annotations map[string]string) bool {
+	return strings.EqualFold(annotations[HeadlessTransportAnnotation], "hbone")
+}
+
+// IsHeadlessKubernetesService reports whether service is a headless Kubernetes Service.
+func IsHeadlessKubernetesService(service *Service) bool {
+	return service != nil && service.Resolution == Passthrough &&
+		service.Attributes.ServiceRegistry == provider.Kubernetes
 }
 
 // DeepCopy creates a deep copy of ServiceAttributes, but skips internal mutexes.

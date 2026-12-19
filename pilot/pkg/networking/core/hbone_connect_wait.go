@@ -31,7 +31,16 @@ func (cb *ClusterBuilder) hboneConnectWaitEligible(c *cluster.Cluster, service *
 	if !cb.hboneConnectWait || c.GetType() != cluster.Cluster_EDS {
 		return false
 	}
-	if service == nil || service.Resolution != model.ClientSideLB || policy.GetProxyProtocol() != nil {
+	if service == nil || service.Resolution != model.ClientSideLB {
+		return false
+	}
+	return hboneConnectWaitPolicyEligible(policy)
+}
+
+// hboneConnectWaitPolicyEligible reports whether the traffic policy lets an HBONE cluster use CONNECT wait: no
+// application TLS or PROXY protocol origination inside the tunnel.
+func hboneConnectWaitPolicyEligible(policy *networking.TrafficPolicy) bool {
+	if policy.GetProxyProtocol() != nil {
 		return false
 	}
 	switch policy.GetTls().GetMode() {
