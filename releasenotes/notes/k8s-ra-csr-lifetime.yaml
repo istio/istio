@@ -1,0 +1,14 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+
+releaseNotes:
+  - |
+    **Fixed** an issue on the experimental Kubernetes CSR RA path (`EXTERNAL_CA=ISTIOD_RA_KUBERNETES_API`)
+    where a certificate request without a TTL created a Kubernetes CSR without `expirationSeconds`,
+    so the signer's default lifetime applied instead of `MAX_RA_WORKLOAD_CERT_TTL`. The CSR now
+    always sets the resolved lifetime, and the default TTL is capped at `MAX_RA_WORKLOAD_CERT_TTL`
+    (or `MAX_WORKLOAD_CERT_TTL` if lower).
+  - |
+    **Fixed** `CreateCertificate` accepting a `ValidityDuration` too large to convert to a duration.
+    Such requests are now rejected with `InvalidArgument` for all CA types.
