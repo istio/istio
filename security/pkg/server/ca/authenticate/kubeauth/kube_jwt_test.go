@@ -16,6 +16,7 @@ package kubeauth
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -87,11 +88,13 @@ func TestAuthenticate(t *testing.T) {
 	meshHolder := mockMeshConfigHolder{"example.com"}
 
 	testCases := map[string]struct {
-		remoteCluster  bool
-		metadata       metadata.MD
-		token          string
-		expectedID     string
-		expectedErrMsg string
+		remoteCluster    bool
+		metadata         metadata.MD
+		token            string
+		tokenReviewErr   error
+		expectedID       string
+		expectedErrMsg   string
+		expectBackendErr bool
 	}{
 		"No bearer token": {
 			metadata: metadata.MD{
@@ -111,6 +114,18 @@ func TestAuthenticate(t *testing.T) {
 				},
 			},
 			expectedErrMsg: `failed to validate the JWT from cluster "Kubernetes": the token is not authenticated`,
+		},
+		"token review API unavailable": {
+			token:          "bearer-token",
+			tokenReviewErr: errors.New("apiserver unavailable"),
+			metadata: metadata.MD{
+				"clusterid": []string{primaryCluster},
+				"authorization": []string{
+					"Basic callername",
+				},
+			},
+			expectedErrMsg:   `failed to validate the JWT from cluster "Kubernetes": authentication backend failure: apiserver unavailable`,
+			expectBackendErr: true,
 		},
 		"token authenticated - local cluster": {
 			token: "bearer-token",
@@ -167,7 +182,9 @@ func TestAuthenticate(t *testing.T) {
 					"Basic callername",
 				},
 			},
-			expectedErrMsg: `client claims to be in cluster "non-exist", but we only know about local cluster "Kubernetes" and remote clusters [remote]`,
+			expectedErrMsg: `authentication backend failure: client claims to be in cluster "non-exist", ` +
+				`but we only know about local cluster "Kubernetes" and remote clusters [remote]`,
+			expectBackendErr: true,
 		},
 	}
 
@@ -200,7 +217,7 @@ func TestAuthenticate(t *testing.T) {
 			client := fake.NewClientset()
 			if !tc.remoteCluster {
 				client.PrependReactor("create", "tokenreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
-					return true, tokenReview, nil
+					return true, tokenReview, tc.tokenReviewErr
 				})
 			}
 
@@ -231,6 +248,7 @@ func TestAuthenticate(t *testing.T) {
 					t.Errorf("Case %s: Incorrect error message: \n%s\nVS\n%s",
 						id, err.Error(), tc.expectedErrMsg)
 				}
+				assert.Equal(t, errors.Is(err, security.ErrAuthBackend), tc.expectBackendErr)
 				return
 			} else if err != nil {
 				t.Errorf("Case %s: Unexpected Error: %v", id, err)

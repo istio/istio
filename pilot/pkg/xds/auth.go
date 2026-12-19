@@ -16,6 +16,7 @@ package xds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/grpc/codes"
@@ -38,6 +39,14 @@ func (s *DiscoveryServer) authenticate(ctx context.Context) ([]string, cluster.I
 		return c.Identities, c.ClusterID, nil
 	}
 	return nil, "", err
+}
+
+// authenticationFailure returns Unavailable when the authentication backend failed and Unauthenticated otherwise.
+func authenticationFailure(err error) error {
+	if errors.Is(err, security.ErrAuthBackend) {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	return status.Error(codes.Unauthenticated, err.Error())
 }
 
 func (s *DiscoveryServer) authorize(con *Connection, identities []string) error {

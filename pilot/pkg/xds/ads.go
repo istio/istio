@@ -221,7 +221,7 @@ func (s *DiscoveryServer) Stream(stream DiscoveryStream) error {
 
 	ids, authCluster, err := s.authenticate(ctx)
 	if err != nil {
-		return status.Error(codes.Unauthenticated, err.Error())
+		return authenticationFailure(err)
 	}
 	if ids != nil {
 		log.Debugf("Authenticated XDS: %v with identity %v", peerAddr, ids)
