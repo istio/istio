@@ -349,7 +349,24 @@ var ValidCipherSuites = sets.New(
 	"DES-CBC3-SHA",
 )
 
-// ValidECDHCurves contains a list of all ecdh curves supported in MeshConfig.TlsDefaults.ecdhCurves
+// ValidSignatureAlgorithms contains the BoringSSL signature names accepted by Envoy's TlsParameters.
+// Source: envoy/extensions/transport_sockets/tls/v3/common.proto
+var ValidSignatureAlgorithms = sets.New(
+	"rsa_pkcs1_sha256",
+	"rsa_pkcs1_sha384",
+	"rsa_pkcs1_sha512",
+	"ecdsa_secp256r1_sha256",
+	"ecdsa_secp384r1_sha384",
+	"ecdsa_secp521r1_sha512",
+	"rsa_pss_rsae_sha256",
+	"rsa_pss_rsae_sha384",
+	"rsa_pss_rsae_sha512",
+	"ed25519",
+	"rsa_pkcs1_sha1",
+	"ecdsa_sha1",
+)
+
+// ValidECDHCurves contains a list of all ecdh curves supported in MeshConfig TLS settings.
 // Source:
 // https://github.com/google/boringssl/blob/58f3bc83230d2958bb9710bc910972c4f5d382dc/ssl/ssl_key_share.cc#L376-L385
 var ValidECDHCurves = sets.New(

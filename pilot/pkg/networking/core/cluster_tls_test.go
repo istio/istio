@@ -38,6 +38,7 @@ import (
 	authn_model "istio.io/istio/pilot/pkg/security/model"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/test/xdstest"
+	common_features "istio.io/istio/pkg/features"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -1944,6 +1945,76 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMeshMTLSTLSParameters(t *testing.T) {
+	for _, meshTLS := range []*meshconfig.MeshConfig_TLSConfig{
+		nil,
+		{},
+		{EcdhCurves: []string{}, SignatureAlgorithms: []string{}},
+		{
+			EcdhCurves:          []string{"P-384", "X25519", "P-256"},
+			SignatureAlgorithms: []string{"rsa_pss_rsae_sha384", "ecdsa_secp256r1_sha256"},
+		},
+	} {
+		for _, mode := range []networking.ClientTLSSettings_TLSmode{
+			networking.ClientTLSSettings_ISTIO_MUTUAL,
+			networking.ClientTLSSettings_SIMPLE,
+			networking.ClientTLSSettings_MUTUAL,
+		} {
+			defaults := &meshconfig.MeshConfig_TLSConfig{
+				EcdhCurves: []string{"P-256"},
+			}
+			opts := &buildClusterOpts{
+				mutable: newTestCluster(),
+				mesh: &meshconfig.MeshConfig{
+					MeshMTLS:    meshTLS,
+					TlsDefaults: defaults,
+				},
+			}
+			cb := NewClusterBuilder(newSidecarProxy(),
+				&model.PushRequest{Push: &model.PushContext{Mesh: opts.mesh}}, model.DisabledCache{})
+			ctx, err := cb.buildUpstreamClusterTLSContext(opts, &networking.ClientTLSSettings{
+				Mode:              mode,
+				ClientCertificate: "/cert.pem",
+				PrivateKey:        "/key.pem",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := meshTLS
+			if mode != networking.ClientTLSSettings_ISTIO_MUTUAL {
+				expected = defaults
+			}
+			params := ctx.CommonTlsContext.TlsParams
+			if len(expected.GetEcdhCurves()) != 0 || len(params.EcdhCurves) != 0 {
+				assert.Equal(t, params.EcdhCurves, expected.GetEcdhCurves())
+			}
+			if len(expected.GetSignatureAlgorithms()) != 0 || len(params.SignatureAlgorithms) != 0 {
+				assert.Equal(t, params.SignatureAlgorithms, expected.GetSignatureAlgorithms())
+			}
+		}
+	}
+}
+
+func TestMeshMTLSCompliance(t *testing.T) {
+	test.SetForTest(t, &common_features.CompliancePolicy, common_features.PQC)
+	opts := &buildClusterOpts{
+		mutable: newTestCluster(),
+		mesh: &meshconfig.MeshConfig{MeshMTLS: &meshconfig.MeshConfig_TLSConfig{
+			EcdhCurves: []string{"P-256", "X25519"},
+		}},
+	}
+	cb := NewClusterBuilder(newSidecarProxy(),
+		&model.PushRequest{Push: &model.PushContext{Mesh: opts.mesh}}, model.DisabledCache{})
+	ctx, err := cb.buildUpstreamClusterTLSContext(opts, &networking.ClientTLSSettings{
+		Mode: networking.ClientTLSSettings_ISTIO_MUTUAL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, ctx.CommonTlsContext.TlsParams.EcdhCurves, []string{"X25519MLKEM768"})
+	assert.Equal(t, ctx.CommonTlsContext.TlsParams.TlsMinimumProtocolVersion, tls.TlsParameters_TLSv1_3)
 }
 
 func TestGatewayBackendClientTLSContext(t *testing.T) {

@@ -1323,6 +1323,88 @@ func TestValidateMeshConfigDefaultInboundHTTPRetryPolicy(t *testing.T) {
 	}
 }
 
+func TestValidateMeshTLSConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		tls  *meshconfig.MeshConfig_TLSConfig
+		err  string
+		warn []string
+	}{
+		{name: "unset"},
+		{name: "empty", tls: &meshconfig.MeshConfig_TLSConfig{}},
+		{
+			name: "ordered curves and signatures",
+			tls: &meshconfig.MeshConfig_TLSConfig{
+				EcdhCurves:          []string{"P-384", "X25519", "P-256"},
+				SignatureAlgorithms: []string{"rsa_pss_rsae_sha384", "ecdsa_secp256r1_sha256"},
+			},
+		},
+		{
+			name: "unknown curve",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"invalid"}},
+			warn: []string{"detected unrecognized ECDH curves: [invalid]"},
+		},
+		{
+			name: "empty curve",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{""}},
+		},
+		{
+			name: "duplicate curves",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"P-256", "", "P-256", ""}},
+			warn: []string{"detected duplicate ECDH curves: [P-256]"},
+		},
+		{
+			name: "unknown and duplicate curves",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"invalid", "P-384", "invalid", "P-384"}},
+			warn: []string{
+				"detected unrecognized ECDH curves: [invalid]",
+				"detected duplicate ECDH curves: [P-384 invalid]",
+			},
+		},
+		{
+			name: "curve warnings and signature error",
+			tls: &meshconfig.MeshConfig_TLSConfig{
+				EcdhCurves:          []string{"invalid"},
+				SignatureAlgorithms: []string{"invalid"},
+			},
+			err:  "unrecognized signature algorithm",
+			warn: []string{"detected unrecognized ECDH curves: [invalid]"},
+		},
+		{
+			name: "unknown signature",
+			tls:  &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{"invalid"}},
+			err:  "unrecognized signature algorithm",
+		},
+		{
+			name: "empty signature",
+			tls:  &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{""}},
+			err:  "unrecognized signature algorithm",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			warn, err := ValidateMeshTLSConfig(&meshconfig.MeshConfig{MeshMTLS: tt.tls}).Unwrap()
+			if tt.err == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Fatalf("want error containing %q, got %v", tt.err, err)
+			}
+			if len(tt.warn) == 0 {
+				if warn != nil {
+					t.Fatalf("unexpected warning: %v", warn)
+				}
+			} else {
+				for _, want := range tt.warn {
+					if warn == nil || !strings.Contains(warn.Error(), want) {
+						t.Fatalf("want warning containing %q, got %v", want, warn)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestValidateMeshConfig(t *testing.T) {
 	if _, err := ValidateMeshConfig(&meshconfig.MeshConfig{}); err == nil {
 		t.Error("expected an error on an empty mesh config")
@@ -1346,7 +1428,7 @@ func TestValidateMeshConfig(t *testing.T) {
 			},
 		},
 		MeshMTLS: &meshconfig.MeshConfig_TLSConfig{
-			EcdhCurves: []string{"P-256"},
+			EcdhCurves: []string{"P-256", "P-256", "invalid", "", ""},
 		},
 		TlsDefaults: &meshconfig.MeshConfig_TLSConfig{
 			EcdhCurves: []string{"P-256", "P-256", "invalid"},
@@ -1376,7 +1458,6 @@ func TestValidateMeshConfig(t *testing.T) {
 			"trustDomainAliases[0]",
 			"trustDomainAliases[1]",
 			"trustDomainAliases[2]",
-			"mesh TLS does not support ECDH curves configuration",
 			"invalid default inbound http retry policy: \"not-a-policy\" is not a valid retryOn policy",
 		}
 		switch err := err.(type) {
@@ -1399,6 +1480,9 @@ func TestValidateMeshConfig(t *testing.T) {
 		t.Errorf("expected a warning on invalid proxy mesh config: %v", invalid)
 	} else {
 		wantWarnings := []string{
+			"detected unrecognized ECDH curves",
+			"detected duplicate ECDH curves",
+			"meshMTLS ecdhCurves and signatureAlgorithms are only supported by Envoy proxies",
 			"detected unrecognized ECDH curves",
 			"detected duplicate ECDH curves",
 			"perTryTimeout is ignored by the default inbound http retry policy",
