@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
@@ -351,10 +352,11 @@ func TestHandleStats_ProtobufEnvoyProtoApp(t *testing.T) {
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: strings.Split(appSrv.URL, ":")[2],
 		},
-		registry:        TestingRegistry(t),
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		registry:          TestingRegistry(t),
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
@@ -410,10 +412,11 @@ func TestHandleStats_ProtobufEnvoyTextApp(t *testing.T) {
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: strings.Split(appSrv.URL, ":")[2],
 		},
-		registry:        TestingRegistry(t),
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		registry:          TestingRegistry(t),
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
@@ -482,10 +485,11 @@ func TestHandleStats_ProtobufEnvoyOMApp_PreservesOMFields(t *testing.T) {
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: strings.Split(appSrv.URL, ":")[2],
 		},
-		registry:        TestingRegistry(t),
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		registry:          TestingRegistry(t),
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
@@ -809,10 +813,11 @@ func TestProtoPathBodyCap_SingleAppOverCap(t *testing.T) {
 		prometheus: &PrometheusScrapeConfiguration{
 			Port: strings.Split(appSrv.URL, ":")[2],
 		},
-		registry:        TestingRegistry(t),
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		maxAppBodyBytes: bodyCap,
+		registry:          TestingRegistry(t),
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		maxAppBodyBytes:   bodyCap,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
@@ -868,9 +873,10 @@ func TestScrapeMultipleAppsBodyCap_PerBodyFormats(t *testing.T) {
 				{Port: bigPort, Path: "/"},
 			},
 		},
-		registry:        TestingRegistry(t),
-		http:            &http.Client{},
-		maxAppBodyBytes: 1024, // smaller than bigBody (4KiB), larger than smallBody (256B)
+		registry:          TestingRegistry(t),
+		http:              &http.Client{},
+		maxAppBodyBytes:   1024, // smaller than bigBody (4KiB), larger than smallBody (256B)
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
@@ -930,10 +936,11 @@ func TestProtoPath_MixedMultiTarget(t *testing.T) {
 				{Port: strings.Split(textSrv.URL, ":")[2], Path: "/"},
 			},
 		},
-		registry:        TestingRegistry(t),
-		envoyStatsPort:  envoyPort,
-		http:            &http.Client{},
-		maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+		registry:          TestingRegistry(t),
+		envoyStatsPort:    envoyPort,
+		http:              &http.Client{},
+		maxAppBodyBytes:   defaultMaxAppMetricsBodyBytes,
+		appScrapeLogTimes: make(map[ScrapeTarget]time.Time),
 	}
 
 	req := &http.Request{Header: make(http.Header)}
