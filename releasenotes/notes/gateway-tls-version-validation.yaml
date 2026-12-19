@@ -1,0 +1,19 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue:
+- 63493
+releaseNotes:
+- |
+  **Fixed** `Gateway` validation accepting a server `tls.minProtocolVersion` greater than `tls.maxProtocolVersion`. The proxy
+  accepted the configuration, but no TLS version could be negotiated and every handshake on the listener failed.
+- |
+  **Added** a `Gateway` validation warning when `tls.cipherSuites` is set together with `tls.minProtocolVersion: TLSV1_3`.
+  Cipher suites only restrict TLS 1.2 and below, so the setting has no effect. The existing warning about missing cipher
+  suites for TLS versions below TLSV1_2 now also covers `tls.maxProtocolVersion`.
+upgradeNotes:
+- title: Gateway servers with minProtocolVersion greater than maxProtocolVersion are rejected
+  content: |
+    Creating or updating a `Gateway` whose server sets `tls.minProtocolVersion` above `tls.maxProtocolVersion` in `SIMPLE`,
+    `MUTUAL` or `OPTIONAL_MUTUAL` mode now fails validation. Such servers already failed every TLS handshake. Existing
+    resources are not modified.

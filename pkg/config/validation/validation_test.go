@@ -1182,6 +1182,73 @@ func TestValidateTlsOptions(t *testing.T) {
 			},
 			"", "",
 		},
+		{
+			"min protocol version above max protocol version",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_3,
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+			},
+			"minProtocolVersion TLSV1_3 must not be greater than maxProtocolVersion TLSV1_2", "",
+		},
+		{
+			"min protocol version equal to max protocol version",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_MUTUAL,
+				CredentialName:     "sds-name",
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+			},
+			"", "",
+		},
+		{
+			"only max protocol version set",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+			},
+			"", "",
+		},
+		{
+			"min above max is ignored in passthrough",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_PASSTHROUGH,
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_3,
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+			},
+			"", "",
+		},
+		{
+			"max protocol version below TLSV1_2 without cipher suites",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_1,
+			},
+			"", "TLS version below TLSV1_2 require setting compatible ciphers",
+		},
+		{
+			"cipher suites with TLSV1_3 minimum",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_3,
+				CipherSuites:       []string{"ECDHE-ECDSA-AES256-GCM-SHA384"},
+			},
+			"", "cipherSuites only apply to TLS 1.2 and below and are ignored when minProtocolVersion is TLSV1_3",
+		},
+		{
+			"cipher suites with TLSV1_2 minimum",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+				CipherSuites:       []string{"ECDHE-ECDSA-AES256-GCM-SHA384"},
+			},
+			"", "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
