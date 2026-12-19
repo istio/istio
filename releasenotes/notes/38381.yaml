@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 38381
+releaseNotes:
+- |
+  **Fixed** ServiceEntries with workload selectors losing endpoints when pods in different clusters
+  have the same name and namespace.
