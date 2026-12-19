@@ -39,6 +39,10 @@ const (
 	RetryTimeOut = 5 * time.Minute
 )
 
+// dumpTimeout bounds how long Dump waits for the state dump. Its requests to the cluster have no deadline, so one
+// that never returns would otherwise block the teardown of a failed test.
+var dumpTimeout = 2 * time.Minute
+
 func (i *istioImpl) Close() error {
 	t0 := time.Now()
 	scopes.Framework.Infof("=== BEGIN: Cleanup Istio [Suite=%s] ===", i.ctx.Settings().TestID)
@@ -124,6 +128,16 @@ func (i *istioImpl) Dump(ctx resource.Context) {
 		kube2.DumpPods(ctx, d, "kube-system", []string{})
 		return nil
 	})
+	done := make(chan struct{})
+	go func() {
+		_ = g.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(dumpTimeout):
+		scopes.Framework.Warnf("Dumping Istio Deployment State for %v did not finish in %v; not waiting for the rest", ctx.ID(), dumpTimeout)
+	}
 }
 
 func (i *istioImpl) cleanupCluster(c cluster.Cluster, errG *multierror.Group) {
