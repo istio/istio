@@ -1812,3 +1812,266 @@ func TestWaypointScopeFollowsAttachment(t *testing.T) {
 	assert.Equal(t, proxy.SidecarScope.GetService(second.Hostname) == nil, true)
 	assert.Equal(t, proxy.SidecarScope.GetService(first.Hostname) != nil, true)
 }
+
+func TestComputeProxyStateSidecarScopedReset(t *testing.T) {
+	sc := func(ns, name string, hosts ...string) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: name},
+			Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: hosts}}},
+		}
+	}
+
+	rootNS := "istio-system"
+	cg := core.NewConfigGenTest(t, core.TestOptions{
+		Configs: []config.Config{
+			sc(rootNS, "root-default", "./*"),
+			sc("ns-a", "sc-a", "./*"),
+		},
+	})
+	server := &DiscoveryServer{Env: cg.Env()}
+	push1 := cg.PushContext()
+
+	newProxy := func(typ model.NodeType, ns string) *model.Proxy {
+		p := &model.Proxy{
+			Type:            typ,
+			ConfigNamespace: ns,
+			Metadata:        &model.NodeMetadata{},
+			XdsNode:         &envoycore.Node{},
+			LastPushContext: push1,
+		}
+		server.computeProxyState(p, nil)
+		return p
+	}
+
+	sidecarA := newProxy(model.SidecarProxy, "ns-a")
+	sidecarB := newProxy(model.SidecarProxy, "ns-b")
+	sidecarRoot := newProxy(model.SidecarProxy, rootNS)
+	router := newProxy(model.Router, "ns-a")
+	waypoint := newProxy(model.Waypoint, "ns-a")
+
+	oldA, oldB, oldRoot := sidecarA.SidecarScope, sidecarB.SidecarScope, sidecarRoot.SidecarScope
+	oldRouter, oldWaypoint := router.SidecarScope, waypoint.SidecarScope
+
+	// Deleting ns-a/sc-a resets only SidecarProxy in ns-a; other namespaces, routers, and waypoints keep their scopes.
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "sc-a", "ns-a", nil))
+	deleteA := model.ConfigKey{Kind: kind.Sidecar, Namespace: "ns-a", Name: "sc-a"}
+	push2 := model.NewPushContext()
+	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(deleteA)})
+	reqA := &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(deleteA)}
+
+	for _, p := range []*model.Proxy{sidecarA, sidecarB, sidecarRoot, router, waypoint} {
+		server.computeProxyState(p, reqA)
+	}
+	assert.Equal(t, sidecarA.SidecarScope != oldA, true)
+	assert.Equal(t, sidecarA.PrevSidecarScope == oldA, true)
+	assert.Equal(t, sidecarA.SidecarScope.Name, "root-default")
+	_, needsPushA := DefaultProxyNeedsPush(sidecarA, reqA)
+	assert.Equal(t, needsPushA, true)
+
+	assert.Equal(t, sidecarB.SidecarScope == oldB, true)
+	assert.Equal(t, sidecarB.PrevSidecarScope == nil, true)
+	assert.Equal(t, sidecarRoot.SidecarScope == oldRoot, true)
+	assert.Equal(t, router.SidecarScope == oldRouter, true)
+	assert.Equal(t, router.PrevSidecarScope == nil, true)
+	assert.Equal(t, waypoint.SidecarScope == oldWaypoint, true)
+	assert.Equal(t, waypoint.PrevSidecarScope == nil, true)
+
+	// A selector-bearing Sidecar in rootNS resets only proxies in rootNS, not other namespaces.
+	rootSelected := config.Config{
+		Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: rootNS, Name: "root-selected"},
+		Spec: &networking.Sidecar{
+			WorkloadSelector: &networking.WorkloadSelector{Labels: map[string]string{"app": "foo"}},
+			Egress:           []*networking.IstioEgressListener{{Hosts: []string{"./*"}}},
+		},
+	}
+	_, err := cg.Env().ConfigStore.Create(rootSelected)
+	assert.NoError(t, err)
+	selKey := model.ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-selected"}
+	pushSel := model.NewPushContext()
+	pushSel.InitContext(cg.Env(), push2, &model.PushRequest{ConfigsUpdated: sets.New(selKey)})
+	reqSel := &model.PushRequest{Push: pushSel, ConfigsUpdated: sets.New(selKey)}
+
+	server.computeProxyState(sidecarB, reqSel)
+	server.computeProxyState(sidecarRoot, reqSel)
+	assert.Equal(t, sidecarB.SidecarScope == oldB, true)
+	assert.Equal(t, sidecarB.PrevSidecarScope == nil, true)
+	assert.Equal(t, sidecarRoot.PrevSidecarScope == oldRoot, true)
+
+	// Deleting root-default resets SidecarProxy in ns-b (not Router) and triggers push via PrevSidecarScope.
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "root-default", rootNS, nil))
+	deleteRoot := model.ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}
+	push3 := model.NewPushContext()
+	push3.InitContext(cg.Env(), pushSel, &model.PushRequest{ConfigsUpdated: sets.New(deleteRoot)})
+	reqRoot := &model.PushRequest{Push: push3, ConfigsUpdated: sets.New(deleteRoot)}
+
+	server.computeProxyState(sidecarB, reqRoot)
+	server.computeProxyState(router, reqRoot)
+	assert.Equal(t, sidecarB.SidecarScope != oldB, true)
+	assert.Equal(t, sidecarB.PrevSidecarScope == oldB, true)
+	_, needsPushB := DefaultProxyNeedsPush(sidecarB, reqRoot)
+	assert.Equal(t, needsPushB, true)
+	assert.Equal(t, router.SidecarScope == oldRouter, true)
+}
+
+func TestWaypointAndEastWestGatewaySkipSidecarUpdates(t *testing.T) {
+	cg := core.NewConfigGenTest(t, core.TestOptions{})
+	push := cg.PushContext()
+
+	waypoint := &model.Proxy{
+		Type:            model.Waypoint,
+		ConfigNamespace: "default",
+		Metadata:        &model.NodeMetadata{},
+	}
+	waypoint.SetSidecarScope(push)
+
+	eastWest := &model.Proxy{
+		Type:            model.Waypoint,
+		ConfigNamespace: "istio-system",
+		Metadata:        &model.NodeMetadata{},
+		Labels: map[string]string{
+			label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel,
+		},
+	}
+	eastWest.SetSidecarScope(push)
+
+	sidecarKey := model.ConfigKey{Kind: kind.Sidecar, Name: "sc", Namespace: "default"}
+	vsKey := model.ConfigKey{Kind: kind.VirtualService, Name: "vs", Namespace: "default"}
+
+	for _, tc := range []struct {
+		name       string
+		proxy      *model.Proxy
+		filterFlag bool
+	}{
+		{name: "waypoint/filter-on", proxy: waypoint, filterFlag: true},
+		{name: "waypoint/filter-off", proxy: waypoint, filterFlag: false},
+		{name: "east-west-gateway", proxy: eastWest, filterFlag: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.FilterWaypointConfig, tc.filterFlag)
+
+			_, needsPush := DefaultProxyNeedsPush(tc.proxy, &model.PushRequest{
+				Push:           push,
+				ConfigsUpdated: sets.New(sidecarKey),
+			})
+			assert.Equal(t, needsPush, false)
+
+			filtered, needsPush := DefaultProxyNeedsPush(tc.proxy, &model.PushRequest{
+				Push:           push,
+				ConfigsUpdated: sets.New(sidecarKey, vsKey),
+			})
+			assert.Equal(t, needsPush, true)
+			assert.Equal(t, filtered.ConfigsUpdated, sets.New(vsKey))
+
+			_, needsPush = DefaultProxyNeedsPush(tc.proxy, &model.PushRequest{
+				Push:           push,
+				ConfigsUpdated: sets.New(sidecarKey),
+				Forced:         true,
+			})
+			assert.Equal(t, needsPush, true)
+
+			_, needsPush = DefaultProxyNeedsPush(tc.proxy, &model.PushRequest{
+				Push: push,
+			})
+			assert.Equal(t, needsPush, true)
+		})
+	}
+}
+
+// A root default Sidecar deletion picked up by an unrelated push must still reset scopes built from it.
+func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
+	root := config.Config{
+		Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "istio-system", Name: "root-default"},
+		Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}},
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{root}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	push0 := cg.PushContext()
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: push0,
+	}
+	server.computeProxyState(p, nil)
+	assert.Equal(t, p.SidecarScope.Name, "root-default")
+
+	// Delete is visible in the store, but an unrelated EnvoyFilter push rebuilds the index first.
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "root-default", "istio-system", nil))
+	ef := model.ConfigKey{Kind: kind.EnvoyFilter, Namespace: "ns-x", Name: "ef"}
+	push1 := model.NewPushContext()
+	push1.InitContext(cg.Env(), push0, &model.PushRequest{ConfigsUpdated: sets.New(ef)})
+	server.computeProxyState(p, &model.PushRequest{Push: push1, ConfigsUpdated: sets.New(ef)})
+
+	// Now the delete event is processed.
+	del := model.ConfigKey{Kind: kind.Sidecar, Namespace: "istio-system", Name: "root-default"}
+	push2 := model.NewPushContext()
+	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(del)})
+	server.computeProxyState(p, &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(del)})
+
+	assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
+}
+
+// Former consumers of a root default Sidecar are pushed when it stops applying to them, but not on later edits.
+func TestComputeProxyStateFormerRootSidecarConsumers(t *testing.T) {
+	root := func(selector string) config.Config {
+		spec := &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}}
+		if selector != "" {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: map[string]string{"app": selector}}
+		}
+		return config.Config{Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "istio-system", Name: "root"}, Spec: spec}
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{root("")}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: cg.PushContext(),
+	}
+	server.computeProxyState(p, nil)
+	assert.Equal(t, p.SidecarScope.Name, "root")
+
+	key := model.ConfigKey{Kind: kind.Sidecar, Namespace: "istio-system", Name: "root"}
+	for _, tc := range []struct {
+		selector  string
+		needsPush bool
+	}{
+		{selector: "foo", needsPush: true},
+		{selector: "bar", needsPush: false},
+	} {
+		_, err := cg.Env().ConfigStore.Update(root(tc.selector))
+		assert.NoError(t, err)
+		push := model.NewPushContext()
+		push.InitContext(cg.Env(), p.LastPushContext, &model.PushRequest{ConfigsUpdated: sets.New(key)})
+		req := &model.PushRequest{Push: push, ConfigsUpdated: sets.New(key)}
+		server.computeProxyState(p, req)
+		_, needsPush := DefaultProxyNeedsPush(p, req)
+		assert.Equal(t, needsPush, tc.needsPush)
+		assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
+	}
+}
+
+func TestScopeSidecarUpdatesDisabled(t *testing.T) {
+	test.SetForTest(t, &features.ScopeSidecarUpdates, false)
+	sc := func(ns, name string) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: name},
+			Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}},
+		}
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{sc("ns-a", "sc-a"), sc("ns-b", "sc-b")}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	push1 := cg.PushContext()
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: push1,
+	}
+	server.computeProxyState(p, nil)
+	old := p.SidecarScope
+
+	// A Sidecar change in another namespace rebuilds every scope and resets every sidecar proxy.
+	key := model.ConfigKey{Kind: kind.Sidecar, Namespace: "ns-a", Name: "sc-a"}
+	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "sc-a", "ns-a", nil))
+	push2 := model.NewPushContext()
+	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(key)})
+	server.computeProxyState(p, &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(key)})
+	assert.Equal(t, p.SidecarScope != old, true)
+	assert.Equal(t, p.PrevSidecarScope == old, true)
+	assert.Equal(t, p.SidecarScope.Name, "sc-b")
+}

@@ -17,10 +17,12 @@ package model
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"sort"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -47,6 +49,7 @@ import (
 	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/config/visibility"
@@ -2338,7 +2341,7 @@ func TestInitPushContext(t *testing.T) {
 
 	for _, sidecars := range old.sidecarIndex.sidecarsByNamespace {
 		for _, sidecar := range sidecars {
-			sidecar.initFunc()
+			sidecar.initialize(old)
 		}
 	}
 
@@ -2353,7 +2356,7 @@ func TestInitPushContext(t *testing.T) {
 
 	for _, sidecars := range newPush.sidecarIndex.sidecarsByNamespace {
 		for _, sidecar := range sidecars {
-			sidecar.initFunc()
+			sidecar.initialize(newPush)
 		}
 	}
 
@@ -2367,7 +2370,7 @@ func TestInitPushContext(t *testing.T) {
 			AuthenticationPolicies{}, AuthorizationPolicies{}, NetworkManager{}, sidecarIndex{}, Telemetries{}, ProxyConfigs{}, ConsolidatedDestRule{},
 			ClusterLocalHosts{}),
 		// These are not feasible/worth comparing
-		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, func() {}),
+		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}),
 		cmpopts.IgnoreUnexported(IstioEndpoint{}),
 		cmpopts.IgnoreFields(PushContext{}, "seq"),
 		cmpopts.IgnoreInterfaces(struct{ mesh.Holder }{}),
@@ -2516,8 +2519,8 @@ func TestGatewaySpecificSidecarScopeReuse(t *testing.T) {
 		{kind.Gateway, false},
 		{kind.Secret, false},
 		{kind.AuthorizationPolicy, false},
-		// Sidecar changes rebuild the sidecar index, and the gateway scopes with it.
-		{kind.Sidecar, true},
+		{kind.Sidecar, false},
+		{kind.DestinationRule, true},
 	} {
 		t.Run(tt.changedKind.String(), func(t *testing.T) {
 			old := NewPushContext()
@@ -2565,6 +2568,192 @@ func TestGatewaySpecificSidecarScopeReuse(t *testing.T) {
 			}
 			assert.Equal(t, len(current.sidecarIndex.sidecarsForGatewaysByGatewayScope), 4)
 			assert.Equal(t, len(old.sidecarIndex.sidecarsForGatewaysByGatewayScope), 4)
+		})
+	}
+}
+
+func TestIncrementalSidecarScopeUpdate(t *testing.T) {
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	env := NewEnvironment()
+	env.ConfigStore = store
+	env.ServiceDiscovery = &localServiceDiscovery{}
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	env.Init()
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go store.Run(stop)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+
+	sc := func(ns, name string, selector map[string]string, hosts ...string) config.Config {
+		spec := &networking.Sidecar{
+			Egress: []*networking.IstioEgressListener{{Hosts: hosts}},
+		}
+		if selector != nil {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: selector}
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: name},
+			Spec: spec,
+		}
+	}
+
+	rootNS := env.Mesh().RootNamespace
+	_, err := store.Create(sc(rootNS, "root-default", nil, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc(rootNS, "root-app", map[string]string{"app": "root"}, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc("ns-a", "sc-a1", map[string]string{"app": "a1"}, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc("ns-a", "sc-a2", map[string]string{"app": "a2"}, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc("ns-b", "sc-b", nil, "./*"))
+	assert.NoError(t, err)
+
+	push1 := NewPushContext()
+	push1.InitContext(env, nil, nil)
+
+	proxyA1 := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns-a", Labels: map[string]string{"app": "a1"}}
+	proxyA2 := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns-a", Labels: map[string]string{"app": "a2"}}
+	proxyB := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns-b"}
+	proxyC := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns-c"}
+	gateway := &Proxy{Type: Router, ConfigNamespace: "ns-a"}
+
+	scopeA1 := push1.getSidecarScope(proxyA1, proxyA1.Labels)
+	scopeA2 := push1.getSidecarScope(proxyA2, proxyA2.Labels)
+	scopeB := push1.getSidecarScope(proxyB, nil)
+	scopeC := push1.getSidecarScope(proxyC, nil)
+	scopeGW := push1.getSidecarScope(gateway, nil)
+	assert.Equal(t, scopeC.Name, "root-default")
+	assert.Equal(t, push1.IsRootDefaultSidecar(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}), true)
+	assert.Equal(t, push1.IsRootDefaultSidecar(ConfigKey{Kind: kind.EnvoyFilter, Namespace: rootNS, Name: "root-default"}), false)
+
+	// Update sc-a1 in ns-a: only sc-a1 is rebuilt; sc-a2, ns-b, root fallback, and gateway scopes are reused.
+	_, err = store.Update(sc("ns-a", "sc-a1", map[string]string{"app": "a1"}, "*/*"))
+	assert.NoError(t, err)
+	push2 := NewPushContext()
+	push2.InitContext(env, push1, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-a", Name: "sc-a1"}),
+	})
+	assert.Equal(t, push2.getSidecarScope(proxyA1, proxyA1.Labels) != scopeA1, true)
+	assert.Equal(t, push2.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
+	assert.Equal(t, push2.getSidecarScope(proxyB, nil) == scopeB, true)
+	assert.Equal(t, push2.getSidecarScope(proxyC, nil) == scopeC, true)
+	assert.Equal(t, push2.getSidecarScope(gateway, nil) == scopeGW, true)
+
+	// Delete the last Sidecar in ns-b: ns-b falls back to root-default while other scopes stay reused.
+	assert.NoError(t, store.Delete(gvk.Sidecar, "sc-b", "ns-b", nil))
+	push3 := NewPushContext()
+	push3.InitContext(env, push2, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-b", Name: "sc-b"}),
+	})
+	assert.Equal(t, push3.getSidecarScope(proxyB, nil).Name, "root-default")
+	assert.Equal(t, push3.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
+	assert.Equal(t, push3.getSidecarScope(proxyC, nil) == scopeC, true)
+	assert.Equal(t, push3.getSidecarScope(gateway, nil) == scopeGW, true)
+
+	// Updating a workload-selected Sidecar in root namespace preserves meshRootSidecarsByNamespace.
+	_, err = store.Update(sc(rootNS, "root-app", map[string]string{"app": "root"}, "*/*"))
+	assert.NoError(t, err)
+	push4 := NewPushContext()
+	push4.InitContext(env, push3, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-app"}),
+	})
+	assert.Equal(t, push4.getSidecarScope(proxyC, nil) == scopeC, true)
+	assert.Equal(t, push4.getSidecarScope(gateway, nil) == scopeGW, true)
+
+	// Deleting root-default clears meshRootSidecarConfig and meshRootSidecarsByNamespace.
+	assert.NoError(t, store.Delete(gvk.Sidecar, "root-default", rootNS, nil))
+	push5 := NewPushContext()
+	push5.InitContext(env, push4, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}),
+	})
+	assert.Equal(t, push5.sidecarIndex.meshRootSidecarConfig == nil, true)
+	assert.Equal(t, push5.getSidecarScope(proxyC, nil).Name, defaultSidecar)
+	assert.Equal(t, push5.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
+	assert.Equal(t, push5.getSidecarScope(gateway, nil) == scopeGW, true)
+
+	// Creating the first selectorless root Sidecar overrides cached defaultSidecarsByNamespace entries.
+	_, err = store.Create(sc(rootNS, "root-default", nil, "./*"))
+	assert.NoError(t, err)
+	push6 := NewPushContext()
+	push6.InitContext(env, push5, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: rootNS, Name: "root-default"}),
+	})
+	assert.Equal(t, push6.sidecarIndex.meshRootSidecarConfig != nil, true)
+	assert.Equal(t, push6.getSidecarScope(proxyC, nil).Name, "root-default")
+	assert.Equal(t, push6.getSidecarScope(proxyA2, proxyA2.Labels) == scopeA2, true)
+	assert.Equal(t, push6.getSidecarScope(gateway, nil) == scopeGW, true)
+}
+
+func BenchmarkInitContextSidecarUpdate(b *testing.B) {
+	for _, numNS := range []int{100, 500} {
+		b.Run(fmt.Sprintf("namespaces=%d", numNS), func(b *testing.B) {
+			stop := test.NewStop(b)
+			store := NewFakeStore()
+			env := NewEnvironment()
+			env.ConfigStore = store
+			services := make([]*Service, 0, numNS*5)
+			proxies := make([]*Proxy, 0, numNS)
+			for i := range numNS {
+				ns := fmt.Sprintf("ns-%d", i)
+				proxies = append(proxies, &Proxy{Type: SidecarProxy, ConfigNamespace: ns})
+				for j := range 5 {
+					services = append(services, &Service{
+						Hostname: host.Name(fmt.Sprintf("svc-%d.%s.svc.cluster.local", j, ns)),
+						Attributes: ServiceAttributes{
+							Name:      fmt.Sprintf("svc-%d", j),
+							Namespace: ns,
+						},
+						Ports: PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+					})
+				}
+				_, err := store.Create(config.Config{
+					Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: ns, Name: "default"},
+					Spec: &networking.Sidecar{
+						Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}},
+					},
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			env.ServiceDiscovery = &localServiceDiscovery{services: services}
+			env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+			env.Init()
+			env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+			go store.Run(stop)
+			go env.VirtualServiceController.Run(stop)
+			kube.WaitForCacheSync("bench", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+
+			basePush := NewPushContext()
+			basePush.InitContext(env, nil, nil)
+			for _, p := range proxies {
+				basePush.getSidecarScope(p, nil)
+			}
+
+			req := &PushRequest{
+				ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-0", Name: "default"}),
+			}
+
+			b.Run("InitContext", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					ps := NewPushContext()
+					ps.InitContext(env, basePush, req)
+				}
+			})
+
+			b.Run("InitContext+ResolveScopes", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					ps := NewPushContext()
+					ps.InitContext(env, basePush, req)
+					for _, p := range proxies {
+						ps.getSidecarScope(p, nil)
+					}
+				}
+			})
 		})
 	}
 }
@@ -4864,4 +5053,107 @@ func TestReferencedDestinationsMatchesWildcardHosts(t *testing.T) {
 	assert.Equal(t, ps.ReferencedDestinations("b.team-a.svc.cluster.local"), sets.New("wild"))
 	assert.Equal(t, ps.ReferencedDestinations("c.team-c.svc.cluster.local"), sets.String(nil))
 	assert.Equal(t, idx.referencedDestinations["a.team-a.svc.cluster.local"], sets.New("exact"))
+}
+
+// Unresolved scopes reused by incremental Sidecar updates must not keep the PushContext that created them alive.
+func TestIncrementalSidecarScopeUpdateReleasesOldPushContexts(t *testing.T) {
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	env := NewEnvironment()
+	env.ConfigStore = store
+	env.ServiceDiscovery = &localServiceDiscovery{}
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	env.Init()
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go store.Run(stop)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+	sc := func(name string, hosts ...string) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "ns-" + name, Name: name},
+			Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: hosts}}},
+		}
+	}
+	for _, n := range []string{"a", "b"} {
+		if _, err := store.Create(sc(n, "./*")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := NewPushContext()
+	push.InitContext(env, nil, nil)
+	var refs []weak.Pointer[PushContext]
+	for i := range 100 {
+		refs = append(refs, weak.Make(push))
+		n := []string{"a", "b"}[i%2]
+		hosts := []string{"./*", "*/*"}[i%2]
+		if _, err := store.Update(sc(n, hosts)); err != nil {
+			t.Fatal(err)
+		}
+		next := NewPushContext()
+		next.InitContext(env, push, &PushRequest{ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns-" + n, Name: n})})
+		push = next
+	}
+	//revive:disable-next-line:call-to-gc Collect unreachable PushContexts so weak pointers to them are cleared
+	runtime.GC()
+	retained := 0
+	for _, r := range refs[1:] {
+		if r.Value() != nil {
+			retained++
+		}
+	}
+	runtime.KeepAlive(push)
+	assert.Equal(t, retained, 0)
+}
+
+// A reused scope must not keep a stale spec when the store already has a newer one whose event is pending,
+// since ordering uses the stored spec and matching uses the scope's spec.
+func TestIncrementalSidecarScopeUpdateStaleUnchangedSidecar(t *testing.T) {
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	env := NewEnvironment()
+	env.ConfigStore = store
+	env.ServiceDiscovery = &localServiceDiscovery{}
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	env.Init()
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go store.Run(stop)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+
+	now := time.Now()
+	sc := func(name string, created time.Time, selector map[string]string, hosts ...string) config.Config {
+		spec := &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: hosts}}}
+		if selector != nil {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: selector}
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "ns", Name: name, CreationTimestamp: created},
+			Spec: spec,
+		}
+	}
+	_, err := store.Create(sc("b", now, nil, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Create(sc("a", now.Add(time.Minute), map[string]string{"app": "foo"}, "./*"))
+	assert.NoError(t, err)
+	push1 := NewPushContext()
+	push1.InitContext(env, nil, nil)
+	foo := &Proxy{Type: SidecarProxy, ConfigNamespace: "ns", Labels: map[string]string{"app": "foo"}}
+	assert.Equal(t, push1.getSidecarScope(foo, foo.Labels).Name, "a")
+
+	// Both updates are in the store, but only a's event is in this push.
+	_, err = store.Update(sc("b", now, map[string]string{"app": "bar"}, "./*"))
+	assert.NoError(t, err)
+	_, err = store.Update(sc("a", now.Add(time.Minute), map[string]string{"app": "foo"}, "*/*"))
+	assert.NoError(t, err)
+	push2 := NewPushContext()
+	push2.InitContext(env, push1, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "a"}),
+	})
+	assert.Equal(t, push2.getSidecarScope(foo, foo.Labels).Name, "a")
+
+	push3 := NewPushContext()
+	push3.InitContext(env, push2, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "b"}),
+	})
+	assert.Equal(t, push3.getSidecarScope(foo, foo.Labels).Name, "a")
 }

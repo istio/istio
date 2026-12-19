@@ -355,6 +355,11 @@ var (
 	EnableLazySidecarEvaluation = env.Register("ENABLE_LAZY_SIDECAR_EVALUATION", true,
 		"If enabled, pilot will only compute sidecar resources when actually used").Get()
 
+	ScopeSidecarUpdates = env.Register("PILOT_SCOPE_SIDECAR_UPDATES", true,
+		"If enabled, a push that only changes Sidecar resources rebuilds the sidecar scopes of the affected "+
+			"namespaces and resets the scopes of only the affected sidecar proxies. "+
+			"If disabled, every Sidecar change rebuilds all sidecar scopes and resets the scopes of all proxies.").Get()
+
 	// EnableCACRL ToDo (nilekh): remove this feature flag once it's stable
 	EnableCACRL = env.Register(
 		"PILOT_ENABLE_CA_CRL",
