@@ -652,3 +652,42 @@ func TestFilterALPNProtocols(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterECDHCurves(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       []string
+		expected []string
+	}{
+		{
+			name:     "empty",
+			in:       nil,
+			expected: nil,
+		},
+		{
+			name:     "valid curves Envoy recognizes",
+			in:       []string{"P-256", "P-384", "P-521", "X25519", "X25519MLKEM768", "MLKEM1024"},
+			expected: []string{"P-256", "P-384", "P-521", "X25519", "X25519MLKEM768", "MLKEM1024"},
+		},
+		{
+			name:     "curves Envoy rejects are dropped",
+			in:       []string{"P-224", "X25519", "X25519Kyber768Draft00"},
+			expected: []string{"X25519"},
+		},
+		{
+			name:     "duplicates and empty are dropped, order is kept",
+			in:       []string{"X25519MLKEM768", "", "P-256", "X25519MLKEM768"},
+			expected: []string{"X25519MLKEM768", "P-256"},
+		},
+		{
+			name:     "all invalid",
+			in:       []string{"P-224", "X25519Kyber768Draft00"},
+			expected: []string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, security.FilterECDHCurves(tc.in), tc.expected)
+		})
+	}
+}
