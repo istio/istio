@@ -167,6 +167,9 @@ type WorkloadServiceInstance struct {
 	Service     *model.Service       `json:"service,omitempty"`
 	ServicePort *model.Port          `json:"servicePort,omitempty"`
 	Endpoint    *model.IstioEndpoint `json:"endpoint,omitempty"`
+
+	// The exact key in AllWorkloads; empty for inline ServiceEntry endpoints.
+	workloadKey string
 }
 
 func (wsi *WorkloadServiceInstance) ResourceName() string {
@@ -187,6 +190,7 @@ func (wsi *WorkloadServiceInstance) EqualsIgnoringService(other *WorkloadService
 		return true
 	}
 	return wsi.UID == other.UID &&
+		wsi.workloadKey == other.workloadKey &&
 		wsi.ServicePort.Equals(other.ServicePort) &&
 		wsi.Endpoint.Equals(other.Endpoint)
 }
@@ -534,10 +538,7 @@ func (s *Controller) pushProxyUpdates(events []krt.Event[*WorkloadServiceInstanc
 			push(oldKey)
 			push(newKey)
 		case controllers.EventDelete:
-			// Instance UIDs start with the workload kind, namespace, and name.
-			kind, _, _ := strings.Cut(si.UID, "/")
-			namespacedName := si.Namespace + "/" + si.Name
-			if s.outputs.AllWorkloads.GetKey(kind+"/"+namespacedName) == nil {
+			if si.workloadKey == "" || s.outputs.AllWorkloads.GetKey(si.workloadKey) == nil {
 				// this workload no longer exists, we don't need to update any proxy
 				continue
 			}

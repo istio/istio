@@ -1153,6 +1153,12 @@ func TestConvertWorkloadEntryToServiceInstances(t *testing.T) {
 
 			if tt.wle.Locality != "" || tt.clusterID != "" || tt.wle.Network != "" {
 				for _, serviceInstance := range tt.out {
+					if tt.clusterID != "" {
+						// Cluster identity changes the internal instance key, not the rendered endpoint.
+						workloadUID := model.WorkloadEntryKind.String() + "/" + tt.se.Namespace + "/" + tt.se.Name + "/" + tt.clusterID.String()
+						serviceInstance.UID = workloadServiceInstanceUID(
+							workloadServiceInstanceUIDPrefix(workloadUID, serviceInstance.Service), serviceInstance.ServicePort)
+					}
 					serviceInstance.Endpoint.Locality = model.Locality{
 						Label:     tt.wle.Locality,
 						ClusterID: tt.clusterID,

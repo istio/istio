@@ -934,13 +934,13 @@ func TestMergeServiceInstancesPrefersPods(t *testing.T) {
 		Namespace: "selector",
 		Name:      "z-pod",
 		Kind:      model.PodKind,
-		Endpoint:  &model.IstioEndpoint{Addresses: []string{"2.2.2.2"}},
+		Endpoint:  &model.IstioEndpoint{Addresses: []string{"2.2.2.2"}, Locality: model.Locality{ClusterID: "z-cluster"}},
 	}
 	we := &model.WorkloadInstance{
 		Namespace: "selector",
 		Name:      "a-workload-entry",
 		Kind:      model.WorkloadEntryKind,
-		Endpoint:  &model.IstioEndpoint{Addresses: []string{"3.3.3.3"}},
+		Endpoint:  &model.IstioEndpoint{Addresses: []string{"3.3.3.3"}, Locality: model.Locality{ClusterID: "a-cluster"}},
 	}
 	instances := append(convertWorkloadInstanceToInstances(we, service), convertWorkloadInstanceToInstances(pod, service)...)
 	merged, _ := mergeServiceInstances(instances)
@@ -2298,6 +2298,42 @@ func TestServiceEntrySameNamedPodsInDifferentClusters(t *testing.T) {
 	expectAddresses("2.2.2.2")
 }
 
+func TestServiceEntrySameNamedWorkloadEntriesInDifferentClusters(t *testing.T) {
+	store, sd, _ := initServiceDiscoveryWithOpts(t, false, WithClusterID("local"))
+	remoteStore, remote, _ := initServiceDiscoveryWithOpts(t, true, WithClusterID("remote"))
+	remote.AppendWorkloadHandler(sd.WorkloadInstanceHandler)
+
+	createConfigs([]*config.Config{selector}, store, t)
+	svc := convertServices(*selector, nil, false)[0]
+	expectAddresses := func(want ...string) {
+		t.Helper()
+		assert.EventuallyEqual(t, func() []string {
+			index := sd.XdsUpdater.(*xdsfake.Updater).Delegate.(*model.FakeEndpointIndexUpdater).Index
+			endpoints := GetEndpointsForPort(svc, index, svc.Ports[0].Port)
+			return slices.Sort(slices.Map(endpoints, func(ep *model.IstioEndpoint) string {
+				return ep.FirstAddressOrNil()
+			}))
+		}, want)
+	}
+	entry := func(address string) *config.Config {
+		return createWorkloadEntry("shared-vm", selector.Namespace, &networking.WorkloadEntry{
+			Address: address,
+			Labels:  map[string]string{"app": "wle"},
+		})
+	}
+	local := entry("2.2.2.2")
+	remoteEntry := entry("3.3.3.3")
+	createConfigs([]*config.Config{local}, store, t)
+	expectAddresses("2.2.2.2")
+	createConfigs([]*config.Config{remoteEntry}, remoteStore, t)
+	expectAddresses("2.2.2.2", "3.3.3.3")
+	remoteEntry = entry("3.3.3.4")
+	createConfigs([]*config.Config{remoteEntry}, remoteStore, t)
+	expectAddresses("2.2.2.2", "3.3.3.4")
+	assert.NoError(t, remoteStore.Delete(gvk.WorkloadEntry, remoteEntry.Name, remoteEntry.Namespace, nil))
+	expectAddresses("2.2.2.2")
+}
+
 // A pod reaches this registry only after its proxy connected and snapshotted ServiceTargets from an
 // empty membership. Nothing else recomputes that snapshot, so the registry must push the pod's own
 // proxy once the pod starts backing a ServiceEntry.
@@ -2391,7 +2427,7 @@ func TestWorkloadEntryEndpointPushesProxyOnce(t *testing.T) {
 // select must push that workload's own proxy, so it drops the stale ServiceTarget - the same as
 // if the workload had been relabeled out from under the (unchanged) service.
 func TestServiceEntrySelectorChangeForcesProxyPush(t *testing.T) {
-	store, sd, events := initServiceDiscovery(t)
+	store, sd, events := initServiceDiscoveryWithOpts(t, false, WithClusterID("cluster-1"))
 
 	createConfigs([]*config.Config{selector}, store, t)
 	expectEvents(t, events,
