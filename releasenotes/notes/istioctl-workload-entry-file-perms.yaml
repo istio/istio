@@ -5,8 +5,8 @@ releaseNotes:
   - |
     **Fixed** `istioctl experimental workload entry configure` creating its output directory with mode `0744`
     and every generated file, including the `istio-token` service account token, with mode `0744`, leaving the
-    token readable by any local user. The bundle is now owner-only (`0700` for the directory, `0600` for the
-    files), the same mode the CNI installer uses for its own token-bearing kubeconfig. The files are written
+    token readable by any local user. The files are now written with mode `0600`, and the output directory is
+    created with mode `0700` when it doesn't exist yet. The files are written
     atomically so the mode is also applied when the command is re-run over an existing bundle to refresh the
     token.
   - |
