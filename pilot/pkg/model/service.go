@@ -114,6 +114,13 @@ type Service struct {
 	AutoAllocatedIPv4Address string `json:"autoAllocatedIPv4Address,omitempty"`
 	AutoAllocatedIPv6Address string `json:"autoAllocatedIPv6Address,omitempty"`
 
+	// CrossFamilyAddress is a stand-in address for a Kubernetes Service, in the IP family that the Service has no
+	// ClusterIP in anywhere in the mesh. It lets single-stack proxies of that family resolve and reach the
+	// Service. It is only set on the Services held by a PushContext, and only when
+	// PILOT_ENABLE_CROSS_FAMILY_SERVICE_ADDRESS is enabled; see allocateCrossFamilyAddresses.
+	// Do not access directly. Use GetAddressForProxy
+	CrossFamilyAddress string `json:"crossFamilyAddress,omitempty"`
+
 	// Resolution indicates how the service instances need to be resolved before routing
 	// traffic. Most services in the service registry will use static load balancing wherein
 	// the proxy will decide the service instance that will receive the traffic. Service entries
@@ -2007,6 +2014,11 @@ func (s *Service) GetAddressForProxy(node *Proxy) string {
 		}
 	}
 
+	// The default address may be a ClusterIP from another cluster in an IP family this proxy cannot use.
+	if address := s.crossFamilyFallbackForProxy(node); address != "" {
+		return address
+	}
+
 	// fallback to the default address
 	// TODO: this maybe not right, as the default address may not be the right ip family. We need to come up with a good solution.
 	return s.DefaultAddress
@@ -2105,6 +2117,11 @@ func (s *Service) getAllAddressesForProxy(node *Proxy) []string {
 			); len(filtered) > 0 {
 				return filtered
 			}
+			// The remote ClusterIP is in the wrong IP family for this proxy. Use an address in the
+			// proxy's family if there is one.
+			if address := s.crossFamilyFallbackForProxy(node); address != "" {
+				return []string{address}
+			}
 			return nil
 		}
 		return []string{a}
@@ -2162,7 +2179,8 @@ func (s *Service) Equals(other *Service) bool {
 		return true
 	}
 	eql := s.DefaultAddress == other.DefaultAddress && s.AutoAllocatedIPv4Address == other.AutoAllocatedIPv4Address &&
-		s.AutoAllocatedIPv6Address == other.AutoAllocatedIPv6Address && s.Hostname == other.Hostname &&
+		s.AutoAllocatedIPv6Address == other.AutoAllocatedIPv6Address && s.CrossFamilyAddress == other.CrossFamilyAddress &&
+		s.Hostname == other.Hostname &&
 		s.Resolution == other.Resolution && s.MeshExternal == other.MeshExternal
 	if !eql {
 		return false

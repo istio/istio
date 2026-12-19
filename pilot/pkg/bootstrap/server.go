@@ -1241,6 +1241,12 @@ func (s *Server) initControllers(args *PilotArgs) error {
 		s.initIPAutoallocateController(args)
 	}
 
+	if features.EnableCrossFamilyServiceAddress {
+		if err := model.ValidateCrossFamilyAddressPrefixes(); err != nil {
+			return err
+		}
+	}
+
 	s.initKubeOptions(args)
 
 	if err := s.initConfigController(args); err != nil {
