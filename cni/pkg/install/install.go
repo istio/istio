@@ -551,7 +551,7 @@ func isMultusWrapperConfig(path string) bool {
 		return false
 	}
 	conf, err := util.ReadCNIConfigMap(path)
-	return err == nil && conf["type"] == "multus-shim"
+	return err == nil && (conf["type"] == "multus-shim" || conf["type"] == "multus")
 }
 
 // pluginEqual reports whether two decoded CNI plugin maps are equivalent,
