@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -82,6 +83,7 @@ type mockAuthenticator struct {
 	identities     []string
 	kubernetesInfo security.KubernetesInfo
 	errMsg         string
+	err            error
 }
 
 func (authn *mockAuthenticator) AuthenticatorType() string {
@@ -89,6 +91,9 @@ func (authn *mockAuthenticator) AuthenticatorType() string {
 }
 
 func (authn *mockAuthenticator) Authenticate(_ security.AuthContext) (*security.Caller, error) {
+	if authn.err != nil {
+		return nil, authn.err
+	}
 	if len(authn.errMsg) > 0 {
 		return nil, fmt.Errorf("%v", authn.errMsg)
 	}
@@ -719,8 +724,57 @@ func TestServerInitializesCountersAtZero(t *testing.T) {
 
 	mt.Assert(csrCounts.Name(), nil, monitortest.AtLeast(0))
 	mt.Assert(authnErrorCounts.Name(), nil, monitortest.AtLeast(0))
+	mt.Assert(authnBackendErrorCounts.Name(), nil, monitortest.AtLeast(0))
 	mt.Assert(successCounts.Name(), nil, monitortest.AtLeast(0))
 	for _, errType := range []string{"CA_NOT_READY", "CSR_ERROR", "TTL_ERROR", "CERT_GEN_ERROR"} {
 		mt.Assert(certSignErrorCounts.Name(), map[string]string{"error": errType}, monitortest.AtLeast(0))
 	}
+}
+
+func TestCreateCertificateAuthBackendVsClientError(t *testing.T) {
+	ctx := peer.NewContext(context.Background(), &peer.Peer{
+		Addr:     &net.IPAddr{IP: net.IPv4(192, 168, 1, 1)},
+		AuthInfo: credentials.TLSInfo{},
+	})
+
+	t.Run("backend auth error returns Unavailable and increments backend counter", func(t *testing.T) {
+		mt := monitortest.New(t)
+		server := &Server{
+			ca: &mockca.FakeCA{
+				SignedCert:    []byte(testCert),
+				KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+			},
+			Authenticators: []security.Authenticator{
+				&mockAuthenticator{err: fmt.Errorf("tokenreview failed: %w", security.ErrAuthBackend)},
+			},
+			monitoring: newMonitoringMetrics(),
+		}
+
+		_, err := server.CreateCertificate(ctx, &pb.IstioCertificateRequest{Csr: "foo"})
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("got code %v, want %v", status.Code(err), codes.Unavailable)
+		}
+		mt.Assert(authnBackendErrorCounts.Name(), nil, monitortest.Exactly(1))
+	})
+
+	t.Run("client auth error returns Unauthenticated and increments authn counter", func(t *testing.T) {
+		mt := monitortest.New(t)
+		server := &Server{
+			ca: &mockca.FakeCA{
+				SignedCert:    []byte(testCert),
+				KeyCertBundle: util.NewKeyCertBundleFromPem(nil, nil, []byte(testCertChain), []byte(testRootCert), nil),
+			},
+			Authenticators: []security.Authenticator{
+				&mockAuthenticator{err: errors.New("token expired")},
+			},
+			monitoring: newMonitoringMetrics(),
+		}
+
+		_, err := server.CreateCertificate(ctx, &pb.IstioCertificateRequest{Csr: "foo"})
+		if status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("got code %v, want %v", status.Code(err), codes.Unauthenticated)
+		}
+		mt.Assert(authnErrorCounts.Name(), nil, monitortest.Exactly(1))
+		mt.Assert(authnBackendErrorCounts.Name(), nil, monitortest.Exactly(0))
+	})
 }

@@ -17,6 +17,7 @@ package security
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -399,11 +400,16 @@ type Authenticator interface {
 	AuthenticatorType() string
 }
 
+// ErrAuthBackend indicates authentication failed because of an infrastructure or backend error
+// (such as an unreachable Kubernetes TokenReview API) rather than invalid caller credentials.
+var ErrAuthBackend = errors.New("authentication backend failure")
+
 // authenticationManager orchestrates all authenticators to perform authentication.
 type authenticationManager struct {
 	Authenticators []Authenticator
 	// authFailMsgs contains list of messages that authenticator wants to record - mainly used for logging.
 	authFailMsgs []string
+	backendErr   bool
 }
 
 // Authenticate loops through all the configured Authenticators and returns if one of the authenticator succeeds.
@@ -414,6 +420,9 @@ func (am *authenticationManager) authenticate(ctx context.Context) *Caller {
 		if u != nil && len(u.Identities) > 0 && err == nil {
 			securityLog.Debugf("Authentication successful through auth source %v", u.AuthSource)
 			return u
+		}
+		if errors.Is(err, ErrAuthBackend) {
+			am.backendErr = true
 		}
 		am.authFailMsgs = append(am.authFailMsgs, fmt.Sprintf("Authenticator %s: %v", authn.AuthenticatorType(), err))
 	}
