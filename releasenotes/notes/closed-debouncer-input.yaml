@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+- |
+  **Fixed** the configuration analysis debouncer continuing to process zero-value
+  events after its input channel was closed.
