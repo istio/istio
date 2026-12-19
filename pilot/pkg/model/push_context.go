@@ -1206,8 +1206,6 @@ func (ps *PushContext) getSidecarScope(proxy *Proxy, workloadLabels labels.Insta
 }
 
 func (ps *PushContext) doGetSidecarScope(proxy *Proxy, workloadLabels labels.Instance) *SidecarScope {
-	// TODO: logic to merge multiple sidecar resources
-	// Currently we assume that there will be only one sidecar config for a namespace.
 	sidecars, hasSidecar := ps.sidecarIndex.sidecarsByNamespace[proxy.ConfigNamespace]
 	switch proxy.Type {
 	case Router, Waypoint:
@@ -1218,26 +1216,10 @@ func (ps *PushContext) doGetSidecarScope(proxy *Proxy, workloadLabels labels.Ins
 	case SidecarProxy:
 		if hasSidecar {
 			for _, wrapper := range sidecars {
-				if wrapper.Sidecar != nil {
-					sidecar := wrapper.Sidecar
-					// if there is no workload selector, the config applies to all workloads
-					// if there is a workload selector, check for matching workload labels
-					if sidecar.GetWorkloadSelector() != nil {
-						workloadSelector := labels.Instance(sidecar.GetWorkloadSelector().GetLabels())
-						// exclude workload selector that not match
-						if !workloadSelector.SubsetOf(workloadLabels) {
-							continue
-						}
-					}
-
-					// it is guaranteed sidecars with selectors are put in front
-					// and the sidecars are sorted by creation timestamp,
-					// return exact/wildcard matching one directly
+				// Workload selectors precede namespace defaults. An empty selector matches all workloads.
+				if wrapper.workloadSelector.SubsetOf(workloadLabels) {
 					return wrapper
 				}
-
-				// this happens at last, it is the default sidecar scope
-				return wrapper
 			}
 		}
 		ps.sidecarIndex.derivedSidecarMutex.Lock()
@@ -2038,46 +2020,38 @@ func (ps *PushContext) initSidecarScopes(env *Environment) {
 			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
 		}
 	}
-	for _, sidecarConfig := range rawSidecarConfigs {
-		sidecar := sidecarConfig.Spec.(*networking.Sidecar)
-		// sidecars without selector placed behind
-		if sidecar.WorkloadSelector == nil {
-			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
+	// Only the first selectorless Sidecar in each namespace can win. Keep the
+	// original defaults so each workload can resolve all three levels together.
+	defaults := make(map[string]*config.Config)
+	for i := range rawSidecarConfigs {
+		cfg := &rawSidecarConfigs[i]
+		if cfg.Spec.(*networking.Sidecar).WorkloadSelector != nil || defaults[cfg.Namespace] != nil {
+			continue
 		}
+		defaults[cfg.Namespace] = cfg
+		sidecarConfigs = append(sidecarConfigs, *cfg)
 	}
 
-	// Hold reference root namespace's sidecar config
-	// Root namespace can have only one sidecar config object
-	// Currently we expect that it has no workloadSelectors
-	var rootNSConfig *config.Config
-	for i, sidecarConfig := range sidecarConfigs {
-		if sidecarConfig.Namespace == ps.Mesh.RootNamespace &&
-			sidecarConfig.Spec.(*networking.Sidecar).WorkloadSelector == nil {
-			rootNSConfig = &sidecarConfigs[i]
-			break
-		}
-	}
-	ps.sidecarIndex.meshRootSidecarConfig = rootNSConfig
-
+	ps.sidecarIndex.meshRootSidecarConfig = defaults[ps.Mesh.RootNamespace]
 	ps.sidecarIndex.sidecarsByNamespace = make(map[string][]*SidecarScope)
-	ps.convertSidecarScopes(sidecarConfigs)
+	ps.convertSidecarScopes(sidecarConfigs, defaults)
 }
 
-func (ps *PushContext) convertSidecarScopes(sidecarConfigs []config.Config) {
+func (ps *PushContext) convertSidecarScopes(sidecarConfigs []config.Config, defaults map[string]*config.Config) {
 	if len(sidecarConfigs) == 0 {
 		return
 	}
 	if features.ConvertSidecarScopeConcurrency > 1 {
-		ps.concurrentConvertToSidecarScope(sidecarConfigs)
+		ps.concurrentConvertToSidecarScope(sidecarConfigs, defaults)
 	} else {
 		for _, sidecarConfig := range sidecarConfigs {
 			ps.sidecarIndex.sidecarsByNamespace[sidecarConfig.Namespace] = append(ps.sidecarIndex.sidecarsByNamespace[sidecarConfig.Namespace],
-				convertToSidecarScope(ps, &sidecarConfig, sidecarConfig.Namespace))
+				ps.scopeForSidecar(&sidecarConfig, defaults[sidecarConfig.Namespace]))
 		}
 	}
 }
 
-func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.Config) {
+func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.Config, defaults map[string]*config.Config) {
 	type taskItem struct {
 		idx int
 		cfg config.Config
@@ -2087,18 +2061,16 @@ func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.C
 	taskItems := make(chan taskItem)
 	sidecarScopes := make([]*SidecarScope, len(sidecarConfigs))
 	for i := 0; i < features.ConvertSidecarScopeConcurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				item, ok := <-taskItems
 				if !ok {
 					break
 				}
-				sc := convertToSidecarScope(ps, &item.cfg, item.cfg.Namespace)
+				sc := ps.scopeForSidecar(&item.cfg, defaults[item.cfg.Namespace])
 				sidecarScopes[item.idx] = sc
 			}
-		}()
+		})
 	}
 
 	// note: sidecarScopes order matters and needs to be kept in the same order as sidecarConfigs.

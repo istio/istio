@@ -1,0 +1,310 @@
+# Each level contains the spec of one Sidecar, in descending priority.
+- name: merge compatible hosts and keep the highest priority protocol per direction
+  workload:
+    workloadSelector:
+      labels:
+        app: reviews
+    ingress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: app
+        defaultEndpoint: 127.0.0.1:8080
+    egress:
+      - port:
+          number: 8080
+          protocol: TCP
+          name: app
+        hosts:
+          - "payments/*"
+  namespace:
+    ingress:
+      - port:
+          number: 8080
+          protocol: TCP
+          name: app
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+    egress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: app
+        hosts:
+          - "catalog/*"
+  mesh:
+    egress:
+      - port:
+          number: 8080
+          protocol: TCP
+          name: app
+        hosts:
+          - "root/*"
+  expected:
+    ingress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: app
+        defaultEndpoint: 127.0.0.1:8080
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+    egress:
+      - port:
+          number: 8080
+          protocol: TCP
+          name: app
+        hosts:
+          - "payments/*"
+          - "root/*"
+
+- name: deduplicate catch-all hosts and place the catch-all after explicit ports
+  workload:
+    egress:
+      - hosts:
+          - "./*"
+  namespace:
+    egress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+        hosts:
+          - "metrics/*"
+      - hosts:
+          - "ns/*"
+          - "./*"
+  mesh:
+    egress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+        captureMode: NONE
+        hosts:
+          - "ignored/*"
+      - hosts:
+          - "./*"
+          - "mesh/*"
+          - "ns/*"
+  expected:
+    egress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+        hosts:
+          - "metrics/*"
+      - hosts:
+          - "./*"
+          - "ns/*"
+          - "mesh/*"
+
+- name: merge Unix domain socket listeners by path
+  workload:
+    egress:
+      - bind: unix:///a
+        port:
+          number: 0
+          protocol: HTTP
+          name: app
+        hosts:
+          - "a/*"
+  namespace:
+    egress:
+      - bind: unix:///a
+        port:
+          number: 0
+          protocol: HTTP
+          name: app
+        hosts:
+          - "b/*"
+      - bind: unix:///b
+        port:
+          number: 0
+          protocol: HTTP
+          name: app
+        hosts:
+          - "c/*"
+  expected:
+    egress:
+      - bind: unix:///a
+        port:
+          number: 0
+          protocol: HTTP
+          name: app
+        hosts:
+          - "a/*"
+          - "b/*"
+      - bind: unix:///b
+        port:
+          number: 0
+          protocol: HTTP
+          name: app
+        hosts:
+          - "c/*"
+
+- name: override the TCP limit and inherit the HTTP limit and mesh policy
+  workload:
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 20
+  namespace:
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        http1MaxPendingRequests: 50
+  mesh:
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+  expected:
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 20
+      http:
+        http1MaxPendingRequests: 50
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+
+- name: workload HTTP upgrade overrides inherited client protocol
+  workload:
+    inboundConnectionPool:
+      http:
+        h2UpgradePolicy: UPGRADE
+  namespace:
+    inboundConnectionPool:
+      http:
+        useClientProtocol: true
+        maxRetries: 3
+  expected:
+    inboundConnectionPool:
+      http:
+        h2UpgradePolicy: UPGRADE
+        maxRetries: 3
+
+- name: workload client protocol overrides inherited HTTP upgrade
+  workload:
+    inboundConnectionPool:
+      http:
+        useClientProtocol: true
+  namespace:
+    inboundConnectionPool:
+      http:
+        h2UpgradePolicy: UPGRADE
+        maxRetries: 3
+  expected:
+    inboundConnectionPool:
+      http:
+        useClientProtocol: true
+        maxRetries: 3
+
+- name: inherit an omitted egress proxy
+  workload:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: mesh-proxy.istio-system.svc.cluster.local
+        port:
+          number: 8080
+        subset: v1
+  expected:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: mesh-proxy.istio-system.svc.cluster.local
+        port:
+          number: 8080
+        subset: v1
+
+- name: replacing the egress proxy drops its inherited subset
+  workload:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: workload-proxy.reviews.svc.cluster.local
+        port:
+          number: 9090
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: mesh-proxy.istio-system.svc.cluster.local
+        port:
+          number: 8080
+        subset: v1
+  expected:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: workload-proxy.reviews.svc.cluster.local
+        port:
+          number: 9090
+
+- name: replacing the egress proxy on the same host can drop the subset
+  workload:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080
+        subset: v1
+  expected:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080
+
+- name: registry only clears the inherited proxy
+  namespace:
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080
+  expected:
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+
+- name: workload ALLOW_ANY inherits the mesh proxy across namespace REGISTRY_ONLY
+  workload:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+  namespace:
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080
+  expected:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.example.com
+        port:
+          number: 8080

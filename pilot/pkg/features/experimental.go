@@ -191,6 +191,9 @@ var (
 		"If enabled (default), starts a leader election client and gains leadership before executing controllers. "+
 			"If false, it assumes that only one instance of istiod is running and skips leader election.").Get()
 
+	SidecarMergeStrategy = env.Register("PILOT_SIDECAR_MERGE_STRATEGY", "Disabled",
+		"Set to Merge to combine matching workload, namespace and mesh Sidecars. Disabled selects a single Sidecar.").Get()
+
 	EnableSidecarServiceInboundListenerMerge = env.Register(
 		"PILOT_ALLOW_SIDECAR_SERVICE_INBOUND_LISTENER_MERGE",
 		false,
@@ -256,3 +259,8 @@ var (
 		"If enabled, verify the backend certificate against validation.hostname for BackendTLSPolicy and XBackend when no subjectAltNames are specified.",
 	).Get()
 )
+
+// SidecarMergeEnabled preserves single-resource selection for unknown strategies.
+func SidecarMergeEnabled() bool {
+	return SidecarMergeStrategy == "Merge"
+}
