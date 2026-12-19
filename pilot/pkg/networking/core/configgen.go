@@ -65,7 +65,8 @@ type ConfigGenerator interface {
 }
 
 type ConfigGeneratorImpl struct {
-	Cache model.XdsCache
+	Cache         model.XdsCache
+	EndpointIndex *model.EndpointIndex
 }
 
 func NewConfigGenerator(cache model.XdsCache) *ConfigGeneratorImpl {

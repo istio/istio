@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+- |
+  **Fixed** `ALLOW_ANY_DYNAMIC_DNS` failing to route calls through the Dynamic Forward Proxy to Kubernetes
+  services in multicluster meshes. These hosts resolved to the service ClusterIP, which only routes to local
+  cluster pods. With `ISTIO_META_DELTA_NDS` enabled on Delta ADS streams, NDS now resolves hosts that can be
+  routed via the Dynamic Forward Proxy to routable pod IPs on the proxy's network across all clusters.

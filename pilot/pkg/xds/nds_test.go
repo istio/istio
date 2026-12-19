@@ -26,10 +26,13 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/anypb"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	meshconfig "istio.io/api/mesh/v1alpha1"
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdspkg "istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
@@ -37,9 +40,13 @@ import (
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
+	"istio.io/istio/pkg/config/mesh"
+	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
+	"istio.io/istio/pkg/config/visibility"
 	dnsProto "istio.io/istio/pkg/dns/proto"
+	"istio.io/istio/pkg/network"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/retry"
@@ -177,6 +184,261 @@ func pushServiceEntryKey(s *xds.FakeDiscoveryServer, hostname, namespace string)
 		ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: hostname, Namespace: namespace}),
 		Reason:         model.NewReasonStats(model.ServiceUpdate),
 	})
+}
+
+func dynamicDNSMeshConfig() *meshconfig.MeshConfig {
+	m := mesh.DefaultMeshConfig()
+	m.OutboundTrafficPolicy.Mode = meshconfig.MeshConfig_OutboundTrafficPolicy_ALLOW_ANY_DYNAMIC_DNS
+	return m
+}
+
+func TestNDSDeltaOutOfScopePodIPs(t *testing.T) {
+	test.SetForTest(t, &features.EnableEDSDebounce, false)
+	service := func(name, ns, address string) *model.Service {
+		return &model.Service{
+			Hostname:       host.Name(name + "." + ns + ".svc.cluster.local"),
+			DefaultAddress: address,
+			Ports:          model.PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+			Resolution:     model.ClientSideLB,
+			Attributes: model.ServiceAttributes{
+				Name: name, Namespace: ns, ServiceRegistry: provider.Kubernetes,
+			},
+		}
+	}
+	local := service("local", "default", "10.96.0.1")
+	localWithoutVIP := service("local-without-vip", "default", constants.UnspecifiedIP)
+	remote := service("remote", "other", "10.96.0.2")
+	private := service("private", "other", "10.96.0.3")
+	private.Attributes.ExportTo = sets.New(visibility.Private)
+	headless := service("db", "other", constants.UnspecifiedIP)
+	headless.Resolution = model.Passthrough
+	headless.Attributes.PublishNotReadyAddresses = true
+	external := service("external", "other", "10.96.0.4")
+	external.Attributes.ServiceRegistry = provider.External
+	allowAny := ndsSidecar("regular", &networking.IstioEgressListener{Hosts: []string{"default/*"}})
+	allowAny.Spec.(*networking.Sidecar).OutboundTrafficPolicy = &networking.OutboundTrafficPolicy{Mode: networking.OutboundTrafficPolicy_ALLOW_ANY}
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		MeshConfig: dynamicDNSMeshConfig(),
+		Services:   []*model.Service{local, localWithoutVIP, remote, private, headless, external},
+		Configs:    []config.Config{ndsSidecar("default", &networking.IstioEgressListener{Hosts: []string{"./*"}}), allowAny},
+	})
+	localShard := model.ShardKey{Cluster: "local", Provider: provider.Kubernetes}
+	remoteShard := model.ShardKey{Cluster: "remote", Provider: provider.Kubernetes}
+	endpoint := func(nw network.ID, status model.HealthStatus, addresses ...string) *model.IstioEndpoint {
+		return &model.IstioEndpoint{
+			Addresses: addresses, Network: nw, HealthStatus: status, ServicePortName: "http", EndpointPort: 8080,
+		}
+	}
+	ready := endpoint("shared", model.Healthy, "10.0.0.2", "2001:db8::2", "invalid-address")
+	remoteReady := endpoint("shared", model.Healthy, "10.0.0.3")
+	cacheEndpoints := func(svc *model.Service, shard model.ShardKey, endpoints ...*model.IstioEndpoint) {
+		s.Discovery.EDSCacheUpdate(shard, svc.Hostname.String(), svc.Attributes.Namespace, endpoints)
+	}
+	cacheEndpoints(local, localShard, ready)
+	// An imported service without a DNS record is still in scope and must not fall back to pod IPs.
+	cacheEndpoints(localWithoutVIP, localShard, ready)
+	cacheEndpoints(private, remoteShard, remoteReady)
+	cacheEndpoints(remote, localShard, ready, endpoint("shared", model.UnHealthy, "10.0.0.4"))
+	cacheEndpoints(remote, remoteShard, remoteReady, endpoint("shared", model.Healthy, "10.0.0.2"), endpoint("isolated", model.Healthy, "10.0.0.5"))
+	dbEndpoint := endpoint("shared", model.UnHealthy, "10.0.0.6")
+	dbEndpoint.HostName, dbEndpoint.SubDomain = "db-0", "db"
+	cacheEndpoints(headless, remoteShard, dbEndpoint)
+	// ServiceEntry endpoints are not routable pods.
+	cacheEndpoints(external, localShard, ready)
+
+	metadata := deltaNDSMetadata
+	metadata.Network, metadata.ClusterID = "shared", "local"
+	ads := s.ConnectDeltaADS().WithType(v3.NameTableType).WithMetadata(metadata)
+	initial := ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
+	want := map[string][]string{
+		local.Hostname.String():    {"10.96.0.1"},
+		remote.Hostname.String():   {"10.0.0.2", "10.0.0.3", "2001:db8::2"},
+		headless.Hostname.String(): {"10.0.0.6"},
+	}
+	if diff := cmp.Diff(want, deltaNDSIPs(t, initial)); diff != "" {
+		t.Fatalf("unexpected initial NDS resources (-want +got):\n%s", diff)
+	}
+	for _, resource := range initial.Resources {
+		if resource.Name == headless.Hostname.String() {
+			info := ndsTable(t, resource.Resource).GetTable()["db-0.db.other.svc.cluster.local"]
+			if !slices.Equal(info.GetIps(), []string{"10.0.0.6"}) || !slices.Contains(info.GetAliases(), "db-0.db.other") {
+				t.Fatalf("unexpected headless entry: %v", info)
+			}
+		}
+	}
+	legacy := s.ConnectADS().WithType(v3.NameTableType)
+	legacyResponse := legacy.RequestResponseAck(t, &discovery.DiscoveryRequest{Node: &core.Node{Id: legacy.ID, Metadata: metadata.ToStruct()}})
+	if table := ndsTable(t, legacyResponse.Resources[0]).GetTable(); len(table) != 1 || table[local.Hostname.String()] == nil {
+		t.Fatalf("unexpected legacy NDS table: %v", table)
+	}
+
+	regular := s.ConnectDeltaADS().WithType(v3.NameTableType).WithMetadata(metadata).
+		WithID("sidecar~1.1.1.2~test.regular~regular.svc.cluster.local")
+	if diff := cmp.Diff(map[string][]string{local.Hostname.String(): {"10.96.0.1"}},
+		deltaNDSIPs(t, regular.RequestResponseAck(&discovery.DeltaDiscoveryRequest{}))); diff != "" {
+		t.Fatalf("unexpected NDS resources in ALLOW_ANY mode (-want +got):\n%s", diff)
+	}
+
+	ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{TypeUrl: v3.ClusterType})
+	ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{TypeUrl: v3.ListenerType})
+	ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{TypeUrl: v3.EndpointType, ResourceNamesSubscribe: []string{"outbound|80||" + local.Hostname.String()}})
+	ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{TypeUrl: v3.RouteType, ResourceNamesSubscribe: []string{"80"}})
+	push := s.PushContext()
+	s.Discovery.EDSUpdate(localShard, remote.Hostname.String(), "other", nil)
+	response := ads.ExpectResponse()
+	if diff := cmp.Diff(map[string][]string{remote.Hostname.String(): {"10.0.0.2", "10.0.0.3"}}, deltaNDSIPs(t, response)); diff != "" {
+		t.Fatalf("unexpected incremental NDS resources (-want +got):\n%s", diff)
+	}
+	if s.PushContext() != push {
+		t.Fatal("expected the non-debounced endpoint update to reuse the push context")
+	}
+	ads.ExpectNoResponse()
+	legacy.ExpectNoResponse(t)
+
+	s.Discovery.EDSUpdate(remoteShard, remote.Hostname.String(), "other", nil)
+	response = ads.ExpectResponse()
+	if response.TypeUrl != v3.NameTableType || len(response.Resources) != 0 || !slices.Equal(response.RemovedResources, []string{remote.Hostname.String()}) {
+		t.Fatalf("expected removal of %s, got %v", remote.Hostname, response)
+	}
+	ads.ExpectNoResponse()
+
+	s.Discovery.EDSUpdate(remoteShard, remote.Hostname.String(), "other", []*model.IstioEndpoint{remoteReady})
+	if diff := cmp.Diff(map[string][]string{remote.Hostname.String(): {"10.0.0.3"}}, deltaNDSIPs(t, ads.ExpectResponse())); diff != "" {
+		t.Fatalf("unexpected NDS resources after restoring an endpoint (-want +got):\n%s", diff)
+	}
+	ads.ExpectNoResponse()
+}
+
+func TestNDSDeltaRouteDestinationEndpointRemoval(t *testing.T) {
+	test.SetForTest(t, &features.EnableEDSDebounce, false)
+	const hostname = "backend.other.svc.cluster.local"
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		MeshConfig: dynamicDNSMeshConfig(),
+		Services: []*model.Service{{
+			Hostname:       hostname,
+			DefaultAddress: "10.96.0.2",
+			Ports:          model.PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+			Resolution:     model.ClientSideLB,
+			Attributes:     model.ServiceAttributes{Name: "backend", Namespace: "other", ServiceRegistry: provider.Kubernetes},
+		}},
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata: {name: sidecar, namespace: default}
+spec:
+  egress: [{hosts: ["./*"]}]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata: {name: route, namespace: default}
+spec:
+  hosts: [route.example.com]
+  http:
+  - route:
+    - destination:
+        host: backend.other.svc.cluster.local
+        port: {number: 80}
+`,
+	})
+	shard := model.ShardKey{Cluster: "local", Provider: provider.Kubernetes}
+	endpoint := &model.IstioEndpoint{
+		Addresses: []string{"10.0.0.2"}, HealthStatus: model.Healthy, ServicePortName: "http", EndpointPort: 80,
+	}
+	s.Discovery.EDSCacheUpdate(shard, hostname, "other", []*model.IstioEndpoint{endpoint})
+
+	ads := s.ConnectDeltaADS().WithType(v3.NameTableType).WithMetadata(deltaNDSMetadata)
+	initial := ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
+	if diff := cmp.Diff(map[string][]string{hostname: {"10.0.0.2"}}, deltaNDSIPs(t, initial)); diff != "" {
+		t.Fatalf("unexpected initial NDS resources (-want +got):\n%s", diff)
+	}
+
+	s.Discovery.EDSUpdate(shard, hostname, "other", nil)
+	response := ads.ExpectResponse()
+	if response.TypeUrl != v3.NameTableType || len(response.Resources) != 0 || !slices.Equal(response.RemovedResources, []string{hostname}) {
+		t.Fatalf("expected NDS removal of %s, got %v", hostname, response)
+	}
+}
+
+func TestNDSDeltaOutOfScopeServiceLifecycle(t *testing.T) {
+	const (
+		hostname  = "remote.other.svc.cluster.local"
+		serviceIP = "10.96.0.2"
+		podIP     = "10.0.0.2"
+	)
+	objects := fmt.Sprintf(`
+apiVersion: v1
+kind: Service
+metadata: {name: remote, namespace: other}
+spec:
+  clusterIP: %s
+  ports: [{name: http, port: 80}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: remote
+  namespace: other
+  labels: {kubernetes.io/service-name: remote}
+addressType: IPv4
+ports: [{name: http, port: 80}]
+endpoints:
+- addresses: [%s]
+  conditions: {ready: true}
+`, serviceIP, podIP)
+	sidecar := func(inScope bool) config.Config {
+		hosts := []string{"./*"}
+		if inScope {
+			hosts = append(hosts, "other/*")
+		}
+		return ndsSidecar("default", &networking.IstioEgressListener{Hosts: hosts})
+	}
+	for _, tt := range []struct {
+		name          string
+		inScope       bool
+		deleteService bool
+		initialIP     string
+		updatedIP     string
+	}{
+		{name: "delete out of scope", deleteService: true, initialIP: podIP},
+		{name: "move into scope", initialIP: podIP, updatedIP: serviceIP},
+		{name: "move out of scope", inScope: true, initialIP: serviceIP, updatedIP: podIP},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+				MeshConfig:             dynamicDNSMeshConfig(),
+				Configs:                []config.Config{sidecar(tt.inScope)},
+				KubernetesObjectString: objects,
+			})
+			s.EnsureSynced(t)
+			ads := s.ConnectDeltaADS().WithType(v3.NameTableType).WithMetadata(deltaNDSMetadata)
+			initial := ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
+			if diff := cmp.Diff(map[string][]string{hostname: {tt.initialIP}}, deltaNDSIPs(t, initial)); diff != "" {
+				t.Fatalf("unexpected initial NDS resources (-want +got):\n%s", diff)
+			}
+
+			if tt.deleteService {
+				if err := s.KubeClient().Kube().CoreV1().Services("other").Delete(t.Context(), "remote", metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				response := ads.ExpectResponse()
+				if len(response.Resources) != 0 || !slices.Equal(response.RemovedResources, []string{hostname}) {
+					t.Fatalf("expected removal of %s, got %v", hostname, response)
+				}
+				return
+			}
+
+			if _, err := s.Store().Update(sidecar(!tt.inScope)); err != nil {
+				t.Fatal(err)
+			}
+			response := ads.ExpectResponse()
+			if len(response.RemovedResources) != 0 {
+				t.Fatalf("expected the hostname to be updated, got removals %v", response.RemovedResources)
+			}
+			if diff := cmp.Diff(map[string][]string{hostname: {tt.updatedIP}}, deltaNDSIPs(t, response)); diff != "" {
+				t.Fatalf("unexpected NDS resources after scope change (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestNDSDeltaWireFormat(t *testing.T) {

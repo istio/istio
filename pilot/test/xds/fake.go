@@ -278,7 +278,9 @@ func NewFakeDiscoveryServer(t test.Failer, opts FakeOptions) *FakeDiscoveryServe
 		t.Fatal(err)
 	}
 
-	bootstrap.InitGenerators(s, core.NewConfigGenerator(s.Cache), "istio-system", "", nil)
+	configGen := core.NewConfigGenerator(s.Cache)
+	configGen.EndpointIndex = s.Env.EndpointIndex
+	bootstrap.InitGenerators(s, configGen, "istio-system", "", nil)
 	s.Generators[v3.SecretType] = xds.NewSecretGen(creds, s.Cache, opts.DefaultClusterName, nil)
 	s.Generators[v3.ExtensionConfigurationType].(*xds.EcdsGenerator).SetCredController(creds)
 
