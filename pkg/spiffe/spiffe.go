@@ -110,6 +110,11 @@ func MustGenSpiffeURI(meshCfg *meshconfig.MeshConfig, ns, serviceAccount string)
 	return uri
 }
 
+// MeshTrustDomain returns the sanitized trust domain of meshCfg. This is the same trust domain MustGenSpiffeURI uses.
+func MeshTrustDomain(meshCfg *meshconfig.MeshConfig) string {
+	return sanitizeTrustDomain(meshCfg.GetTrustDomain())
+}
+
 // MustGenSpiffeURIForTrustDomain returns the formatted uri(SPIFFE format for now) for the certificate and logs if there was an error.
 func MustGenSpiffeURIForTrustDomain(td, ns, serviceAccount string) string {
 	uri, err := genSpiffeURI(td, ns, serviceAccount)

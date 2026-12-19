@@ -1692,16 +1692,34 @@ func TestDefaultAllowWaypointPolicy(t *testing.T) {
 	// while the Waypoint is in testNS, the policies live in the Pods' namespaces
 	policyName := "ns1/istio_allow_waypoint_" + testNS + "_" + "waypoint-ns"
 
+	// with extended SPIFFE IDs the policy matches the trust domain prefix plus namespace/service account
+	extendedMatch := []string{
+		"prefix:cluster.local/",
+		"sa:ns1/namespace-wide",
+		"sa:ns1/waypoint-sa",
+	}
 	cases := []struct {
-		name         string
-		multicluster bool
+		name          string
+		multicluster  bool
+		exactSpiffeID bool
+		want          []string
 	}{
 		{
 			name: "base",
+			want: extendedMatch,
 		},
 		{
 			name:         "multicluster (enabled but unused)",
 			multicluster: true,
+			want:         extendedMatch,
+		},
+		{
+			name:          "extended SPIFFE IDs disabled",
+			exactSpiffeID: true,
+			want: []string{
+				"exact:cluster.local/ns/ns1/sa/namespace-wide",
+				"exact:cluster.local/ns/ns1/sa/waypoint-sa",
+			},
 		},
 	}
 
@@ -1709,6 +1727,9 @@ func TestDefaultAllowWaypointPolicy(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if c.multicluster {
 				test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+			}
+			if c.exactSpiffeID {
+				test.SetForTest(t, &features.EnableExtendedSpiffeIDs, false)
 			}
 			s := newAmbientTestServerWithFlags(t, testC, testNW, FeatureFlags{
 				DefaultAllowFromWaypoint:              true,
@@ -1723,13 +1744,16 @@ func TestDefaultAllowWaypointPolicy(t *testing.T) {
 						return nil
 					}
 					match := waypointPolicy.Authorization.GetGroups()[0].GetRules()[0].GetMatches()[0]
-					return slices.Map(match.Principals, func(sm *security.StringMatch) string {
-						return sm.GetExact()
+					out := slices.Map(match.Principals, func(sm *security.StringMatch) string {
+						if sm.GetPrefix() != "" {
+							return "prefix:" + sm.GetPrefix()
+						}
+						return "exact:" + sm.GetExact()
 					})
-				}, []string{
-					"cluster.local/ns/ns1/sa/namespace-wide",
-					"cluster.local/ns/ns1/sa/waypoint-sa",
-				})
+					return append(out, slices.Map(match.ServiceAccounts, func(sa *security.ServiceAccountMatch) string {
+						return "sa:" + sa.Namespace + "/" + sa.ServiceAccount
+					})...)
+				}, c.want)
 			})
 
 			t.Run("attach policy to workload", func(t *testing.T) {
