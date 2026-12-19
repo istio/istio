@@ -15,6 +15,7 @@
 package model
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ import (
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/monitoring"
 	"istio.io/istio/pkg/ptr"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -40,6 +42,23 @@ type ServerPort struct {
 	Protocol string
 	// The bind server specified on this port.
 	Bind string
+}
+
+// BindAddresses returns the primary and any additional addresses used by the gateway listener.
+func (p ServerPort) BindAddresses(mode IPMode) []string {
+	if p.Bind != "" {
+		if ip, err := netip.ParseAddr(p.Bind); err == nil {
+			return []string{ip.String()}
+		}
+		return []string{p.Bind}
+	}
+	if mode == IPv6 {
+		return []string{constants.UnspecifiedIPv6}
+	}
+	if mode == Dual && features.EnableDualStack {
+		return []string{constants.UnspecifiedIP, constants.UnspecifiedIPv6}
+	}
+	return []string{constants.UnspecifiedIP}
 }
 
 // MergedServers describes set of servers defined in all gateways per port.
@@ -207,12 +226,21 @@ const DisableGatewayPortTranslationLabel = "experimental.istio.io/disable-gatewa
 // - If servers have different bind addresses, they can coexist as separate listeners
 // - TLS and non-TLS servers can coexist on the same port with different bind addresses
 func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContext) *MergedGateway {
-	gatewayPorts := sets.New[uint32]()
-	nonPlainTextGatewayPortsBindMap := map[uint32]sets.String{}
+	type bindPort struct {
+		bind string
+		port uint32
+	}
+	// An implicit dual-stack bind can claim two sockets. Check them all before recording either.
+	type listenerServer struct {
+		port ServerPort
+		tls  bool
+	}
+	listenersByAddress := make(map[bindPort]listenerServer)
+	tlsHostsByAddress := make(map[bindPort]sets.String)
+	ipMode := proxy.GetIPMode()
 	mergedServers := make(map[ServerPort]*MergedServers)
 	mergedQUICServers := make(map[ServerPort]*MergedServers)
 	serverPorts := make([]ServerPort, 0)
-	plainTextServers := make(map[uint32]ServerPort)
 	serversByRouteName := make(map[string][]*networking.Server)
 	tlsServerInfo := make(map[*networking.Server]*TLSServerInfo)
 	gatewayNameForServer := make(map[*networking.Server]string)
@@ -220,7 +248,6 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 	verifiedCertificateReferences := sets.New[string]()
 	backendClientCredential := selectGatewayBackendClientCredential(gateways, proxy)
 	http3AdvertisingRoutes := sets.New[string]()
-	tlsHostsByPort := map[uint32]map[string]string{} // port -> host/bind map
 	autoPassthrough := false
 	istioMutualTLS := false
 
@@ -330,25 +357,67 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 				}
 			}
 
+		resolvedPorts:
 			for _, resolvedPort := range resolvePorts(s.Port.Number, gwAndInstance.instances, gwAndInstance.legacyGatewaySelector) {
 				routeName := gatewayRDSRouteName(s, resolvedPort, gatewayConfig)
-				if s.Tls != nil {
-					// Envoy will reject config that has multiple filter chain matches with the same matching rules.
-					// To avoid this, we need to make sure we don't have duplicated hosts, which will become
-					// SNI filter chain matches.
-
-					// When there is Bind specified in the Gateway, the listener is built per IP instead of
-					// sharing one wildcard listener. So different Gateways can
-					// have same host as long as they have different Bind.
-					if tlsHostsByPort[resolvedPort] == nil {
-						tlsHostsByPort[resolvedPort] = map[string]string{}
+				serverPort := ServerPort{resolvedPort, s.Port.Protocol, s.Bind}
+				binds := serverPort.BindAddresses(ipMode)
+				isTLS := gateway.IsTLSServer(s)
+				for _, bind := range binds {
+					current, found := listenersByAddress[bindPort{bind, resolvedPort}]
+					if !found {
+						continue
 					}
-					if duplicateHosts := CheckDuplicates(s.Hosts, s.Bind, tlsHostsByPort[resolvedPort]); len(duplicateHosts) != 0 {
-						log.Warnf("skipping server on gateway %s, duplicate host names: %v", gatewayName, duplicateHosts)
+					// Sharing a subset of addresses would either create overlapping sockets
+					// or apply routes to a bind the server didn't ask for.
+					if current.tls != isTLS || !slices.Equal(binds, current.port.BindAddresses(ipMode)) ||
+						(!isTLS && !canMergeProtocols(protocol.Parse(s.Port.Protocol), protocol.Parse(current.port.Protocol))) {
+						log.Warnf("skipping server on gateway %s port %s.%d.%s: conflict with existing %s listener on bind %q",
+							gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol, current.port.Protocol, bind)
+						RecordRejectedConfig(gatewayName)
+						continue resolvedPorts
+					}
+					if !isTLS {
+						serverPort = current.port
+						// Retain the route name of the first server on this listener.
+						routeName = mergedServers[serverPort].RouteName
+					}
+				}
+				if isTLS && gateway.IsHTTPServer(s) {
+					// Each terminating HTTPS server gets its own RDS route. A single server
+					// can use that route on multiple translated target ports.
+					if existing := serversByRouteName[routeName]; len(existing) > 0 && existing[0] != s {
+						log.Infof("skipping server on gateway %s port %s.%d.%s: non unique port name for HTTPS port",
+							gatewayName, s.Port.Name, resolvedPort, s.Port.Protocol)
 						RecordRejectedConfig(gatewayName)
 						continue
 					}
-					tlsServerInfo[s] = &TLSServerInfo{SNIHosts: GetSNIHostsForServer(s), RouteName: routeName}
+				}
+
+				if s.Tls != nil {
+					// Check every address before recording any host for this server.
+					sniHosts := GetSNIHostsForServer(s)
+					hosts := sniHosts
+					if !isTLS {
+						// HTTP redirects are checked using their configured hosts.
+						hosts = s.Hosts
+					}
+					for _, bind := range binds {
+						known := tlsHostsByAddress[bindPort{bind, resolvedPort}]
+						if slices.ContainsFunc(hosts, known.Contains) {
+							log.Warnf("skipping server on gateway %s, duplicate hosts on bind %q for hosts %v", gatewayName, bind, hosts)
+							RecordRejectedConfig(gatewayName)
+							continue resolvedPorts
+						}
+					}
+					for _, bind := range binds {
+						key := bindPort{bind, resolvedPort}
+						if tlsHostsByAddress[key] == nil {
+							tlsHostsByAddress[key] = sets.New[string]()
+						}
+						tlsHostsByAddress[key].InsertAll(hosts...)
+					}
+					tlsServerInfo[s] = &TLSServerInfo{SNIHosts: sniHosts, RouteName: routeName}
 					if s.Tls.Mode == networking.ServerTLSSettings_AUTO_PASSTHROUGH {
 						autoPassthrough = true
 					}
@@ -356,149 +425,31 @@ func mergeGateways(gateways []gatewayWithInstances, proxy *Proxy, ps *PushContex
 						istioMutualTLS = true
 					}
 				}
-				serverPort := ServerPort{resolvedPort, s.Port.Protocol, s.Bind}
-				serverProtocol := protocol.Parse(serverPort.Protocol)
-				if gatewayPorts.Contains(resolvedPort) {
-					// We have two servers on the same port. Should we merge?
-					// 1. Yes if both servers are plain text and HTTP
-					// 2. Yes if both servers are using TLS
-					//    if using HTTPS ensure that port name is distinct so that we can setup separate RDS
-					//    for each server (as each server ends up as a separate http connection manager due to filter chain match)
-					// 3. No for everything else.
-					if current, exists := plainTextServers[resolvedPort]; exists {
-						if !canMergeProtocols(serverProtocol, protocol.Parse(current.Protocol)) && current.Bind == serverPort.Bind {
-							log.Infof("skipping server on gateway %s port %s.%d.%s: conflict with existing server %d.%s",
-								gatewayConfig.Name, s.Port.Name, resolvedPort, s.Port.Protocol, serverPort.Number, serverPort.Protocol)
-							RecordRejectedConfig(gatewayName)
-							continue
-						}
-						// For TCP gateway/route the route name is empty but if they are different binds, should continue to generate the listener
-						// i.e gateway 10.0.0.1:8000:TCP should not conflict with 10.0.0.2:8000:TCP
-						if routeName == "" && current.Bind == serverPort.Bind {
-							log.Debugf("skipping server on gateway %s port %s.%d.%s: could not build RDS name from server",
-								gatewayConfig.Name, s.Port.Name, resolvedPort, s.Port.Protocol)
-							RecordRejectedConfig(gatewayName)
-							continue
-						}
-						if current.Bind != serverPort.Bind {
-							// Different bind, create new server
-							if mergedServers[serverPort] == nil {
-								addPlainTextServer(s, serverPort, routeName, plainTextServers, serversByRouteName, mergedServers, &serverPorts)
-							} else {
-								ms := mergedServers[serverPort]
-								ms.RouteName = routeName
-								ms.Servers = append(ms.Servers, s)
-								serversByRouteName[routeName] = append(serversByRouteName[routeName], s)
-							}
-							// Handle QUIC for HTTP servers with different bind addresses
-							if gateway.IsHTTPServer(s) && features.EnableQUICListeners && gateway.IsEligibleForHTTP3Upgrade(s) &&
-								udpSupportedPort(s.GetPort().GetNumber(), gwAndInstance.instances) {
-								log.Debugf("Server at port %d with bind %s eligible for HTTP3 upgrade. Add UDP listener for QUIC", serverPort.Number, serverPort.Bind)
-								if mergedQUICServers[serverPort] == nil {
-									mergedQUICServers[serverPort] = &MergedServers{Servers: []*networking.Server{s}}
-								} else {
-									mergedQUICServers[serverPort].Servers = append(mergedQUICServers[serverPort].Servers, s)
-								}
-								http3AdvertisingRoutes.Insert(routeName)
-							}
-						} else {
-							// Same bind, merge with existing server
-							ms := mergedServers[current]
-							ms.Servers = append(ms.Servers, s)
-							serversByRouteName[routeName] = append(serversByRouteName[routeName], s)
-						}
+				for _, bind := range binds {
+					key := bindPort{bind, resolvedPort}
+					if _, found := listenersByAddress[key]; !found {
+						listenersByAddress[key] = listenerServer{port: serverPort, tls: isTLS}
+					}
+				}
+				if gateway.IsHTTPServer(s) {
+					if isTLS {
+						serversByRouteName[routeName] = []*networking.Server{s}
 					} else {
-						// No existing plaintext server on this port
-						// Check if current server is plaintext and should be handled differently
-						if !gateway.IsTLSServer(s) {
-							// This is a plain text server, add it to the map
-							plainTextServers[resolvedPort] = serverPort
-							if gateway.IsHTTPServer(s) {
-								serversByRouteName[routeName] = []*networking.Server{s}
-							}
-							mergedServers[serverPort] = &MergedServers{Servers: []*networking.Server{s}, RouteName: routeName}
-							serverPorts = append(serverPorts, serverPort)
-							continue
-						}
-						// We have duplicate port. Its not in plaintext servers. So, this has to be a TLS server.
-						// Check if this is also a HTTP server and if so, ensure uniqueness of port name.
-						if gateway.IsHTTPServer(s) {
-							if routeName == "" {
-								log.Debugf("skipping server on gateway %s port %s.%d.%s: could not build RDS name from server",
-									gatewayConfig.Name, s.Port.Name, resolvedPort, s.Port.Protocol)
-								RecordRejectedConfig(gatewayName)
-								continue
-							}
-
-							// Both servers are HTTPS servers. Make sure the port names are different so that RDS can pick out individual servers.
-							// We cannot have two servers with same port name because we need the port name to distinguish one HTTPS server from another.
-							// We cannot merge two HTTPS servers even if their TLS settings have same path to the keys, because we don't know if the contents
-							// of the keys are same. So we treat them as effectively different TLS settings.
-							// This check is largely redundant now since we create rds names for https using gateway name, namespace
-							// and validation ensures that all port names within a single gateway config are unique.
-							if _, exists := serversByRouteName[routeName]; exists {
-								log.Infof("skipping server on gateway %s port %s.%d.%s: non unique port name for HTTPS port",
-									gatewayConfig.Name, s.Port.Name, resolvedPort, s.Port.Protocol)
-								RecordRejectedConfig(gatewayName)
-								continue
-							}
-							serversByRouteName[routeName] = []*networking.Server{s}
-						}
-						// build the port bind map for none plain text protocol, thus can avoid protocol conflict if it's different bind
-						var newBind bool
-						if bindsPortMap, ok := nonPlainTextGatewayPortsBindMap[resolvedPort]; ok {
-							newBind = !bindsPortMap.InsertContains(serverPort.Bind)
-						} else {
-							nonPlainTextGatewayPortsBindMap[resolvedPort] = sets.New(serverPort.Bind)
-							newBind = true
-						}
-						// If the bind/port combination is not being used as non-plaintext, they are different
-						// listeners and won't get conflicted even with same port different protocol
-						// i.e 0.0.0.0:443:GRPC/1.0.0.1:443:GRPC/1.0.0.2:443:HTTPS they are not conflicted, otherwise
-						// We have another TLS server on the same port. Can differentiate servers using SNI
-						if s.Tls == nil && !newBind {
-							log.Warnf("TLS server without TLS options %s %s", gatewayName, s.String())
-							RecordRejectedConfig(gatewayName)
-							continue
-						}
-						if mergedServers[serverPort] == nil {
-							mergedServers[serverPort] = &MergedServers{Servers: []*networking.Server{s}}
-							serverPorts = append(serverPorts, serverPort)
-						} else {
-							mergedServers[serverPort].Servers = append(mergedServers[serverPort].Servers, s)
-						}
-
-						// We have TLS settings defined and we have already taken care of unique route names
-						// if it is HTTPS. So we can construct a QUIC server on the same port. It is okay as
-						// QUIC listens on UDP port, not TCP
-						if features.EnableQUICListeners && gateway.IsEligibleForHTTP3Upgrade(s) &&
-							udpSupportedPort(s.GetPort().GetNumber(), gwAndInstance.instances) {
-							log.Debugf("Server at port %d eligible for HTTP3 upgrade. Add UDP listener for QUIC", serverPort.Number)
-							if mergedQUICServers[serverPort] == nil {
-								mergedQUICServers[serverPort] = &MergedServers{Servers: []*networking.Server{}}
-							}
-							mergedQUICServers[serverPort].Servers = append(mergedQUICServers[serverPort].Servers, s)
-							http3AdvertisingRoutes.Insert(routeName)
-						}
+						serversByRouteName[routeName] = append(serversByRouteName[routeName], s)
 					}
-				} else {
-					// This is a new gateway on this port. Create MergedServers for it.
-					gatewayPorts.Insert(resolvedPort)
-					addPlainTextServer(s, serverPort, routeName, plainTextServers, serversByRouteName, mergedServers, &serverPorts)
+				}
+				if mergedServers[serverPort] == nil {
+					mergedServers[serverPort] = &MergedServers{RouteName: routeName}
+					serverPorts = append(serverPorts, serverPort)
+				}
+				mergedServers[serverPort].Servers = append(mergedServers[serverPort].Servers, s)
 
-					if gateway.IsHTTPServer(s) && features.EnableQUICListeners && gateway.IsEligibleForHTTP3Upgrade(s) &&
-						udpSupportedPort(s.GetPort().GetNumber(), gwAndInstance.instances) {
-						log.Debugf("Server at port %d eligible for HTTP3 upgrade. So QUIC listener will be added", serverPort.Number)
-						http3AdvertisingRoutes.Insert(routeName)
-
-						if mergedQUICServers[serverPort] == nil {
-							// This should be treated like non-passthrough HTTPS case. There will be multiple filter
-							// chains, multiple routes per server port. So just like in TLS server case we do not
-							// track route name here. Instead, TLS server info is used (it is fine for now because
-							// this would be a mirror of an existing non-passthrough HTTPS server)
-							mergedQUICServers[serverPort] = &MergedServers{Servers: []*networking.Server{s}}
-						}
+				if gateway.IsEligibleForHTTP3Upgrade(s) && udpSupportedPort(s.Port.Number, gwAndInstance.instances) {
+					if mergedQUICServers[serverPort] == nil {
+						mergedQUICServers[serverPort] = &MergedServers{}
 					}
+					mergedQUICServers[serverPort].Servers = append(mergedQUICServers[serverPort].Servers, s)
+					http3AdvertisingRoutes.Insert(routeName)
 				}
 				log.Debugf("mergeGateways: gateway %q merged server %v", gatewayName, s.Hosts)
 			}
@@ -618,30 +569,6 @@ func resolvePorts(number uint32, instances []ServiceTarget, legacyGatewaySelecto
 
 func canMergeProtocols(current protocol.Instance, p protocol.Instance) bool {
 	return (current.IsHTTP() || current == p) && p.IsHTTP()
-}
-
-// addPlainTextServer adds a new plaintext server to the merged gateway state.
-// It handles registration in plainTextServers, serversByRouteName, and mergedServers maps.
-func addPlainTextServer(
-	s *networking.Server,
-	serverPort ServerPort,
-	routeName string,
-	plainTextServers map[uint32]ServerPort,
-	serversByRouteName map[string][]*networking.Server,
-	mergedServers map[ServerPort]*MergedServers,
-	serverPorts *[]ServerPort,
-) {
-	// No existing plaintext server on this port
-	// Check if current server is plaintext and should be handled differently
-	if !gateway.IsTLSServer(s) {
-		// This is a plain text server, add it to the map
-		plainTextServers[serverPort.Number] = serverPort
-	}
-	if gateway.IsHTTPServer(s) {
-		serversByRouteName[routeName] = []*networking.Server{s}
-	}
-	mergedServers[serverPort] = &MergedServers{Servers: []*networking.Server{s}, RouteName: routeName}
-	*serverPorts = append(*serverPorts, serverPort)
 }
 
 func GetSNIHostsForServer(server *networking.Server) []string {

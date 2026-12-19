@@ -667,11 +667,15 @@ spec:
 				createGateway("", "default", tlsServer),
 			calls: []simulation.Expect{
 				{
-					// TODO(https://github.com/istio/istio/issues/24638) This is a bug!
-					// We should not have multiple matches, envoy will NACK this
-					Name:   "call",
-					Call:   simulation.Call{Port: 443, Protocol: simulation.HTTP, TLS: simulation.TLS, HostHeader: "foo.bar"},
-					Result: simulation.Result{Error: simulation.ErrMultipleFilterChain},
+					// Only the first gateway owns the wildcard SNI.
+					Name: "call",
+					Call: simulation.Call{Port: 443, Protocol: simulation.HTTP, TLS: simulation.TLS, HostHeader: "foo.bar"},
+					Result: simulation.Result{
+						Error:              simulation.ErrNoRoute,
+						ListenerMatched:    "0.0.0.0_443",
+						RouteConfigMatched: "https.443.https-ingress.default.default",
+						VirtualHostMatched: "blackhole:443",
+					},
 				},
 			},
 		},
