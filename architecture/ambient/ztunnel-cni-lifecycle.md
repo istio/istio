@@ -57,6 +57,14 @@ This ensures we can setup the network configuration and start Ztunnel.
 Only once those two conditions are met does the CNI plugin return success - effectively allowing our plugin to block Pod scheduling until we are ready.
 Otherwise, the CNI plugin will continually be retried, blocking Pod startup until it succeeds.
 
+During enrollment, istio-cni records the selected enrollment IPs in a Pod status condition.
+This makes the address available to istiod before kubelet publishes `status.podIPs`.
+For Pending pods, istiod uses the condition's addresses to build the ambient workload.
+Once kubelet publishes `status.podIPs`, those status addresses take precedence.
+The condition message appends `;sandbox=<CNI_CONTAINERID>` to the IPs when the sandbox ID is known.
+CNI DEL withdraws the condition from a Pending pod, except for a DEL without a netns whose
+sandbox differs from the one in the condition: that is a late DEL for an old sandbox.
+
 From the above we are ensured that when the application starts and opens a connection, Ztunnel will be ready to `accept()` it.
 However, this is not enough to fully serve the request - Ztunnel will need the certificate (from the CA) and full workload information (from the XDS server).
 This is done through a waiting mechanism: Ztunnel will accept all connections, but it will not start forwarding traffic until all the above is fetched.

@@ -16,6 +16,7 @@ package util
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -32,21 +33,10 @@ import (
 	"istio.io/istio/pkg/log"
 )
 
-var annotationEnabledPatch = []byte(fmt.Sprintf(
-	`{"metadata":{"annotations":{"%s":"%s"}}}`,
-	annotation.AmbientRedirection.Name,
-	constants.AmbientRedirectionEnabled,
-))
-
 var annotationPendingPatch = []byte(fmt.Sprintf(
 	`{"metadata":{"annotations":{"%s":"%s"}}}`,
 	annotation.AmbientRedirection.Name,
 	constants.AmbientRedirectionPending,
-))
-
-var annotationRemovePatch = []byte(fmt.Sprintf(
-	`{"metadata":{"annotations":{"%s":null}}}`,
-	annotation.AmbientRedirection.Name,
 ))
 
 // SplitExcludeNamespaces splits a comma-separated namespace string into a slice,
@@ -101,14 +91,52 @@ func IsZtunnelPod(systemNs string, pod *corev1.Pod) bool {
 	return pod.Namespace == systemNs && pod.GetLabels()["app"] == "ztunnel"
 }
 
-func AnnotateEnrolledPod(client kubernetes.Interface, pod *metav1.ObjectMeta) error {
+// firstPerFamily keeps the first IP of each family from the CNI result, because status.podIPs
+// also holds at most one IP per family.
+func firstPerFamily(ips []netip.Addr) []string {
+	seen := map[bool]bool{}
+	var selected []string
+	for _, ip := range ips {
+		v6 := ip.Is6()
+		if !seen[v6] {
+			selected = append(selected, ip.String())
+			seen[v6] = true
+		}
+	}
+	return selected
+}
+
+func AnnotateEnrolledPod(ctx context.Context, client kubernetes.Interface, pod *metav1.ObjectMeta, podIPs []netip.Addr, sandboxID string) error {
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled)
+	// With IPs, the patch also records them in the condition. Its uid precondition makes the patch
+	// fail if the pod was replaced after the agent looked it up.
+	if len(podIPs) > 0 {
+		message := strings.Join(firstPerFamily(podIPs), ",")
+		if sandboxID != "" {
+			message += constants.AmbientPodIPsSandboxSeparator + sandboxID
+		}
+		condition, err := json.Marshal(corev1.PodCondition{
+			Type:               constants.AmbientPodIPsCondition,
+			Status:             corev1.ConditionTrue,
+			Reason:             constants.AmbientPodIPsConditionReason,
+			Message:            message,
+			LastTransitionTime: metav1.Now(),
+		})
+		if err != nil {
+			return err
+		}
+		patch = fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%q:%q}},"status":{"conditions":[%s]}}`,
+			pod.UID, annotation.AmbientRedirection.Name, constants.AmbientRedirectionEnabled,
+			condition)
+	}
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
 		Patch(
-			context.Background(),
+			// ctx bounds the write, so it is abandoned when the CNI request that triggered it gives up.
+			ctx,
 			pod.Name,
-			types.MergePatchType,
-			annotationEnabledPatch,
+			types.StrategicMergePatchType,
+			[]byte(patch),
 			metav1.PatchOptions{},
 			// Both "pods" and "pods/status" can mutate the metadata. However, pods/status is lower privilege, so we use that instead.
 			"status",
@@ -132,13 +160,15 @@ func AnnotatePartiallyEnrolledPod(client kubernetes.Interface, pod *metav1.Objec
 }
 
 func AnnotateUnenrollPod(client kubernetes.Interface, pod *metav1.ObjectMeta) error {
+	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}},"status":{"conditions":%s}}`,
+		annotation.AmbientRedirection.Name, PodConditionDeletePatch(constants.AmbientPodIPsCondition)))
 	_, err := client.CoreV1().
 		Pods(pod.Namespace).
 		Patch(
 			context.Background(),
 			pod.Name,
-			types.MergePatchType,
-			annotationRemovePatch,
+			types.StrategicMergePatchType,
+			patch,
 			metav1.PatchOptions{},
 			// Both "pods" and "pods/status" can mutate the metadata. However, pods/status is lower privilege, so we use that instead.
 			"status",
@@ -147,6 +177,11 @@ func AnnotateUnenrollPod(client kubernetes.Interface, pod *metav1.ObjectMeta) er
 		return nil
 	}
 	return err
+}
+
+// PodConditionDeletePatch returns a strategic merge patch fragment that deletes a Pod condition.
+func PodConditionDeletePatch(condition corev1.PodConditionType) string {
+	return fmt.Sprintf(`[{"type":%q,"$patch":"delete"}]`, condition)
 }
 
 // Get any IPs currently assigned to the Pod.

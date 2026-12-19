@@ -77,6 +77,8 @@ func compileDefaultSelectors() *util.CompiledEnablementSelectors {
 func TestProcessAddEventGoodPayload(t *testing.T) {
 	valid := CNIPluginAddEvent{
 		Netns:        "/var/netns/foo",
+		ContainerID:  "sandbox-1",
+		PodUID:       "pod-uid",
 		PodName:      "pod-bingo",
 		PodNamespace: "funkyns",
 	}
@@ -110,6 +112,7 @@ func TestCNIPluginServer(t *testing.T) {
 	_, addr, _ := net.ParseCIDR(fakePodIP + "/32")
 	valid := CNIPluginAddEvent{
 		Netns:        "/var/netns/foo",
+		PodUID:       "pod-uid",
 		PodName:      "pod-bingo",
 		PodNamespace: "funkyns",
 		IPs: []IPConfig{{
@@ -126,6 +129,7 @@ func TestCNIPluginServer(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "pod-bingo",
 			Namespace: "funkyns",
+			UID:       "pod-uid",
 		},
 		Spec: corev1.PodSpec{
 			NodeName: NodeName,
@@ -147,6 +151,7 @@ func TestCNIPluginServer(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		valid.Netns,
+		valid.ContainerID,
 	).Return(nil)
 
 	dpServer := getFakeDP(fs, client.Kube())
@@ -164,6 +169,14 @@ func TestCNIPluginServer(t *testing.T) {
 	assert.NoError(t, err)
 
 	client.RunAndWait(ctx.Done())
+	staleEvent := valid
+	staleEvent.PodUID = "old-pod-uid"
+	err = pluginServer.ReconcileCNIAddEvent(ctx, staleEvent)
+	assert.Error(t, err)
+	if err == nil || !strings.Contains(err.Error(), "pod funkyns/pod-bingo UID mismatch: event UID old-pod-uid, cached pod UID pod-uid") {
+		t.Errorf("unexpected UID mismatch error: %v", err)
+	}
+	fs.AssertNotCalled(t, "AddPodToMesh", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 
 	payload, _ := json.Marshal(valid)
 
@@ -315,6 +328,7 @@ func TestCNIPluginServerPrefersCNIProvidedPodIP(t *testing.T) {
 		mock.IsType(pod),
 		[]netip.Addr{netip.MustParseAddr(fakePodIP)},
 		valid.Netns,
+		"",
 	).Return(nil)
 
 	dpServer := getFakeDP(fs, client.Kube())

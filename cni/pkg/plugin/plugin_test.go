@@ -15,23 +15,33 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -206,6 +216,29 @@ func setupCNIEventClientWithMockServer(serverErr bool) func() bool {
 		testServer.Close()
 		return cniAddServerCalled
 	}
+}
+
+func patchMetadata(t *testing.T, patch []byte) metav1.ObjectMeta {
+	var body struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	assert.NoError(t, json.Unmarshal(patch, &body))
+	return body.Metadata
+}
+
+func pendingPodWithCondition(message string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: testNSName, UID: "old", ResourceVersion: "42"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: constants.AmbientPodIPsCondition, Message: message,
+		}}},
+	}
+}
+
+func buildDelArgs(uid string) *skel.CmdArgs {
+	args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+	args.Args += ";K8S_POD_UID=" + uid
+	return args
 }
 
 func buildCmdArgs(stdinData, podName, podNamespace string) *skel.CmdArgs {
@@ -421,6 +454,237 @@ func TestCmdAddPodInExcludedNamespace(t *testing.T) {
 func TestCmdAdd(t *testing.T) {
 	pod, ns := buildFakePodAndNSForClient()
 	testDoAddRun(t, buildMockConf(true), testNSName, pod, ns)
+}
+
+func TestNewerSandboxOwnsCondition(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		message     string
+		containerID string
+		netns       string
+		want        bool
+	}{
+		{name: "owner differs and no netns", message: "10.0.0.2;sandbox=owner1", containerID: "owner2", want: true},
+		{name: "owner differs and netns present", message: "10.0.0.2;sandbox=owner1", containerID: "owner2", netns: "/proc/1/ns/net"},
+		{name: "owner matches", message: "10.0.0.2;sandbox=owner1", containerID: "owner1"},
+		{name: "empty suffix", message: "10.0.0.2;sandbox=", containerID: "owner2"},
+		{name: "invalid suffix", message: "10.0.0.2;sandbox=not-valid!", containerID: "owner2"},
+		{name: "no suffix", message: "10.0.0.2", containerID: "owner2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, newerSandboxOwnsCondition(tt.message, tt.containerID, tt.netns), tt.want)
+		})
+	}
+}
+
+func TestCmdDeleteSkipsWithoutClient(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		podName   string
+		namespace string
+		uid       string
+		disabled  bool
+	}{
+		{name: "empty UID", podName: testPodName, namespace: testNSName},
+		{name: "ambient disabled", podName: testPodName, namespace: testNSName, uid: "old", disabled: true},
+		{name: "excluded namespace", podName: testPodName, namespace: "testExcludeNS", uid: "old"},
+		// The mock config's pod_namespace is empty, so a pod in the empty namespace with this prefix is the CNI pod.
+		{name: "CNI pod", podName: "istio-cni-node-abcde", namespace: "", uid: "old"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+				t.Fatal("Kubernetes client should not be constructed")
+				return nil, nil
+			})
+			args := buildCmdArgs(buildMockConf(!tt.disabled), tt.podName, tt.namespace)
+			if tt.uid != "" {
+				args.Args += ";K8S_POD_UID=" + tt.uid
+			}
+			assert.NoError(t, CmdDelete(args))
+		})
+	}
+}
+
+func TestCmdDelete(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		phase       corev1.PodPhase
+		message     string
+		uid         string
+		missing     bool
+		noNetns     bool
+		containerID string
+		wantPatch   bool
+	}{
+		{name: "Pending", phase: corev1.PodPending, message: "10.0.0.2", uid: "old", wantPatch: true},
+		// DEL after a node reboot carries no netns and must still withdraw.
+		{name: "Pending without netns", phase: corev1.PodPending, message: "10.0.0.2", uid: "old", noNetns: true, wantPatch: true},
+		{name: "other sandbox GC DEL", phase: corev1.PodPending, message: "10.0.0.2;sandbox=owner1", uid: "old", noNetns: true, containerID: "owner2"},
+		{name: "Running pod", phase: corev1.PodRunning, message: "10.0.0.2", uid: "old"},
+		{name: "UID mismatch", phase: corev1.PodPending, message: "10.0.0.2", uid: "replacement"},
+		{name: "missing pod", uid: "old", missing: true},
+		{name: "no condition", phase: corev1.PodPending, uid: "old"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			name, ns := testPodName, testNSName
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, UID: "old", ResourceVersion: "42"},
+				Status:     corev1.PodStatus{Phase: tt.phase, Conditions: []corev1.PodCondition{{Type: corev1.PodReady}}},
+			}
+			if tt.message != "" {
+				pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+					Type: constants.AmbientPodIPsCondition, Message: tt.message,
+				})
+			}
+			var client *fake.Clientset
+			if tt.missing {
+				client = kube.NewFakeClient().Kube().(*fake.Clientset)
+			} else {
+				client = kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+			}
+			patches := 0
+			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				patches++
+				patch := a.(clienttesting.PatchAction)
+				assert.Equal(t, patch.GetSubresource(), "status")
+				assert.Equal(t, patch.GetPatchType(), k8stypes.StrategicMergePatchType)
+				metadata := patchMetadata(t, patch.GetPatch())
+				assert.Equal(t, metadata.UID, k8stypes.UID(tt.uid))
+				assert.Equal(t, metadata.ResourceVersion, "42")
+				return false, nil, nil
+			})
+			clients := 0
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+				clients++
+				return client, nil
+			})
+			args := buildDelArgs(tt.uid)
+			args.ContainerID = tt.containerID
+			if tt.noNetns {
+				args.Netns = ""
+			}
+			assert.NoError(t, CmdDelete(args))
+			assert.Equal(t, clients, 1)
+			wantPatches := 0
+			if tt.wantPatch {
+				wantPatches = 1
+			}
+			assert.Equal(t, patches, wantPatches)
+			if !tt.missing {
+				got, err := client.CoreV1().Pods(ns).Get(t.Context(), name, metav1.GetOptions{})
+				assert.NoError(t, err)
+				want := pod.Status.Conditions
+				if tt.wantPatch {
+					want = want[:1]
+				}
+				assert.Equal(t, got.Status.Conditions, want)
+			}
+		})
+	}
+}
+
+func TestCmdDeleteGetError(t *testing.T) {
+	pod := pendingPodWithCondition("10.0.0.2")
+	podGVR, _ := gvk.ToGVR(gvk.Pod)
+	client := kube.NewFakeClientWithNFailures(1, sets.New(podGVR), pod).Kube().(*fake.Clientset)
+	test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) {
+		return client, nil
+	})
+	args := buildDelArgs("old")
+	assert.NoError(t, CmdDelete(args))
+	assert.Equal(t, len(client.Actions()), 1)
+}
+
+func TestCmdDeleteRetriesConflict(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		conditionAfterRetry string
+		wantPatches         int
+	}{
+		{name: "withdraw after conflict", conditionAfterRetry: "10.0.0.2", wantPatches: 2},
+		{name: "keep newer sandbox after conflict", conditionAfterRetry: "10.0.0.3;sandbox=owner2", wantPatches: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := pendingPodWithCondition("10.0.0.2")
+			client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+			gets, patches := 0, 0
+			client.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				gets++
+				if gets == 2 {
+					updated := pod.DeepCopy()
+					updated.ResourceVersion = "44"
+					updated.Status.Conditions[0].Message = tt.conditionAfterRetry
+					return true, updated, nil
+				}
+				return false, nil, nil
+			})
+			patchVersions := []string{}
+			client.PrependReactor("patch", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				patches++
+				metadata := patchMetadata(t, a.(clienttesting.PatchAction).GetPatch())
+				patchVersions = append(patchVersions, metadata.ResourceVersion)
+				if patches == 1 {
+					return true, nil, apierrors.NewConflict(corev1.Resource("pods"), testPodName, fmt.Errorf("stale resource version"))
+				}
+				return false, nil, nil
+			})
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
+			args := buildDelArgs("old")
+			args.Netns = ""
+			args.ContainerID = "owner1"
+			assert.NoError(t, CmdDelete(args))
+			assert.Equal(t, gets, 2)
+			assert.Equal(t, patches, tt.wantPatches)
+			wantVersions := []string{"42"}
+			if tt.wantPatches == 2 {
+				wantVersions = append(wantVersions, "44")
+			}
+			assert.Equal(t, patchVersions, wantVersions)
+		})
+	}
+}
+
+func TestCmdDeleteDeadline(t *testing.T) {
+	test.SetForTest(t, &cmdDeleteTimeout, 200*time.Millisecond)
+	pod := pendingPodWithCondition("10.0.0.2")
+	for _, stall := range []string{http.MethodGet, http.MethodPatch} {
+		t.Run(stall, func(t *testing.T) {
+			requests := make(chan string, 2)
+			release := make(chan struct{})
+			defer close(release)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.Method
+				_, _ = io.Copy(io.Discard, r.Body)
+				if r.Method == stall {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					case <-time.After(30 * time.Second):
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(pod)
+			}))
+			t.Cleanup(server.Close)
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			assert.NoError(t, err)
+			test.SetForTest(t, &newK8sClient, func(Config) (kubernetes.Interface, error) { return client, nil })
+			args := buildDelArgs("old")
+			started := time.Now()
+			assert.NoError(t, CmdDelete(args))
+			if elapsed := time.Since(started); elapsed < cmdDeleteTimeout || elapsed > 3*time.Second {
+				t.Errorf("DEL took %s; want between %s and 3s", elapsed, cmdDeleteTimeout)
+			}
+			methods := []string{http.MethodGet}
+			if stall == http.MethodPatch {
+				methods = append(methods, http.MethodPatch)
+			}
+			for _, method := range methods {
+				assert.Equal(t, assert.ChannelHasItem(t, requests), method)
+			}
+		})
+	}
 }
 
 // TestCmdAddCNIPodSkipsK8sClient verifies that the istio-cni node agent pod itself is

@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 60969
+  - 57674
+releaseNotes:
+  - |
+    **Fixed** ambient pods losing outbound traffic and DNS until kubelet reports their IP address,
+    for example while a later container's image is still downloading or a `postStart` hook runs.
+    istio-cni now records the pod's IP addresses in the `ambient.istio.io/PodIPs` pod condition at
+    enrollment, and istiod uses them for a Pending pod until kubelet reports either status IP field.

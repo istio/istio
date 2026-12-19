@@ -15,21 +15,133 @@
 package util
 
 import (
+	"encoding/json"
 	"net/netip"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
 var defaultAmbientSelector = compileDefaultSelectors()
+
+func TestAnnotateEnrolledPod(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		ips         []netip.Addr
+		conditions  []corev1.PodCondition
+		wantMessage string
+		sandboxID   string
+	}{
+		{
+			name:        "dual stack selects first IP per family",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::1")},
+			conditions:  []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+			wantMessage: "10.0.0.1,fd00::1;sandbox=abc123",
+			sandboxID:   "abc123",
+		},
+		{
+			name:        "single stack",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			conditions:  []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+			wantMessage: "10.0.0.1",
+		},
+		{
+			name:        "re-enrollment replaces condition",
+			ips:         []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			conditions:  []corev1.PodCondition{{Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "10.0.0.9;sandbox=old1"}},
+			wantMessage: "10.0.0.1;sandbox=new1",
+			sandboxID:   "new1",
+		},
+		{
+			name:       "no IPs preserves ambient condition",
+			conditions: []corev1.PodCondition{{Type: constants.AmbientPodIPsCondition, Status: corev1.ConditionTrue, Message: "10.0.0.9"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "n", UID: "uid"}, Status: corev1.PodStatus{Conditions: tt.conditions}}
+			client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+			var patchBody string
+			client.PrependReactor("patch", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				patchBody = string(action.(clienttesting.PatchAction).GetPatch())
+				return false, nil, nil
+			})
+			if err := AnnotateEnrolledPod(t.Context(), client, &pod.ObjectMeta, tt.ips, tt.sandboxID); err != nil {
+				t.Fatal(err)
+			}
+			if len(tt.ips) > 0 {
+				var body struct {
+					Metadata metav1.ObjectMeta `json:"metadata"`
+				}
+				assert.NoError(t, json.Unmarshal([]byte(patchBody), &body))
+				assert.Equal(t, body.Metadata.UID, types.UID("uid"))
+			}
+			got, err := client.CoreV1().Pods("n").Get(t.Context(), "p", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Annotations[annotation.AmbientRedirection.Name] != constants.AmbientRedirectionEnabled {
+				t.Fatalf("unexpected annotations: %+v", got.Annotations)
+			}
+			if tt.wantMessage != "" {
+				want := []corev1.PodCondition{{
+					Type:    constants.AmbientPodIPsCondition,
+					Status:  corev1.ConditionTrue,
+					Reason:  constants.AmbientPodIPsConditionReason,
+					Message: tt.wantMessage,
+				}}
+				// Enrollment replaces any earlier PodIPs condition and keeps the others.
+				want = append(want, slices.Filter(tt.conditions, func(c corev1.PodCondition) bool { return c.Type != constants.AmbientPodIPsCondition })...)
+				assert.Equal(t, got.Status.Conditions[0].LastTransitionTime.IsZero(), false)
+				got.Status.Conditions[0].LastTransitionTime = metav1.Time{}
+				assert.Equal(t, got.Status.Conditions, want)
+			} else {
+				assert.Equal(t, got.Status.Conditions, tt.conditions)
+			}
+		})
+	}
+}
+
+func TestAnnotateUnenrollPodRemovesCondition(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "p", Namespace: "n",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Status: corev1.PodStatus{
+			PodIP: "10.0.0.1",
+			Conditions: []corev1.PodCondition{
+				{Type: constants.AmbientPodIPsCondition},
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	client := kube.NewFakeClient(pod).Kube().(*fake.Clientset)
+	if err := AnnotateUnenrollPod(client, &pod.ObjectMeta); err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.CoreV1().Pods("n").Get(t.Context(), "p", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, annotationExists := got.Annotations[annotation.AmbientRedirection.Name]
+	assert.Equal(t, annotationExists, false)
+	assert.Equal(t, got.Status.PodIP, "10.0.0.1")
+	assert.Equal(t, len(got.Status.Conditions), 1)
+	assert.Equal(t, got.Status.Conditions[0].Type, corev1.PodReady)
+}
 
 func compileDefaultSelectors() *CompiledEnablementSelectors {
 	compiled, err := NewCompiledEnablementSelectors([]EnablementSelector{

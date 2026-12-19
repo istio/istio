@@ -31,15 +31,20 @@ import (
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	cniv1 "github.com/containernetworking/cni/pkg/types/100"
+	cniutils "github.com/containernetworking/cni/pkg/utils"
 	"github.com/containernetworking/cni/pkg/version"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
 	"istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/cni/pkg/util"
+	configconstants "istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/file"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/slices"
@@ -261,7 +266,7 @@ func doAddRun(args *skel.CmdArgs, conf *Config, kClient kubernetes.Interface, ru
 		if podIsAmbient {
 			cniEventAddr := filepath.Join(conf.CNIAgentRunDir, constants.CNIEventSocketName)
 			cniClient := newCNIClient(cniEventAddr, constants.CNIAddEventPath)
-			if err = PushCNIEvent(cniClient, args, prevResIps, podName, podNamespace); err != nil {
+			if err = PushCNIEvent(cniClient, args, prevResIps, podName, podNamespace, string(k8sArgs.K8S_POD_UID)); err != nil {
 				// return a more informative error in the pod event log if CNI plugin fails
 				wrapErr := fmt.Errorf("istio-cni cmdAdd failed to contact node Istio CNI agent: %s", err)
 				return wrapErr
@@ -390,7 +395,81 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 	return nil
 }
 
-func CmdDelete(args *skel.CmdArgs) (err error) {
+var cmdDeleteTimeout = 2 * time.Second
+
+// newerSandboxOwnsCondition reports whether the condition was written by a sandbox created after
+// the one this DEL tears down. A DEL with a netns is a sandbox's first teardown, which kubelet
+// finishes before it creates the next sandbox, so it returns false for any DEL with a netns.
+// (kubelet's SyncPod kills the old sandbox before it creates a new one.)
+func newerSandboxOwnsCondition(message, containerID, netns string) bool {
+	_, owner, found := strings.Cut(message, configconstants.AmbientPodIPsSandboxSeparator)
+	return found && cniutils.ValidateContainerID(owner) == nil && owner != containerID && netns == ""
+}
+
+// CmdDelete withdraws the ambient PodIPs condition from a Pending pod, so istiod stops
+// advertising an IP this sandbox has released. It leaves the condition alone when
+// newerSandboxOwnsCondition reports that a newer sandbox wrote it.
+func CmdDelete(args *skel.CmdArgs) error {
+	defer func() {
+		if e := recover(); e != nil {
+			log.Errorf("istio-cni panicked during cmdDel: %v\n%v", e, string(debug.Stack()))
+		}
+	}()
+	// Since DEL never fails, withdrawal is best effort within this deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), cmdDeleteTimeout)
+	defer cancel()
+	conf, err := parseConfig(args.StdinData)
+	if err != nil || !conf.AmbientEnabled {
+		return nil
+	}
+	_ = log.Configure(GetLoggingOptions(conf))
+	k8sArgs := K8sArgs{}
+	// Without K8S_POD_UID, DEL can't tell this pod from a replacement with the same name.
+	if err := types.LoadArgs(args.Args, &k8sArgs); err != nil || k8sArgs.K8S_POD_UID == "" {
+		return nil
+	}
+	ns, name := string(k8sArgs.K8S_POD_NAMESPACE), string(k8sArgs.K8S_POD_NAME)
+	if slices.Contains(conf.ExcludeNamespaces, ns) || isCNIPod(conf, &k8sArgs) {
+		return nil
+	}
+	client, err := newK8sClient(*conf)
+	if err != nil {
+		return nil
+	}
+	withdrawn := false
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// Every DEL reads the pod; only a Pending pod that still has the condition is patched.
+		pod, getErr := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+		if getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				return nil
+			}
+			return getErr
+		}
+		if string(pod.UID) != string(k8sArgs.K8S_POD_UID) || pod.Status.Phase != v1.PodPending {
+			return nil
+		}
+		condition := slices.FindFunc(pod.Status.Conditions, func(c v1.PodCondition) bool {
+			return c.Type == configconstants.AmbientPodIPsCondition
+		})
+		if condition == nil || newerSandboxOwnsCondition(condition.Message, args.ContainerID, args.Netns) {
+			return nil
+		}
+		patch := fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"status":{"conditions":%s}}`,
+			k8sArgs.K8S_POD_UID, pod.ResourceVersion, util.PodConditionDeletePatch(configconstants.AmbientPodIPsCondition))
+		// The resourceVersion precondition makes the PATCH fail if the pod changed after the GET; RetryOnConflict then re-reads it and decides again.
+		_, patchErr := client.CoreV1().Pods(ns).Patch(ctx, name, k8stypes.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+		if patchErr == nil {
+			withdrawn = true
+		}
+		return patchErr
+	})
+	if err != nil {
+		// If this fails, the next sandbox's enrollment replaces the condition.
+		log.Warnf("failed to withdraw ambient PodIPs condition for %s/%s: %v", ns, name, err)
+	} else if withdrawn {
+		log.Debugf("withdrew ambient PodIPs condition for %s/%s", ns, name)
+	}
 	return nil
 }
 
