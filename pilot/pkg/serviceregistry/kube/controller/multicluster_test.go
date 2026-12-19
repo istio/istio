@@ -155,16 +155,21 @@ func Test_KubeSecretController(t *testing.T) {
 	_ = s.Start(stop)
 
 	verifyControllers(t, mc, 1, "create local controller")
+	// The local cluster's trust domains controller starts asynchronously once it wins leader election. Wait
+	// until it is writing, so its goroutines are not counted by the leak check below.
+	waitForTrustDomainsController(t, clientset)
 	t.Run("multicluster secret added", func(t *testing.T) {
 		// Verify that we only leaked the expected number of goroutines.
 		// 1. MeshNetworks event handler for the remote cluster
 		// 2. MeshConfig event handler for the remote cluster
+		// 3. Default revision watcher for the local trust-domain leader election, which starts asynchronously
+		// and stops with the parent test.
 		// Unfortunately, the test versions of these singletons
 		// use static collections which don't have the same event
 		// handler semantics as the production code. So just spawn
 		// two goroutines to simulate the leak.
 		stop = test.NewStop(t)
-		leak.Check(t, leak.WithAllowedLeaks(2))
+		leak.Check(t, leak.WithAllowedLeaks(3))
 		// TODO: Remove if we ever make static collections concurrent
 		go func() {
 			<-stop
