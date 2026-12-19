@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+- |
+  **Fixed** a data race on `PILOT_REMOTE_CLUSTER_TIMEOUT` when a remote cluster fails to sync before the timeout.

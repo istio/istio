@@ -356,13 +356,13 @@ func (c *Cluster) Run(mesh meshwatcher.WatcherCollection, handlers []handler, ac
 	}
 
 	c.reportStatus(SyncStatusSyncing)
-	if features.RemoteClusterTimeout > 0 {
-		time.AfterFunc(features.RemoteClusterTimeout, func() {
+	if timeout := features.RemoteClusterTimeout; timeout > 0 {
+		time.AfterFunc(timeout, func() {
 			if c.Closed() {
 				log.Debugf("remote cluster %s was stopped before hitting the sync timeout", c.ID)
 			}
 			if !c.initialSync.Load() {
-				log.Errorf("remote cluster %s failed to sync after %v", c.ID, features.RemoteClusterTimeout)
+				log.Errorf("remote cluster %s failed to sync after %v", c.ID, timeout)
 				timeouts.With(clusterLabel.Value(string(c.ID))).Increment()
 				// Signal that sync is complete (timed out)
 				c.closeSyncedCh()
