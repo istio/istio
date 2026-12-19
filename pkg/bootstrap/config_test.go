@@ -26,6 +26,7 @@ import (
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/kubectl/pkg/util/fieldpath"
 
+	"istio.io/api/label"
 	"istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pkg/bootstrap/option"
 	"istio.io/istio/pkg/config/constants"
@@ -209,7 +210,7 @@ func TestGetStatOptions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(tt *testing.T) {
 			node, _ := GetNodeMetaData(tc.metadataOptions)
-			options := getStatsOptions(node.Metadata)
+			options := getStatsOptions(node.Metadata, false)
 			templateParams, _ := option.NewTemplateParams(options...)
 			inclusionSuffixes := templateParams["inclusionSuffix"]
 			if !reflect.DeepEqual(inclusionSuffixes, tc.wantInclusionSuffixes) {
@@ -217,6 +218,37 @@ func TestGetStatOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGatewayStatsInclusionRegexes(t *testing.T) {
+	sidecar := []string{requiredEnvoyStatsMatcherInclusionRegexes}
+	gateway := []string{requiredEnvoyStatsMatcherInclusionRegexes, gatewayEnvoyStatsMatcherInclusionRegexes}
+	cases := []struct {
+		name       string
+		nodeType   model.NodeType
+		controller string
+		want       []string
+	}{
+		{name: "sidecar", nodeType: model.SidecarProxy, want: sidecar},
+		{name: "router", nodeType: model.Router, want: gateway},
+		{name: "ambient east-west gateway", nodeType: model.Waypoint, controller: constants.ManagedGatewayEastWestControllerLabel, want: gateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &model.Node{
+				ID: string(tc.nodeType) + "~10.0.0.1~gw.istio-system~istio-system.svc.cluster.local",
+				Metadata: &model.BootstrapNodeMetadata{NodeMetadata: model.NodeMetadata{
+					Labels:      map[string]string{label.GatewayManaged.Name: tc.controller},
+					ProxyConfig: &model.NodeMetaProxyConfig{},
+				}},
+			}
+			templateParams, _ := option.NewTemplateParams(getStatsOptions(node.Metadata, isGatewayNode(node))...)
+			if got := templateParams["inclusionRegexps"]; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("unexpected inclusion regexes. want: %v, got: %v", tc.want, got)
+			}
+		})
+	}
+
 }
 
 func TestRequiredEnvoyStatsMatcherInclusionRegexes(t *testing.T) {

@@ -17,12 +17,14 @@
 package pqc
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"testing"
 	"time"
 
 	ilabel "istio.io/api/label"
+	"istio.io/istio/istioctl/pkg/util"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/http/headers"
 	echoClient "istio.io/istio/pkg/test/echo"
@@ -39,6 +41,7 @@ import (
 	"istio.io/istio/pkg/test/framework/resource"
 	"istio.io/istio/pkg/test/framework/resource/config/apply"
 	"istio.io/istio/pkg/test/util/file"
+	pqcutil "istio.io/istio/tests/integration/security/pqc/util"
 	ingressutil "istio.io/istio/tests/integration/security/sds_ingress/util"
 )
 
@@ -202,6 +205,11 @@ spec:
 					},
 					Check: check.OK(),
 				})
+			})
+
+			t.NewSubTest("gateway listener ssl.curves stats report the group").Run(func(t framework.TestContext) {
+				pqcutil.WaitForStats(t, ing.Namespace(), "istio="+cmp.Or(i.Settings().IngressGatewayIstioLabel, "ingressgateway"),
+					util.DefaultProxyAdminPort, "stats?filter=ssl.curves", hybridListenerCurves.Match)
 			})
 
 			t.NewSubTest("request with non-PQC curve is rejected").Run(func(t framework.TestContext) {
