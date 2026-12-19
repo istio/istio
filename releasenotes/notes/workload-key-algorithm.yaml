@@ -1,0 +1,33 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+releaseNotes:
+- |
+  **Added** the `WORKLOAD_KEY_ALGORITHM` proxy setting to choose the key algorithm for workload certificates.
+  Supported values are `RSA_2048`, `RSA_3072`, `RSA_4096`, `ECDSA_P256`, `ECDSA_P384`, `ML_DSA_44`, `ML_DSA_65`,
+  and `ML_DSA_87`. The ML-DSA values need a proxy built with Go 1.27. Set it for the mesh through
+  `meshConfig.defaultConfig.proxyMetadata`, or per workload with the `proxy.istio.io/config` annotation.
+- |
+  **Added** ML-DSA signature algorithms to the mesh mTLS configuration, so proxies accept peers that present
+  ML-DSA certificates.
+- |
+  **Deprecated** the `ECC_SIGNATURE_ALGORITHM`, `ECC_CURVE`, and `WORKLOAD_RSA_KEY_SIZE` proxy settings.
+  Use `WORKLOAD_KEY_ALGORITHM` instead. The deprecated settings still apply when `WORKLOAD_KEY_ALGORITHM` is unset.
+upgradeNotes:
+- title: Upgrade all proxies before enabling ML-DSA workload keys
+  content: |
+    Proxies and ztunnels from earlier releases refuse peers that present ML-DSA certificates. Upgrade every
+    proxy and ztunnel in the mesh before you set `WORKLOAD_KEY_ALGORITHM` to an `ML_DSA_*` value.
+
+    A new value takes effect only after a workload restarts. To roll back, clear `WORKLOAD_KEY_ALGORITHM`,
+    restart the workloads and ztunnel, confirm that no workload still holds an ML-DSA certificate, and only
+    then downgrade.
+
+    When Istiod forwards certificate requests to the Kubernetes CSR API, the Kubernetes API server must be
+    built with Go 1.27 to sign ML-DSA certificates.
+
+    Istio rejects `ML_DSA_*` values at proxy startup when the `COMPLIANCE_POLICY` is `fips-140-2` or
+    `fips-140-3`, and when a CryptoMB or QAT private key provider is configured.
+
+    Ambient workloads also need a ztunnel that supports `WORKLOAD_KEY_ALGORITHM`. It comes from istio/ztunnel
+    and is installed with the matching Istio release.

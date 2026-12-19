@@ -184,6 +184,10 @@ type Options struct {
 	// WorkloadRSAKeySize is the size of a private key for a workload certificate.
 	WorkloadRSAKeySize int
 
+	// WorkloadKeyAlgorithm is the algorithm of the workload private key, for example ML_DSA_65.
+	// When set it takes precedence over WorkloadRSAKeySize, ECCSigAlg and ECCCurve.
+	WorkloadKeyAlgorithm string
+
 	// Whether to generate PKCS#8 private keys.
 	Pkcs8Keys bool
 
