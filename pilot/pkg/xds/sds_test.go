@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	cryptomb "github.com/envoyproxy/go-control-plane/contrib/envoy/extensions/private_key_providers/cryptomb/v3alpha"
+	qat "github.com/envoyproxy/go-control-plane/contrib/envoy/extensions/private_key_providers/qat/v3alpha"
 	"google.golang.org/protobuf/types/known/durationpb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -547,5 +549,119 @@ func TestPrivateKeyProviderProxyConfig(t *testing.T) {
 		if scrt.GetTlsCertificate().GetPrivateKeyProvider() != nil {
 			t.Fatal("expect no private key provider in secret")
 		}
+	}
+}
+
+func TestPrivateKeyProviderPollDelay(t *testing.T) {
+	cases := []struct {
+		name             string
+		pkp              *meshconfig.PrivateKeyProvider
+		wantProviderName string
+		wantPollDelay    *durationpb.Duration
+	}{
+		{
+			name: "qat with nil poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{
+					Qat: &meshconfig.PrivateKeyProvider_QAT{},
+				},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "qat with nil config",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "qat with seconds and nanos poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Qat{
+					Qat: &meshconfig.PrivateKeyProvider_QAT{
+						PollDelay: &durationpb.Duration{Seconds: 1, Nanos: 5000000},
+					},
+				},
+			},
+			wantProviderName: "qat",
+			wantPollDelay:    &durationpb.Duration{Seconds: 1, Nanos: 5000000},
+		},
+		{
+			name: "cryptomb with nil poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{
+					Cryptomb: &meshconfig.PrivateKeyProvider_CryptoMb{},
+				},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "cryptomb with nil config",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    nil,
+		},
+		{
+			name: "cryptomb with seconds and nanos poll delay",
+			pkp: &meshconfig.PrivateKeyProvider{
+				Provider: &meshconfig.PrivateKeyProvider_Cryptomb{
+					Cryptomb: &meshconfig.PrivateKeyProvider_CryptoMb{
+						PollDelay: &durationpb.Duration{Seconds: 2, Nanos: 1000000},
+					},
+				},
+			},
+			wantProviderName: "cryptomb",
+			wantPollDelay:    &durationpb.Duration{Seconds: 2, Nanos: 1000000},
+		},
+	}
+
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		KubernetesObjects: []runtime.Object{genericCert},
+		KubeClientModifier: func(c kube.Client) {
+			cc := c.Kube().(*fake.Clientset)
+			xds.DisableAuthorizationForSecret(cc)
+		},
+	})
+	gen := s.Discovery.Generators[v3.SecretType]
+	fullPush := &model.PushRequest{Start: time.Now(), Forced: true}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := &model.Proxy{
+				VerifiedIdentity: &spiffe.Identity{Namespace: "istio-system"},
+				Type:             model.Router,
+				Metadata: &model.NodeMetadata{
+					ClusterID: constants.DefaultClusterName,
+					ProxyConfig: &model.NodeMetaProxyConfig{
+						PrivateKeyProvider: tc.pkp,
+					},
+				},
+			}
+			secrets, _, _ := gen.Generate(s.SetupProxy(proxy), &model.WatchedResource{ResourceNames: sets.New("kubernetes://generic")}, fullPush)
+			raw := xdstest.ExtractTLSSecrets(t, xdsserver.ResourcesToAny(secrets))
+			assert.Equal(t, len(raw), 1)
+			scrt := raw["kubernetes://generic"]
+			pkp := scrt.GetTlsCertificate().GetPrivateKeyProvider()
+			if pkp == nil {
+				t.Fatal("expect private key provider in secret")
+			}
+			assert.Equal(t, pkp.GetProviderName(), tc.wantProviderName)
+			switch tc.wantProviderName {
+			case "qat":
+				var cfg qat.QatPrivateKeyMethodConfig
+				assert.NoError(t, pkp.GetTypedConfig().UnmarshalTo(&cfg))
+				assert.Equal(t, cfg.GetPollDelay(), tc.wantPollDelay)
+			case "cryptomb":
+				var cfg cryptomb.CryptoMbPrivateKeyMethodConfig
+				assert.NoError(t, pkp.GetTypedConfig().UnmarshalTo(&cfg))
+				assert.Equal(t, cfg.GetPollDelay(), tc.wantPollDelay)
+			}
+		})
 	}
 }
