@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63156
+
+releaseNotes:
+  - |
+    **Fixed** an issue where gateways and sidecars sent plaintext, not HBONE, to an EndpointSlice endpoint
+    without a Pod (no `targetRef`), such as one a scale-to-zero activator writes, even when its address
+    belongs to a workload captured by ztunnel. Requests failed wherever that workload requires mTLS or only
+    admits mesh traffic on port 15008. Such an endpoint now uses HBONE when the workload at its address
+    supports it, as it did before 1.32.
