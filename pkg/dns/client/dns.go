@@ -595,11 +595,12 @@ func (table *LookupTable) lookupHost(qtype uint16, hostname string) ([]dns.RR, b
 	// (productpage.ns1.svc.cluster.local.ns1.svc.cluster.local)
 	// So lookup the cname table first
 	for _, cn := range table.cname[hostname] {
-		// this was a cname match
-		copied := dns.Copy(cn).(*dns.CNAME)
-		copied.Header().Name = question
-		cnAnswers = append(cnAnswers, copied)
-		hostname = copied.Target
+		hostname = cn.(*dns.CNAME).Target
+		if !wildcard {
+			copied := dns.Copy(cn).(*dns.CNAME)
+			copied.Header().Name = question
+			cnAnswers = append(cnAnswers, copied)
+		}
 	}
 
 	switch qtype {
@@ -617,19 +618,12 @@ func (table *LookupTable) lookupHost(qtype uint16, hostname string) ([]dns.RR, b
 		if wildcard {
 			for _, answer := range ipAnswers {
 				copied := dns.Copy(answer)
-				/// If there is a CNAME record for the wildcard host, we will sent a chained response of CNAME + A/AAAA pointer
-				/// Otherwise we expand the wildcard to the original question domain
-				if len(cnAnswers) > 0 {
-					copied.Header().Name = hostname
-				} else {
-					copied.Header().Name = question
-				}
+				copied.Header().Name = question
 				wcAnswers = append(wcAnswers, copied)
 			}
 		}
 
-		// We will return a chained response. In a chained response, the first entry is the cname record,
-		// and the second one is the A/AAAA record itself. Some clients do not follow cname redirects
+		// When there is a CNAME, return it before the A/AAAA records. Some clients do not follow CNAME redirects
 		// with additional DNS queries. Instead, they expect all the resolved records to be in the same
 		// big DNS response (presumably assuming that a recursive DNS query should do the deed, resolve
 		// cname et al and return the composite response).
