@@ -2279,3 +2279,57 @@ func GetMeshConfig(mc *krttest.MockCollection) krt.StaticSingleton[MeshConfig] {
 	}
 	return attempt
 }
+
+func TestSetTunnelProtocol(t *testing.T) {
+	cases := []struct {
+		name            string
+		labels          map[string]string
+		annotations     map[string]string
+		flags           FeatureFlags
+		wantProtocol    workloadapi.TunnelProtocol
+		wantRequireMtls bool
+	}{
+		{
+			name:            "legacy mtls label with flag enabled",
+			labels:          map[string]string{label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel},
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_LEGACY_ISTIO_MTLS,
+			wantRequireMtls: true,
+		},
+		{
+			name:         "legacy mtls label with flag disabled",
+			labels:       map[string]string{label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel},
+			wantProtocol: workloadapi.TunnelProtocol_NONE,
+		},
+		{
+			name: "hbone support wins over legacy mtls label",
+			labels: map[string]string{
+				label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel,
+				model.TunnelLabel:          model.TunnelHTTP,
+			},
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_HBONE,
+			wantRequireMtls: true,
+		},
+		{
+			name: "ambient redirection wins over legacy mtls label",
+			labels: map[string]string{
+				label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel,
+			},
+			annotations: map[string]string{
+				annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled,
+			},
+			flags:           FeatureFlags{EnableMtlsTransportProtocol: true},
+			wantProtocol:    workloadapi.TunnelProtocol_HBONE,
+			wantRequireMtls: true,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			w := &workloadapi.Workload{}
+			setTunnelProtocol(tt.labels, tt.annotations, w, tt.flags)
+			assert.Equal(t, tt.wantProtocol, w.TunnelProtocol)
+			assert.Equal(t, tt.wantRequireMtls, w.RequireMtls)
+		})
+	}
+}
