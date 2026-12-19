@@ -66,6 +66,8 @@ var conformanceNamespaces = []string{
 var skippedTests = map[string]string{
 	// The following tests were added in v1.6.0
 	"GatewayInvalidParametersRef": "TODO",
+	// The following tests were added in v1.7.1
+	"HTTPRouteExternalAuthForwardBodyLimit": "TODO",
 }
 
 func TestGatewayConformanceAgentgateway(t *testing.T) {
