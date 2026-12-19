@@ -33,6 +33,7 @@ package collateral
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,20 @@ func Test_buildNestedMap(t *testing.T) {
 				t.Errorf("buildNestedMap() = %v, want %v", gotResult, tt.wantResult)
 			}
 		})
+	}
+}
+
+func Test_getCustomTextFishCompletion(t *testing.T) {
+	text, ok := getCustomText("istioctl-completion-fish")
+	if !ok {
+		t.Fatal("getCustomText(istioctl-completion-fish) returned no custom text")
+	}
+	const want = "istioctl completion fish &gt; ~/.config/fish/completions/istioctl.fish"
+	if !strings.Contains(text, want) {
+		t.Errorf("fish completion instructions do not contain %q; got %q", want, text)
+	}
+	const wrong = "istioctl completion bash &gt; ~/.config/fish/completions/istioctl.fish"
+	if strings.Contains(text, wrong) {
+		t.Errorf("fish completion instructions still reference bash: %q", text)
 	}
 }
