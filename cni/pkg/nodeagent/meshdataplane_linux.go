@@ -36,6 +36,9 @@ type meshDataplane struct {
 	hostTrafficManager trafficmanager.TrafficRuleManager
 	hostAddrSet        set.AddressSetManager
 	hostProbeRoutes    *routing.HostProbeRoutes
+	cgroupReconciler   *kubeletCgroupReconciler
+	cgroupCancel       context.CancelFunc
+	cgroupDone         chan struct{}
 
 	// branchENIRules tracks the branch ENI routing info we added rules for,
 	// keyed by pod IP. We cache it at add time so teardown can delete the rules
@@ -73,11 +76,26 @@ func (s *meshDataplane) ReconcileEnrollment(ctx context.Context, ambientPods []*
 
 // ConstructInitialSnapshot should always be invoked before this function.
 func (s *meshDataplane) Start(ctx context.Context) {
+	if s.cgroupReconciler != nil {
+		cgroupCtx, cancel := context.WithCancel(ctx)
+		s.cgroupCancel = cancel
+		s.cgroupDone = make(chan struct{})
+		go func() {
+			defer close(s.cgroupDone)
+			s.cgroupReconciler.Run(cgroupCtx)
+		}()
+	}
 	s.netServer.Start(ctx)
 }
 
 // Stop terminates the netserver, flushes host ipsets, and removes host iptables healthprobe rules.
 func (s *meshDataplane) Stop(skipCleanup bool) {
+	// Join the reconciler before removing rules, including during upgrades.
+	// Otherwise a final queued event could recreate rules after cleanup.
+	if s.cgroupCancel != nil {
+		s.cgroupCancel()
+		<-s.cgroupDone
+	}
 	// Remove host rules (or not) that allow pod healthchecks to work.
 	// These are not critical but if they are not in place pods that have
 	// already been captured will eventually start to fail kubelet healthchecks.

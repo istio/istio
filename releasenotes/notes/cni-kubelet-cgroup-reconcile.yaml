@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+  - |
+    **Added** automatic reconciliation of ambient health probe rules when the
+    configured kubelet cgroup is recreated. Set `KUBELET_CGROUP` on istio-cni to
+    a cgroup v2 path relative to the host hierarchy, such as
+    `system.slice/kubelet.service`, to restrict probe bypass to sockets from that
+    subtree. Filesystem notifications and periodic checks refresh the rules
+    after service restarts. The subtree must contain only trusted processes.
