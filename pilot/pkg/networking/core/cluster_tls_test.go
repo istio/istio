@@ -1738,6 +1738,49 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			},
 		},
 		{
+			name: "tls mode SIMPLE, with SignatureAlgorithms specified in Mesh Config",
+			opts: &buildClusterOpts{
+				mutable:          newTestCluster(),
+				isDrWithSelector: true,
+				mesh: &meshconfig.MeshConfig{
+					TlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+						SignatureAlgorithms: []string{"ecdsa_secp384r1_sha384", "bogus"},
+					},
+				},
+			},
+			tls: &networking.ClientTLSSettings{
+				Mode:            networking.ClientTLSSettings_SIMPLE,
+				CredentialName:  credentialName,
+				SubjectAltNames: []string{"SAN"},
+				Sni:             "some-sni.com",
+			},
+			result: expectedResult{
+				tlsContext: &tls.UpstreamTlsContext{
+					CommonTlsContext: &tls.CommonTlsContext{
+						TlsParams: &tls.TlsParameters{
+							// if not specified, envoy use TLSv1_2 as default for client.
+							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
+							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
+							SignatureAlgorithms:       []string{"ecdsa_secp384r1_sha384"},
+						},
+						ValidationContextType: &tls.CommonTlsContext_CombinedValidationContext{
+							CombinedValidationContext: &tls.CommonTlsContext_CombinedCertificateValidationContext{
+								DefaultValidationContext: &tls.CertificateValidationContext{
+									MatchSubjectAltNames: util.StringToExactMatch([]string{"SAN"}),
+								},
+								ValidationContextSdsSecretConfig: &tls.SdsSecretConfig{
+									Name:      "kubernetes://" + credentialName + authn_model.SdsCaSuffix,
+									SdsConfig: authn_model.SDSAdsConfig,
+								},
+							},
+						},
+					},
+					Sni: "some-sni.com",
+				},
+				err: nil,
+			},
+		},
+		{
 			name: "tls mode MUTUAL, with EcdhCurves specified in Mesh Config",
 			opts: &buildClusterOpts{
 				mutable:          newTestCluster(),
@@ -2329,6 +2372,40 @@ func TestBuildAutoMtlsSettings(t *testing.T) {
 			if gotCtxType != tt.wantCtxType {
 				t.Errorf("cluster TLS context type does not match expected result want %#v, got %#v", tt.wantCtxType, gotCtxType)
 			}
+		})
+	}
+}
+
+func TestUpstreamTLSDefaultsSignatureAlgorithms(t *testing.T) {
+	mesh := &meshconfig.MeshConfig{
+		TlsDefaults: &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512"}},
+	}
+	cases := []struct {
+		name     string
+		tls      *networking.ClientTLSSettings
+		expected []string
+	}{
+		{
+			name:     "SIMPLE uses the mesh default",
+			tls:      &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE, CredentialName: "cred"},
+			expected: []string{"ecdsa_secp521r1_sha512"},
+		},
+		{
+			name:     "ISTIO_MUTUAL ignores the mesh default",
+			tls:      &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_ISTIO_MUTUAL},
+			expected: nil,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cb := NewClusterBuilder(newGatewayProxy(), &model.PushRequest{Push: &model.PushContext{Mesh: mesh}}, model.DisabledCache{})
+			opts := &buildClusterOpts{mutable: newTestCluster(), mesh: mesh, proxyVersion: model.ParseIstioVersion("")}
+			ret, err := cb.buildUpstreamClusterTLSContext(opts, tt.tls)
+			assert.NoError(t, err)
+			if ret == nil {
+				t.Fatal("expected a TLS context")
+			}
+			assert.Equal(t, ret.GetCommonTlsContext().GetTlsParams().GetSignatureAlgorithms(), tt.expected)
 		})
 	}
 }

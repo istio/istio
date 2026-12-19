@@ -859,6 +859,9 @@ func ValidateMeshTLSConfig(mesh *meshconfig.MeshConfig) (errs error) {
 		if meshMTLS.EcdhCurves != nil {
 			errs = multierror.Append(errs, errors.New("mesh TLS does not support ECDH curves configuration"))
 		}
+		if meshMTLS.SignatureAlgorithms != nil {
+			errs = multierror.Append(errs, errors.New("mesh TLS does not support signature algorithms configuration"))
+		}
 	}
 	return errs
 }
@@ -883,6 +886,23 @@ func ValidateMeshTLSDefaults(mesh *meshconfig.MeshConfig) (v Validation) {
 
 	if len(duplicateECDHCurves) > 0 {
 		v = AppendWarningf(v, "detected duplicate ECDH curves: %v", sets.SortedList(duplicateECDHCurves))
+	}
+
+	unrecognizedSigAlgs := sets.New[string]()
+	validSigAlgs := sets.New[string]()
+	duplicateSigAlgs := sets.New[string]()
+	for _, alg := range mesh.GetTlsDefaults().GetSignatureAlgorithms() {
+		if !security.IsValidSignatureAlgorithm(alg) {
+			unrecognizedSigAlgs.Insert(alg)
+		} else if validSigAlgs.InsertContains(alg) {
+			duplicateSigAlgs.Insert(alg)
+		}
+	}
+	if len(unrecognizedSigAlgs) > 0 {
+		v = AppendWarningf(v, "detected unrecognized signature algorithms: %v", sets.SortedList(unrecognizedSigAlgs))
+	}
+	if len(duplicateSigAlgs) > 0 {
+		v = AppendWarningf(v, "detected duplicate signature algorithms: %v", sets.SortedList(duplicateSigAlgs))
 	}
 	return v
 }
