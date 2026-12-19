@@ -86,7 +86,7 @@ func (s *Server) CreateCertificate(ctx context.Context, request *pb.IstioCertifi
 	if caller == nil || err != nil {
 		if errors.Is(err, security.ErrAuthBackend) {
 			s.monitoring.AuthnBackendError.Increment()
-			return nil, status.Error(codes.Unavailable, "request authenticate backend failure")
+			return nil, status.Error(codes.Unavailable, "authentication backend failure")
 		}
 		s.monitoring.AuthnError.Increment()
 		return nil, status.Error(codes.Unauthenticated, "request authenticate failure")

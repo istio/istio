@@ -112,6 +112,7 @@ func (m *monitoringMetrics) GetCertSignError(err string) monitoring.Metric {
 func (m *monitoringMetrics) initCounters() {
 	m.CSR.Record(0)
 	m.AuthnError.Record(0)
+	m.AuthnBackendError.Record(0)
 	m.Success.Record(0)
 	for _, errType := range []caerror.ErrType{
 		caerror.CANotReady,

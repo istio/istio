@@ -724,6 +724,7 @@ func TestServerInitializesCountersAtZero(t *testing.T) {
 
 	mt.Assert(csrCounts.Name(), nil, monitortest.AtLeast(0))
 	mt.Assert(authnErrorCounts.Name(), nil, monitortest.AtLeast(0))
+	mt.Assert(authnBackendErrorCounts.Name(), nil, monitortest.AtLeast(0))
 	mt.Assert(successCounts.Name(), nil, monitortest.AtLeast(0))
 	for _, errType := range []string{"CA_NOT_READY", "CSR_ERROR", "TTL_ERROR", "CERT_GEN_ERROR"} {
 		mt.Assert(certSignErrorCounts.Name(), map[string]string{"error": errType}, monitortest.AtLeast(0))

@@ -123,8 +123,8 @@ func (a *KubeJWTAuthenticator) authenticate(targetJWT string, clusterID cluster.
 		if a.remoteKubeClientGetter != nil {
 			clusterList = a.remoteKubeClientGetter.ListClusters()
 		}
-		return nil, fmt.Errorf("client claims to be in cluster %q, but we only know about local cluster %q and remote clusters %v",
-			clusterID, a.clusterID, clusterList)
+		return nil, fmt.Errorf("%w: client claims to be in cluster %q, but we only know about local cluster %q and remote clusters %v",
+			security.ErrAuthBackend, clusterID, a.clusterID, clusterList)
 	}
 
 	id, err := tokenreview.ValidateK8sJwt(kubeClient, targetJWT, security.TokenAudiences)
