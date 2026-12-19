@@ -1992,6 +1992,44 @@ func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
 	assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
 }
 
+// Former consumers of a root default Sidecar are pushed when it stops applying to them, but not on later edits.
+func TestComputeProxyStateFormerRootSidecarConsumers(t *testing.T) {
+	root := func(selector string) config.Config {
+		spec := &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}}}
+		if selector != "" {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: map[string]string{"app": selector}}
+		}
+		return config.Config{Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "istio-system", Name: "root"}, Spec: spec}
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{Configs: []config.Config{root("")}})
+	server := &DiscoveryServer{Env: cg.Env()}
+	p := &model.Proxy{
+		Type: model.SidecarProxy, ConfigNamespace: "ns-b", Metadata: &model.NodeMetadata{},
+		XdsNode: &envoycore.Node{}, LastPushContext: cg.PushContext(),
+	}
+	server.computeProxyState(p, nil)
+	assert.Equal(t, p.SidecarScope.Name, "root")
+
+	key := model.ConfigKey{Kind: kind.Sidecar, Namespace: "istio-system", Name: "root"}
+	for _, tc := range []struct {
+		selector  string
+		needsPush bool
+	}{
+		{selector: "foo", needsPush: true},
+		{selector: "bar", needsPush: false},
+	} {
+		_, err := cg.Env().ConfigStore.Update(root(tc.selector))
+		assert.NoError(t, err)
+		push := model.NewPushContext()
+		push.InitContext(cg.Env(), p.LastPushContext, &model.PushRequest{ConfigsUpdated: sets.New(key)})
+		req := &model.PushRequest{Push: push, ConfigsUpdated: sets.New(key)}
+		server.computeProxyState(p, req)
+		_, needsPush := DefaultProxyNeedsPush(p, req)
+		assert.Equal(t, needsPush, tc.needsPush)
+		assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
+	}
+}
+
 func TestScopeSidecarUpdatesDisabled(t *testing.T) {
 	test.SetForTest(t, &features.ScopeSidecarUpdates, false)
 	sc := func(ns, name string) config.Config {
