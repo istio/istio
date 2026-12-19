@@ -50,6 +50,7 @@ import (
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/spiffe"
 	"istio.io/istio/pkg/util/hash"
+	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/workloadapi"
 	"istio.io/istio/pkg/xds"
@@ -2181,7 +2182,12 @@ func (ps *PushContext) setDestinationRules(configs []config.Config) {
 	for i := range configs {
 		rule := configs[i].Spec.(*networking.DestinationRule)
 
-		rule.Host = string(ResolveShortnameToFQDN(rule.Host, configs[i].Meta))
+		// The spec is shared with the config store, so resolve the host on a copy.
+		if resolved := string(ResolveShortnameToFQDN(rule.Host, configs[i].Meta)); resolved != rule.Host {
+			rule = protomarshal.Clone(rule)
+			rule.Host = resolved
+			configs[i].Spec = rule
+		}
 		if hasPassthroughLoadBalancer(rule) {
 			passthroughHosts = append(passthroughHosts, host.Name(rule.Host))
 		}

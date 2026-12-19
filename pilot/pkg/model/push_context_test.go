@@ -3269,6 +3269,71 @@ func TestSetDestinationRuleBackendPolicyMerging(t *testing.T) {
 	}
 }
 
+// TestSetDestinationRuleDoesNotMutateSpec ensures the short host is resolved on a copy, as the spec is shared
+// with the config store (and so with other readers such as the in-cluster analyzer). Specs whose host needs no
+// resolving are indexed as is, without a copy.
+func TestSetDestinationRuleDoesNotMutateSpec(t *testing.T) {
+	cases := []struct {
+		name     string
+		host     string
+		domain   string
+		wantKey  host.Name
+		wildcard bool
+		wantCopy bool
+	}{
+		{name: "short host", host: "sample-app", domain: "example.test", wantKey: "sample-app.demo.svc.example.test", wantCopy: true},
+		{name: "short host, empty domain", host: "sample-app", wantKey: "sample-app.demo", wantCopy: true},
+		{name: "fqdn", host: "sample-app.demo.svc.example.test", domain: "example.test", wantKey: "sample-app.demo.svc.example.test"},
+		{name: "wildcard", host: "*.example.test", domain: "example.test", wantKey: "*.example.test", wildcard: true},
+		{name: "wildcard all", host: "*", domain: "example.test", wantKey: "*", wildcard: true},
+		{name: "ip", host: "10.0.0.1", domain: "example.test", wantKey: "10.0.0.1"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ps := NewPushContext()
+			ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+			spec := &networking.DestinationRule{Host: tt.host, Subsets: []*networking.Subset{{Name: "v1"}}}
+			ps.setDestinationRules([]config.Config{{
+				Meta: config.Meta{Name: "rule", Namespace: "demo", Domain: tt.domain},
+				Spec: spec,
+			}})
+
+			assert.Equal(t, spec.Host, tt.host)
+			local := ps.destinationRuleIndex.namespaceLocal["demo"]
+			rules := local.specificDestRules
+			if tt.wildcard {
+				rules = local.wildcardDestRules
+			}
+			got := rules[tt.wantKey]
+			assert.Equal(t, len(got), 1)
+			indexed := got[0].rule.Spec.(*networking.DestinationRule)
+			assert.Equal(t, indexed.Host, string(tt.wantKey))
+			assert.Equal(t, indexed != spec, tt.wantCopy)
+		})
+	}
+
+	t.Run("merge", func(t *testing.T) {
+		ps := NewPushContext()
+		ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+		specs := []*networking.DestinationRule{
+			{Host: "sample-app", Subsets: []*networking.Subset{{Name: "v1"}}},
+			{Host: "sample-app", Subsets: []*networking.Subset{{Name: "v2"}}},
+		}
+		ps.setDestinationRules([]config.Config{
+			{Meta: config.Meta{Name: "a", Namespace: "demo", Domain: "example.test"}, Spec: specs[0]},
+			{Meta: config.Meta{Name: "b", Namespace: "demo", Domain: "example.test"}, Spec: specs[1]},
+		})
+
+		merged := ps.destinationRuleIndex.namespaceLocal["demo"].specificDestRules["sample-app.demo.svc.example.test"]
+		assert.Equal(t, len(merged), 1)
+		assert.Equal(t, len(merged[0].rule.Spec.(*networking.DestinationRule).Subsets), 2)
+		for _, s := range specs {
+			assert.Equal(t, s.Host, "sample-app")
+			assert.Equal(t, len(s.Subsets), 1)
+		}
+	})
+}
+
 func TestSetDestinationRuleWithExportTo(t *testing.T) {
 	ps := NewPushContext()
 	ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
