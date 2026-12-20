@@ -563,6 +563,8 @@ func (s *DiscoveryServer) adsClientCount() int {
 // findClientsByIP returns all connections for the proxy with the given cluster and IP. Uninitialized
 // connections are included: a proxy that is still initializing may have already computed its state
 // from stale data, so it must still receive the push. Pushes are only delivered after initialization.
+// Reading con.proxy here is safe even for uninitialized connections: initConnection sets the proxy,
+// including Metadata.ClusterID, before registering the connection.
 func (s *DiscoveryServer) findClientsByIP(clusterID cluster.ID, ip string) []*Connection {
 	s.adsClientsMutex.RLock()
 	defer s.adsClientsMutex.RUnlock()

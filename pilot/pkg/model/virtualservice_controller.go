@@ -274,6 +274,7 @@ func mergeVirtualServices(
 			if len(exportToSet) == 0 {
 				defaultExportTo := krt.FetchOne(ctx, defaultExportTo)
 				if defaultExportTo == nil {
+					// The DefaultExportTo singleton is computed asynchronously; we will be recomputed once it is ready.
 					return nil
 				}
 				exportToSet = copyDefaultExportToSet(defaultExportTo.Set, cfg.Namespace)
