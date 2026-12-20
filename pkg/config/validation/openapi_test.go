@@ -15,9 +15,12 @@
 package validation_test
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -151,9 +154,17 @@ func validateWebhook(parseError func(args ...any), item string) (string, error) 
 	}
 	out, err := crd.ConvertObject(s, &obj, "cluster.local")
 	if err != nil {
-		// The webhook rejects conversion errors as invalid configuration, including
-		// out-of-range numbers and multiple values for a protobuf oneof.
-		return obj.Name, err
+		var numberError *json.UnmarshalTypeError
+		if strings.Contains(err.Error(), "bad Duration") ||
+			strings.Contains(err.Error(), "unknown value") ||
+			strings.Contains(err.Error(), "invalid character") ||
+			(errors.As(err, &numberError) && numberError.Type.Kind() == reflect.Uint32 &&
+				strings.HasPrefix(numberError.Value, "number ")) {
+			// These are validation errors reported during conversion, including
+			// negative or overflowing values for unsigned 32-bit fields.
+			return "", err
+		}
+		parseError(fmt.Sprintf("convert: %v", err))
 	}
 	_, e := s.ValidateConfig(*out)
 	return obj.Name, e
