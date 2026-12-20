@@ -23,8 +23,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.10.1+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261212214834-d967856f0784
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261212214834-d967856f0784
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261218192819-6a30ce59cd3e
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
