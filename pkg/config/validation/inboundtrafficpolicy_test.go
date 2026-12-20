@@ -19,11 +19,10 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	networking "istio.io/api/networking/v1alpha1"
 	selector "istio.io/api/type/v1beta1"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/util/protomarshal"
 )
 
 func TestValidateInboundTrafficPolicy(t *testing.T) {
@@ -56,7 +55,7 @@ func TestValidateInboundTrafficPolicy(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var policy networking.InboundTrafficPolicy
-			if err := protojson.Unmarshal([]byte(tt.spec), &policy); err != nil {
+			if err := protomarshal.UnmarshalString(tt.spec, &policy); err != nil {
 				t.Fatal(err)
 			}
 			_, err := ValidateInboundTrafficPolicy(config.Config{Spec: &policy})
@@ -92,7 +91,7 @@ func TestInboundCompressionBounds(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%d/port=%v", bound.codec, bound.field, value, portLevel), func(t *testing.T) {
 					var http networking.HTTPSettings
 					input := fmt.Sprintf(`{"compression":{"response":{"compressors":[{%q:{%q:%d}}]}}}`, bound.codec, bound.field, value)
-					if err := protojson.Unmarshal([]byte(input), &http); err != nil {
+					if err := protomarshal.UnmarshalString(input, &http); err != nil {
 						t.Fatal(err)
 					}
 					policy := &networking.InboundTrafficPolicy{Http: &http}
