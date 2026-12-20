@@ -158,3 +158,88 @@ spec:
 		})
 	}
 }
+
+// TestWaypointListenerDestinationRule checks that waypoint listeners resolve the DestinationRule
+// for attached services as inbound, matching CDS, so workload selectors are ignored.
+func TestWaypointListenerDestinationRule(t *testing.T) {
+	vs := `apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app
+  namespace: default
+spec:
+  hosts: [app.com]
+  http:
+  - route:
+    - destination:
+        host: app.com
+        port:
+          number: 80
+`
+	dr := func(selected bool) string {
+		sel := ""
+		if selected {
+			sel = `
+  workloadSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: waypoint`
+		}
+		return `apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: app
+  namespace: default
+spec:
+  host: app.com` + sel + `
+  trafficPolicy:
+    loadBalancer:
+      consistentHash:
+        httpHeaderName: x-hash
+    connectionPool:
+      tcp:
+        idleTimeout: 61s
+`
+	}
+	httpChain := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "http", "app.com", 80)
+	tcpChain := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", "app.com", 80)
+	tcpServiceEntry := strings.ReplaceAll(appServiceEntry, "protocol: HTTP", "protocol: TCP")
+
+	for _, tt := range []struct {
+		name string
+		dr   string
+		// whether the DR traffic policy should be applied
+		want bool
+	}{
+		{"catch-all applies", dr(false), true},
+		{"workload selector matching waypoint is ignored", dr(true), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("http route hash", func(t *testing.T) {
+				d, proxy := setupWaypointTest(t,
+					waypointGateway, waypointSvc, waypointInstance,
+					appPod, appWorkloadEntry, appServiceEntry, vs, tt.dr)
+				l := xdstest.ExtractListener("main_internal", d.Listeners(proxy))
+				fc := xdstest.ExtractFilterChain(httpChain, l)
+				hcm := xdstest.ExtractHTTPConnectionManager(t, fc)
+				hashed := false
+				for _, vh := range hcm.GetRouteConfig().GetVirtualHosts() {
+					for _, r := range vh.GetRoutes() {
+						if len(r.GetRoute().GetHashPolicy()) > 0 {
+							hashed = true
+						}
+					}
+				}
+				assert.Equal(t, hashed, tt.want)
+			})
+			t.Run("tcp idle timeout", func(t *testing.T) {
+				d, proxy := setupWaypointTest(t,
+					waypointGateway, waypointSvc, waypointInstance,
+					appPod, appWorkloadEntry, tcpServiceEntry, tt.dr)
+				l := xdstest.ExtractListener("main_internal", d.Listeners(proxy))
+				fc := xdstest.ExtractFilterChain(tcpChain, l)
+				tcpProxy := xdstest.ExtractTCPProxy(t, fc)
+				assert.Equal(t, tcpProxy.GetIdleTimeout() != nil, tt.want)
+			})
+		})
+	}
+}
