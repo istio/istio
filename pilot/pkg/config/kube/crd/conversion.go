@@ -21,10 +21,12 @@ import (
 	"io"
 	"reflect"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 
+	networking "istio.io/api/networking/v1alpha1"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/schema/collections"
 	"istio.io/istio/pkg/config/schema/resource"
@@ -37,7 +39,14 @@ func FromJSON(s resource.Schema, js string) (config.Spec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = config.ApplyJSON(c, js); err != nil {
+	if policy, ok := c.(*networking.InboundTrafficPolicy); ok {
+		// Preserve oneof validation for this new API: the legacy decoder silently
+		// accepts multiple compressor algorithms and keeps only the last one.
+		err = (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(js), policy)
+	} else {
+		err = config.ApplyJSON(c, js)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return c, nil

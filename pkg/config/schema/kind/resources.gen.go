@@ -23,6 +23,7 @@ const (
 	GatewayClass
 	HTTPRoute
 	HorizontalPodAutoscaler
+	InboundTrafficPolicy
 	InferencePool
 	Ingress
 	IngressClass
@@ -101,6 +102,8 @@ func (k Kind) String() string {
 		return "HTTPRoute"
 	case HorizontalPodAutoscaler:
 		return "HorizontalPodAutoscaler"
+	case InboundTrafficPolicy:
+		return "InboundTrafficPolicy"
 	case InferencePool:
 		return "InferencePool"
 	case Ingress:
@@ -218,6 +221,8 @@ func FromString(s string) Kind {
 		return HTTPRoute
 	case "HorizontalPodAutoscaler":
 		return HorizontalPodAutoscaler
+	case "InboundTrafficPolicy":
+		return InboundTrafficPolicy
 	case "InferencePool":
 		return InferencePool
 	case "Ingress":

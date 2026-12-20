@@ -22,12 +22,14 @@ import (
 
 	istioioapiextensionsv1alpha1 "istio.io/api/extensions/v1alpha1"
 	istioioapimeshv1alpha1 "istio.io/api/mesh/v1alpha1"
+	istioioapinetworkingv1alpha1 "istio.io/api/networking/v1alpha1"
 	istioioapinetworkingv1alpha3 "istio.io/api/networking/v1alpha3"
 	istioioapinetworkingv1beta1 "istio.io/api/networking/v1beta1"
 	istioioapisecurityv1beta1 "istio.io/api/security/v1beta1"
 	istioioapitelemetryv1alpha1 "istio.io/api/telemetry/v1alpha1"
 	apiistioioapiextensionsv1alpha1 "istio.io/client-go/pkg/apis/extensions/v1alpha1"
 	apiistioioapinetworkingv1 "istio.io/client-go/pkg/apis/networking/v1"
+	apiistioioapinetworkingv1alpha1 "istio.io/client-go/pkg/apis/networking/v1alpha1"
 	apiistioioapinetworkingv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	apiistioioapinetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	apiistioioapisecurityv1 "istio.io/client-go/pkg/apis/security/v1"
@@ -80,6 +82,10 @@ func getGvk(obj any) (config.GroupVersionKind, bool) {
 		return gvk.HTTPRoute, true
 	case *k8sioapiautoscalingv2.HorizontalPodAutoscaler:
 		return gvk.HorizontalPodAutoscaler, true
+	case *istioioapinetworkingv1alpha1.InboundTrafficPolicy:
+		return gvk.InboundTrafficPolicy, true
+	case *apiistioioapinetworkingv1alpha1.InboundTrafficPolicy:
+		return gvk.InboundTrafficPolicy, true
 	case *sigsk8siogatewayapiinferenceextensionapiv1.InferencePool:
 		return gvk.InferencePool, true
 	case *k8sioapinetworkingv1.Ingress:

@@ -34,6 +34,7 @@ var (
 	HTTPRoute_v1alpha2             = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1alpha2", Resource: "httproutes"}
 	HTTPRoute_v1beta1              = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "httproutes"}
 	HorizontalPodAutoscaler        = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
+	InboundTrafficPolicy           = schema.GroupVersionResource{Group: "networking.istio.io", Version: "v1alpha1", Resource: "inboundtrafficpolicies"}
 	InferencePool                  = schema.GroupVersionResource{Group: "inference.networking.k8s.io", Version: "v1", Resource: "inferencepools"}
 	Ingress                        = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	IngressClass                   = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"}
@@ -148,6 +149,8 @@ func IsClusterScoped(g schema.GroupVersionResource) bool {
 	case HTTPRoute_v1beta1:
 		return false
 	case HorizontalPodAutoscaler:
+		return false
+	case InboundTrafficPolicy:
 		return false
 	case InferencePool:
 		return false

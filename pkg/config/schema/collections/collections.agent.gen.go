@@ -14,6 +14,7 @@ import (
 	istioioapiextensionsv1alpha1 "istio.io/api/extensions/v1alpha1"
 	istioioapimeshv1alpha1 "istio.io/api/mesh/v1alpha1"
 	istioioapimetav1alpha1 "istio.io/api/meta/v1alpha1"
+	istioioapinetworkingv1alpha1 "istio.io/api/networking/v1alpha1"
 	istioioapinetworkingv1alpha3 "istio.io/api/networking/v1alpha3"
 	istioioapinetworkingv1beta1 "istio.io/api/networking/v1beta1"
 	istioioapisecurityv1beta1 "istio.io/api/security/v1beta1"
@@ -75,6 +76,21 @@ var (
 		Synthetic:     false,
 		Builtin:       false,
 		ValidateProto: validation.ValidateGateway,
+	}.MustBuild()
+
+	InboundTrafficPolicy = resource.Builder{
+		Identifier: "InboundTrafficPolicy",
+		Group:      "networking.istio.io",
+		Kind:       "InboundTrafficPolicy",
+		Plural:     "inboundtrafficpolicies",
+		Version:    "v1alpha1",
+		Proto:      "istio.networking.v1alpha1.InboundTrafficPolicy", StatusProto: "istio.meta.v1alpha1.IstioStatus",
+		ReflectType: reflect.TypeOf(&istioioapinetworkingv1alpha1.InboundTrafficPolicy{}).Elem(), StatusType: reflect.TypeOf(&istioioapimetav1alpha1.IstioStatus{}).Elem(),
+		ProtoPackage: "istio.io/api/networking/v1alpha1", StatusPackage: "istio.io/api/meta/v1alpha1",
+		ClusterScoped: false,
+		Synthetic:     false,
+		Builtin:       false,
+		ValidateProto: validation.ValidateInboundTrafficPolicy,
 	}.MustBuild()
 
 	MeshConfig = resource.Builder{
@@ -306,6 +322,7 @@ var (
 		MustAdd(AuthorizationPolicy).
 		MustAdd(DestinationRule).
 		MustAdd(Gateway).
+		MustAdd(InboundTrafficPolicy).
 		MustAdd(MeshConfig).
 		MustAdd(MeshNetworks).
 		MustAdd(PeerAuthentication).
@@ -330,6 +347,7 @@ var (
 		MustAdd(AuthorizationPolicy).
 		MustAdd(DestinationRule).
 		MustAdd(Gateway).
+		MustAdd(InboundTrafficPolicy).
 		MustAdd(PeerAuthentication).
 		MustAdd(ProxyConfig).
 		MustAdd(RequestAuthentication).
@@ -348,6 +366,7 @@ var (
 			MustAdd(AuthorizationPolicy).
 			MustAdd(DestinationRule).
 			MustAdd(Gateway).
+			MustAdd(InboundTrafficPolicy).
 			MustAdd(PeerAuthentication).
 			MustAdd(ProxyConfig).
 			MustAdd(RequestAuthentication).
@@ -366,6 +385,7 @@ var (
 				MustAdd(AuthorizationPolicy).
 				MustAdd(DestinationRule).
 				MustAdd(Gateway).
+				MustAdd(InboundTrafficPolicy).
 				MustAdd(PeerAuthentication).
 				MustAdd(ProxyConfig).
 				MustAdd(RequestAuthentication).

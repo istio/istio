@@ -27,6 +27,7 @@ import (
 	istioioapiextensionsv1alpha1 "istio.io/api/extensions/v1alpha1"
 	istioioapimeshv1alpha1 "istio.io/api/mesh/v1alpha1"
 	istioioapimetav1alpha1 "istio.io/api/meta/v1alpha1"
+	istioioapinetworkingv1alpha1 "istio.io/api/networking/v1alpha1"
 	istioioapinetworkingv1alpha3 "istio.io/api/networking/v1alpha3"
 	istioioapinetworkingv1beta1 "istio.io/api/networking/v1beta1"
 	istioioapisecurityv1beta1 "istio.io/api/security/v1beta1"
@@ -313,6 +314,21 @@ var (
 		Synthetic:     false,
 		Builtin:       true,
 		ValidateProto: validation.EmptyValidate,
+	}.MustBuild()
+
+	InboundTrafficPolicy = resource.Builder{
+		Identifier: "InboundTrafficPolicy",
+		Group:      "networking.istio.io",
+		Kind:       "InboundTrafficPolicy",
+		Plural:     "inboundtrafficpolicies",
+		Version:    "v1alpha1",
+		Proto:      "istio.networking.v1alpha1.InboundTrafficPolicy", StatusProto: "istio.meta.v1alpha1.IstioStatus",
+		ReflectType: reflect.TypeOf(&istioioapinetworkingv1alpha1.InboundTrafficPolicy{}).Elem(), StatusType: reflect.TypeOf(&istioioapimetav1alpha1.IstioStatus{}).Elem(),
+		ProtoPackage: "istio.io/api/networking/v1alpha1", StatusPackage: "istio.io/api/meta/v1alpha1",
+		ClusterScoped: false,
+		Synthetic:     false,
+		Builtin:       false,
+		ValidateProto: validation.ValidateInboundTrafficPolicy,
 	}.MustBuild()
 
 	InferencePool = resource.Builder{
@@ -901,6 +917,7 @@ var (
 		MustAdd(GatewayClass).
 		MustAdd(HTTPRoute).
 		MustAdd(HorizontalPodAutoscaler).
+		MustAdd(InboundTrafficPolicy).
 		MustAdd(InferencePool).
 		MustAdd(Ingress).
 		MustAdd(IngressClass).
@@ -983,6 +1000,7 @@ var (
 		MustAdd(DestinationRule).
 		MustAdd(EnvoyFilter).
 		MustAdd(Gateway).
+		MustAdd(InboundTrafficPolicy).
 		MustAdd(PeerAuthentication).
 		MustAdd(ProxyConfig).
 		MustAdd(RequestAuthentication).
@@ -1006,6 +1024,7 @@ var (
 			MustAdd(Gateway).
 			MustAdd(GatewayClass).
 			MustAdd(HTTPRoute).
+			MustAdd(InboundTrafficPolicy).
 			MustAdd(KubernetesGateway).
 			MustAdd(ListenerSet).
 			MustAdd(PeerAuthentication).
@@ -1036,6 +1055,7 @@ var (
 				MustAdd(Gateway).
 				MustAdd(GatewayClass).
 				MustAdd(HTTPRoute).
+				MustAdd(InboundTrafficPolicy).
 				MustAdd(KubernetesGateway).
 				MustAdd(ListenerSet).
 				MustAdd(PeerAuthentication).
