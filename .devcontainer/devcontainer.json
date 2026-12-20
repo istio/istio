@@ -1,6 +1,6 @@
 {
   "name": "istio build-tools",
-  "image": "registry.istio.io/testing/build-tools:release-1.31-1e91690fdecc6121b740c677fc8049f4f76319c3",
+  "image": "registry.istio.io/testing/build-tools:release-1.31-7e4e906079e268ee80a49730c1211ac54539928f",
   "privileged": true,
   "remoteEnv": {
     "USE_GKE_GCLOUD_AUTH_PLUGIN": "True",
