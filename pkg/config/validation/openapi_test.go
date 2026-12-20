@@ -15,6 +15,7 @@
 package validation_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,8 @@ import (
 type TestExpectation struct {
 	WantErr string `json:"_err,omitempty"`
 }
+
+var errNoWebhookSchema = errors.New("resource has no webhook schema")
 
 func FuzzCRDs(f *testing.F) {
 	v := crdvalidation.NewIstioValidator(f)
@@ -93,6 +96,21 @@ func compareCRDandWebhookValidation(t *testing.T, fuzz bool, item string, v *crd
 	}
 
 	t.Run(name, func(t *testing.T) {
+		if errors.Is(webhook, errNoWebhookSchema) {
+			// API updates can add CRDs before their control-plane implementation.
+			// Validate their fixtures against the CRD without comparing to a webhook.
+			if fuzz {
+				t.Skip("resource has no webhook schema to compare")
+			}
+			if want.WantErr == "" {
+				if openAPI != nil {
+					t.Fatal(openAPI)
+				}
+			} else if openAPI == nil || !strings.Contains(openAPI.Error(), want.WantErr) {
+				t.Fatalf("expected CRD error containing %q, got %v", want.WantErr, openAPI)
+			}
+			return
+		}
 		if strings.Contains(want.WantErr, "should be at least 1 chars long") {
 			t.Skip("webhook cannot handle '' vs unset")
 		}
@@ -146,7 +164,7 @@ func validateWebhook(parseError func(args ...any), item string) (string, error) 
 	gvk := obj.GroupVersionKind()
 	s, exists := collections.All.FindByGroupVersionAliasesKind(resource.FromKubernetesGVK(&gvk))
 	if !exists {
-		parseError(fmt.Sprintf("unrecognized type: %v", gvk))
+		return obj.Name, errNoWebhookSchema
 	}
 	out, err := crd.ConvertObject(s, &obj, "cluster.local")
 	if err != nil {
@@ -173,12 +191,6 @@ func validateOpenAPI(parseError func(args ...any), item string, v *crdvalidation
 		parseError(err)
 	}
 	delete(us.Object, "_err")
-	// Parse early so we skip for fuzzing instead of failing
-	gvk := us.GroupVersionKind()
-	_, exists := collections.All.FindByGroupVersionAliasesKind(resource.FromKubernetesGVK(&gvk))
-	if !exists {
-		parseError(fmt.Sprintf("unrecognized type: %v", gvk))
-	}
 	for k := range us.Object {
 		if k != "spec" && strings.EqualFold(k, "spec") {
 			parseError(k)
