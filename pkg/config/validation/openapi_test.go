@@ -156,8 +156,7 @@ func validateWebhook(parseError func(args ...any), item string) (string, error) 
 			strings.Contains(err.Error(), "invalid character") ||
 			(strings.Contains(err.Error(), "cannot unmarshal number ") &&
 				strings.Contains(err.Error(), "into Go value of type uint32")) {
-			// These are validation errors reported during conversion, including
-			// negative or overflowing values for unsigned 32-bit fields.
+			// These are basically validation errors, but webhook captures them in the 'wrong' place. Treat as non-parse error
 			return "", err
 		}
 		parseError(fmt.Sprintf("convert: %v", err))
