@@ -218,7 +218,7 @@ func TestAdmitInboundTrafficPolicy(t *testing.T) {
 		{"empty", `{}`, true},
 		{"compression", `{"http":{"compression":{"response":{"compressors":[{"gzip":{}}]}}}}`, true},
 		{"codec bounds", `{"http":{"compression":{"response":{"compressors":[{"gzip":{"compressionLevel":0}}]}}}}`, false},
-		{"multiple codecs", `{"http":{"compression":{"response":{"compressors":[{"gzip":{},"brotli":{}}]}}}}`, false},
+		{"missing codec", `{"http":{"compression":{"response":{"compressors":[{}]}}}}`, false},
 		{"negative uint", `{"http":{"compression":{"response":{"compressors":[{"brotli":{"quality":-1}}]}}}}`, false},
 		{"overflow uint", `{"http":{"compression":{"response":{"compressors":[{"gzip":{},"minContentLength":4294967296}]}}}}`, false},
 		{"duplicate codecs", `{"http":{"compression":{"response":{"compressors":[{"gzip":{}},{"gzip":{}}]}}}}`, false},
