@@ -1610,13 +1610,21 @@ func HashForHTTPDestination(push *model.PushContext, node *model.Proxy,
 		return nil, nil
 	}
 
-	destination := dst.GetDestination()
-	mergedDR := node.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, node, host.Name(destination.Host))
+	mergedDR := node.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, node, host.Name(dst.GetDestination().GetHost()))
+	return HashForDestinationRule(mergedDR, dst), mergedDR
+}
+
+// HashForDestinationRule returns the ConsistentHashLB for the HTTP route destination from an
+// already resolved merged DestinationRule.
+func HashForDestinationRule(mergedDR *model.ConsolidatedDestRule,
+	dst *networking.HTTPRouteDestination,
+) *networking.LoadBalancerSettings_ConsistentHashLB {
 	destinationRule := mergedDR.GetRule()
 	if destinationRule == nil {
-		return nil, nil
+		return nil
 	}
 
+	destination := dst.GetDestination()
 	rule := destinationRule.Spec.(*networking.DestinationRule)
 
 	consistentHash := rule.GetTrafficPolicy().GetLoadBalancer().GetConsistentHash()
@@ -1641,7 +1649,7 @@ func HashForHTTPDestination(push *model.PushContext, node *model.Proxy,
 	case plsHash != nil:
 		consistentHash = plsHash
 	}
-	return consistentHash, mergedDR
+	return consistentHash
 }
 
 // SortVHostRoutes moves the catch all routes alone to the end, while retaining

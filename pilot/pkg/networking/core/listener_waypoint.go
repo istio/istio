@@ -1002,7 +1002,7 @@ func (lb *ListenerBuilder) buildWaypointNetworkFilters(svc *model.Service, fcc i
 			// Similar to above, we have to pick one subset. Not sure why this logic is different but this aligns with sidecars.
 			subsetName = routes[0].Destination.Subset
 		}
-		destinationRule = CastDestinationRule(lb.node.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, lb.node, svcHostname).GetRule())
+		destinationRule = CastDestinationRule(lb.waypointDestinationRule(svcHostname).GetRule())
 
 		if len(routes) == 1 {
 			route := routes[0]
@@ -1249,8 +1249,8 @@ func (lb *ListenerBuilder) translateWaypointRoute(
 		LookupService:             lb.serviceForHostname,
 		LookupDestinationCluster:  lb.getWaypointDestinationCluster,
 		LookupHash: func(destination *networking.HTTPRouteDestination) *networking.LoadBalancerSettings_ConsistentHashLB {
-			lb, _ := istio_route.HashForHTTPDestination(lb.push, lb.node, destination)
-			return lb
+			dr := lb.waypointDestinationRule(host.Name(destination.GetDestination().GetHost()))
+			return istio_route.HashForDestinationRule(dr, destination)
 		},
 	}
 	return istio_route.TranslateRoute(
@@ -1262,6 +1262,18 @@ func (lb *ListenerBuilder) translateWaypointRoute(
 		meshGateway,
 		opts,
 	)
+}
+
+// waypointDestinationRule resolves the DestinationRule the same way CDS does for the cluster the
+// waypoint sends to: inbound for services attached to this waypoint, which ignores workload
+// selectors, and outbound for everything else.
+func (lb *ListenerBuilder) waypointDestinationRule(hostname host.Name) *model.ConsolidatedDestRule {
+	dir := model.TrafficDirectionOutbound
+	_, wps := findWaypointResources(lb.node, lb.push)
+	if _, f := wps.services[hostname]; f {
+		dir = model.TrafficDirectionInbound
+	}
+	return lb.node.SidecarScope.DestinationRule(dir, lb.node, hostname)
 }
 
 // getWaypointDestinationCluster generates a cluster name for the route. If the destination is invalid
