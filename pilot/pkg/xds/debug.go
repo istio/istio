@@ -687,7 +687,8 @@ func newPushRequestWithoutCacheWrites(push *model.PushContext) *model.PushReques
 // redactWasmPullSecret replaces the Wasm image pull secret that istiod resolved into the Wasm VM
 // environment of an ECDS resource with a placeholder. The credential is only put there so that
 // istio-agent can pull the module, and the agent strips it before forwarding the config to Envoy;
-// it must never be served back out of the debug interface, which any authenticated proxy can reach.
+// it must never be served back out of the debug interface, which is reachable without control
+// plane privileges.
 func redactWasmPullSecret(cfg *wasmextensions.PluginConfig) {
 	vmenvs := cfg.GetVmConfig().GetEnvironmentVariables()
 	if vmenvs == nil {

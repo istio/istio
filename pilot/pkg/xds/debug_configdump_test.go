@@ -80,9 +80,9 @@ func ecdsResource(name string, filter proto.Message) *discovery.Resource {
 
 // TestConfigDumpRedactsWasmPullSecret asserts that the image pull secret istiod resolves into an
 // ECDS resource is never served back out of the debug interface, for every Wasm filter type.
-// /debug/config_dump is reachable by any authenticated proxy, including proxies outside the control
-// plane namespace, so a plaintext registry credential in its output is a disclosure to callers that
-// have no permission to read the Secret itself.
+// /debug/config_dump is reachable without control plane privileges, so a plaintext registry
+// credential in its output is a disclosure to callers with debug access to the proxy that have no
+// permission to read the Secret itself.
 func TestConfigDumpRedactsWasmPullSecret(t *testing.T) {
 	cases := []struct {
 		name string
