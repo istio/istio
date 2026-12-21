@@ -3,4 +3,21 @@ kind: security-fix
 area: security
 releaseNotes:
   - |
-    **Fixed** proxyless gRPC servers enforcing `AuthorizationPolicy` differently from sidecars. An `ALLOW` policy with no rules (such as allow-nothing) now denies all requests, principals follow the mesh trust domain and its aliases, and dry-run policies are no longer enforced. `CUSTOM` policies, which proxyless gRPC cannot send to an external authorizer, now deny the requests they match. Proxyless servers that relied on the old behavior may start to return `PermissionDenied`.
+    **Fixed** proxyless gRPC servers enforcing `AuthorizationPolicy` differently from sidecars. An `ALLOW` policy with no rules (such as allow-nothing) now denies all requests, principals follow the mesh trust domain and its aliases, and dry-run `ALLOW` and `DENY` policies are no longer enforced. `CUSTOM` policies, which proxyless gRPC cannot send to an external authorizer, now deny the requests they match. Proxyless servers that relied on the old behavior may start to return `PermissionDenied`.
+
+upgradeNotes:
+  - title: Proxyless gRPC servers enforce `AuthorizationPolicy` like sidecars.
+    content: |
+      Proxyless gRPC servers now apply `AuthorizationPolicy` the same way sidecars do. This changes
+      which requests are allowed:
+
+      - An `ALLOW` policy with no rules, such as allow-nothing, now denies all requests.
+      - `ALLOW` and `DENY` policies with the `istio.io/dry-run` annotation are no longer enforced.
+      - Principals are matched against the mesh trust domain and its aliases.
+      - `CUSTOM` policies now deny the requests they match, because proxyless gRPC cannot call an
+        external authorizer.
+
+      Before you upgrade, list the `AuthorizationPolicy` resources that select proxyless gRPC workloads.
+      Check that their rules allow the traffic you expect, and remove `CUSTOM` policies from those
+      workloads or move the workloads to a sidecar. After the upgrade, watch the servers for
+      `PermissionDenied` errors.

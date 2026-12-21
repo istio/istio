@@ -28,6 +28,7 @@ import (
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	lru "github.com/hashicorp/golang-lru/v2"
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 
 	"istio.io/api/annotation"
@@ -224,6 +225,31 @@ func buildInboundFilterChain(rbacFilters []*hcm.HttpFilter, nameSuffix string, t
 	return out
 }
 
+// customWarned keeps the CUSTOM policy warning to one line per proxy and set of policies, instead of
+// one line on every push.
+var customWarned = newWarnOnce(4096)
+
+// warnOnce remembers which (proxy, policies) pairs were already logged. Its size is bounded, so it
+// does not grow as proxies come and go. A hit does not refresh a pair, so pairs are evicted in the
+// order they were added. An evicted pair is logged again.
+type warnOnce struct {
+	seen *lru.Cache[string, struct{}]
+}
+
+func newWarnOnce(size int) warnOnce {
+	seen, err := lru.New[string, struct{}](size)
+	if err != nil {
+		panic(err)
+	}
+	return warnOnce{seen: seen}
+}
+
+// first returns true the first time it sees this proxy with these policies.
+func (w warnOnce) first(proxyID string, policies []string) bool {
+	contained, _ := w.seen.ContainsOrAdd(proxyID+"\x00"+strings.Join(policies, ","), struct{}{})
+	return !contained
+}
+
 // buildRBACFilters builds the inbound RBAC filters for a proxyless gRPC server.
 //
 // The rules come from the sidecar builder (security/authz/builder), so rule-less policies, trust
@@ -252,8 +278,13 @@ func buildRBACFilters(node *model.Proxy, push *model.PushContext) []*hcm.HttpFil
 			}
 			deny = append(deny, p)
 		}
-		log.Warnf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
-			node.ID, names)
+		if customWarned.first(node.ID, names) {
+			log.Warnf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
+				node.ID, names)
+		} else {
+			log.Debugf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
+				node.ID, names)
+		}
 	}
 	tdBundle := trustdomain.NewBundle(push.Mesh.GetTrustDomain(), push.Mesh.GetTrustDomainAliases())
 	b := builder.New(tdBundle, push, model.AuthorizationPoliciesResult{Deny: deny, Allow: policies.Allow}, builder.Option{})

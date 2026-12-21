@@ -158,3 +158,31 @@ func TestTryFindFQDN(t *testing.T) {
 		})
 	}
 }
+
+func TestWarnOnce(t *testing.T) {
+	w := newWarnOnce(2)
+	steps := []struct {
+		proxy    string
+		policies []string
+		want     bool
+	}{
+		{"a", []string{"ns/p1"}, true},
+		{"a", []string{"ns/p1"}, false},
+		// A new set of policies on the same proxy is logged again.
+		{"a", []string{"ns/p1", "ns/p2"}, true},
+		{"a", []string{"ns/p1", "ns/p2"}, false},
+		// The same policies on another proxy are logged. This evicts the oldest entry.
+		{"b", []string{"ns/p1"}, true},
+		{"b", []string{"ns/p1"}, false},
+		// The evicted entry is logged again, so the cache stays bounded.
+		{"a", []string{"ns/p1"}, true},
+	}
+	for i, s := range steps {
+		if got := w.first(s.proxy, s.policies); got != s.want {
+			t.Errorf("step %d: first(%q, %v) = %v, want %v", i, s.proxy, s.policies, got, s.want)
+		}
+	}
+	if n := w.seen.Len(); n != 2 {
+		t.Errorf("cache holds %d entries, want 2", n)
+	}
+}
