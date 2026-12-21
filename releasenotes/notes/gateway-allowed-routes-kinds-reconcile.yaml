@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63514
+releaseNotes:
+  - |
+    **Fixed** an issue where updating `listeners[].allowedRoutes.kinds` on a Gateway API Gateway or ListenerSet updated the listener's `supportedKinds` status but did not re-evaluate routes attached to that listener until istiod was restarted.
