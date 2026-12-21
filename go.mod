@@ -1,6 +1,6 @@
 module istio.io/istio
 
-go 1.27.1
+go 1.27.0
 
 // go 1.24 made listeners use MPTCP by default; istio does not need it
 godebug multipathtcp=0
