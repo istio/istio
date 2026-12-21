@@ -53,7 +53,7 @@ func ValidateK8sJwt(kubeClient kubernetes.Interface, targetToken string, aud []s
 	}
 	reviewRes, err := kubeClient.AuthenticationV1().TokenReviews().Create(context.TODO(), tokenReview, metav1.CreateOptions{})
 	if err != nil {
-		return security.KubernetesInfo{}, err
+		return security.KubernetesInfo{}, fmt.Errorf("%w: %w", security.ErrAuthBackend, err)
 	}
 
 	return getTokenReviewResult(reviewRes)

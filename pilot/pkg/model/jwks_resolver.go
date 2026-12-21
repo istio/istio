@@ -636,15 +636,19 @@ func (r *JwksResolver) Close() {
 var blockedCIDRDialContext = security.BlockedIPDialContext(&net.Dialer{}, jwksBlockedIP)
 
 // jwksBlockedIP blocks link-local addresses (which include cloud instance metadata endpoints such
-// as 169.254.169.254) and well-known cloud metadata addresses outside the link-local range, neither
-// of which has a legitimate use as a JWKS host, plus any operator-configured ranges from
-// BlockedCIDRsInJWKURIs. This mirrors the always-on default applied to Wasm module fetches
-// (pkg/trafficextension/ssrf.go). Private (RFC1918/ULA) and loopback ranges are not blocked by default since
+// as 169.254.169.254), well-known cloud metadata addresses outside the link-local range, and
+// loopback addresses, none of which has a legitimate use as a JWKS host: istiod fetches JWKS
+// server-side, so a loopback jwksUri reaches endpoints that trust localhost callers, such as
+// istiod's own debug endpoints on the monitoring port. Operator-configured ranges from
+// BlockedCIDRsInJWKURIs are additive. Private (RFC1918/ULA) ranges are not blocked by default since
 // in-cluster OIDC providers (e.g. Keycloak) legitimately live in private space; operators can add
-// them via BLOCKED_CIDRS_IN_JWKS_URIS.
+// them via BLOCKED_CIDRS_IN_JWKS_URIS, or re-allow loopback with BLOCK_LOOPBACK_IN_JWKS_URIS=false.
 func jwksBlockedIP(ip net.IP) error {
 	if security.IsLinkLocal(ip) {
 		return fmt.Errorf("connection blocked: resolved IP %s is link-local", ip.String())
+	}
+	if features.BlockLoopbackInJWKSURIs && ip.IsLoopback() {
+		return fmt.Errorf("connection blocked: resolved IP %s is a loopback address", ip.String())
 	}
 	if security.IsKnownCloudMetadataAddress(ip) {
 		return fmt.Errorf("connection blocked: resolved IP %s is a known cloud metadata address", ip.String())

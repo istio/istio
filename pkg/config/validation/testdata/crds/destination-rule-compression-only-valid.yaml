@@ -1,0 +1,287 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-empty
+spec:
+  host: reviews
+  trafficPolicy:
+    compression: {}
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-unset
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress: {}
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-false
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: false
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-true
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: true
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-empty
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression: {}
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-unset
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress: {}
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-false
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: false
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-true
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: true
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-empty
+spec:
+  host: reviews
+  trafficPolicy:
+    compression: {}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-unset
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress: {}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-false
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: false
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-true
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: true
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-empty
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression: {}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-unset
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress: {}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-false
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: false
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-true
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: true
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-empty
+spec:
+  host: reviews
+  trafficPolicy:
+    compression: {}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-unset
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress: {}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-false
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: false
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-destination-true
+spec:
+  host: reviews
+  trafficPolicy:
+    compression:
+      response:
+        decompress:
+          enabled: true
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-empty
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression: {}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-unset
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress: {}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-false
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: false
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: compression-only-subset-true
+spec:
+  host: reviews
+  subsets:
+  - name: v1
+    trafficPolicy:
+      compression:
+        response:
+          decompress:
+            enabled: true

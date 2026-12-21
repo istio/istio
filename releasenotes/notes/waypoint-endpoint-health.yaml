@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where waypoints could route traffic to unready endpoints
+    when a DestinationRule set a positive `minHealthPercent` on a subset or
+    on a Service using `trafficDistribution`.

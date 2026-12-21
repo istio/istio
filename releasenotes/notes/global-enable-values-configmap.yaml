@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: feature
+area: installation
+
+releaseNotes:
+  - |
+    **Added** a `global.enableValuesConfigMap` value (default `true`) to the istiod Helm chart. Set it to `false` to skip rendering the `values` ConfigMap that contains the final Helm values.

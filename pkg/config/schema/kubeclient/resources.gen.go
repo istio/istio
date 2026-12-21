@@ -37,6 +37,7 @@ import (
 
 	apiistioioapiextensionsv1alpha1 "istio.io/client-go/pkg/apis/extensions/v1alpha1"
 	apiistioioapinetworkingv1 "istio.io/client-go/pkg/apis/networking/v1"
+	apiistioioapinetworkingv1alpha1 "istio.io/client-go/pkg/apis/networking/v1alpha1"
 	apiistioioapinetworkingv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	apiistioioapinetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	apiistioioapisecurityv1 "istio.io/client-go/pkg/apis/security/v1"
@@ -86,6 +87,8 @@ func GetWriteClient[T runtime.Object](c ClientGetter, namespace string) ktypes.W
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(namespace).(ktypes.WriteAPI[T])
 	case *k8sioapiautoscalingv2.HorizontalPodAutoscaler:
 		return c.Kube().AutoscalingV2().HorizontalPodAutoscalers(namespace).(ktypes.WriteAPI[T])
+	case *apiistioioapinetworkingv1alpha1.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(namespace).(ktypes.WriteAPI[T])
 	case *sigsk8siogatewayapiinferenceextensionapiv1.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(namespace).(ktypes.WriteAPI[T])
 	case *k8sioapinetworkingv1.Ingress:
@@ -193,6 +196,8 @@ func GetClient[T, TL runtime.Object](c ClientGetter, namespace string) ktypes.Re
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(namespace).(ktypes.ReadWriteAPI[T, TL])
 	case *k8sioapiautoscalingv2.HorizontalPodAutoscaler:
 		return c.Kube().AutoscalingV2().HorizontalPodAutoscalers(namespace).(ktypes.ReadWriteAPI[T, TL])
+	case *apiistioioapinetworkingv1alpha1.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(namespace).(ktypes.ReadWriteAPI[T, TL])
 	case *sigsk8siogatewayapiinferenceextensionapiv1.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(namespace).(ktypes.ReadWriteAPI[T, TL])
 	case *k8sioapinetworkingv1.Ingress:
@@ -300,6 +305,8 @@ func gvrToObject(g schema.GroupVersionResource) runtime.Object {
 		return &sigsk8siogatewayapiapisv1.HTTPRoute{}
 	case gvr.HorizontalPodAutoscaler:
 		return &k8sioapiautoscalingv2.HorizontalPodAutoscaler{}
+	case gvr.InboundTrafficPolicy:
+		return &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{}
 	case gvr.InferencePool:
 		return &sigsk8siogatewayapiinferenceextensionapiv1.InferencePool{}
 	case gvr.Ingress:
@@ -494,6 +501,13 @@ func getInformerFiltered(c ClientGetter, opts ktypes.InformerOptions, g schema.G
 		}
 		w = func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			return c.Kube().AutoscalingV2().HorizontalPodAutoscalers(opts.Namespace).Watch(ctx, options)
+		}
+	case gvr.InboundTrafficPolicy:
+		l = func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
+			return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(opts.Namespace).List(ctx, options)
+		}
+		w = func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+			return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(opts.Namespace).Watch(ctx, options)
 		}
 	case gvr.InferencePool:
 		l = func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {

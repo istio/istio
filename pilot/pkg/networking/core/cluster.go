@@ -577,10 +577,18 @@ func (configgen *ConfigGeneratorImpl) buildOutboundClusters(cb *ClusterBuilder, 
 
 			// create default cluster
 			discoveryType := convertResolution(cb.proxyType, service)
+			headlessHBONE := false
+			if discoveryType == cluster.Cluster_ORIGINAL_DST {
+				if headlessHBONE = cb.useHeadlessHBONE(service, port); headlessHBONE {
+					discoveryType = cluster.Cluster_STATIC
+					lbEndpoints = headlessHBONEEndpoints()
+				}
+			}
 			defaultCluster := cb.buildCluster(clusterKey.clusterName, discoveryType, lbEndpoints, model.TrafficDirectionOutbound, port, service, nil, "")
 			if defaultCluster == nil {
 				continue
 			}
+			defaultCluster.headlessHBONE = headlessHBONE
 			defaultCluster.dnsWrappedLocalityLbEndpoints = dnsWrappedLocalityLbEndpoints
 
 			// if the service uses persistent sessions, override status allows

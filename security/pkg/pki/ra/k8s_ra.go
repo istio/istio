@@ -92,7 +92,7 @@ func (r *KubernetesRA) kubernetesSign(ctx context.Context, csrPEM []byte, caCert
 
 // Sign takes a PEM-encoded CSR and cert opts, and returns a certificate signed by k8s CA.
 func (r *KubernetesRA) Sign(csrPEM []byte, certOpts ca.CertOpts) ([]byte, error) {
-	_, err := preSign(r.raOpts, csrPEM, certOpts.SubjectIDs, certOpts.TTL, certOpts.ForCA)
+	lifetime, err := preSign(r.raOpts, csrPEM, certOpts.SubjectIDs, certOpts.TTL, certOpts.ForCA)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,9 @@ func (r *KubernetesRA) Sign(csrPEM []byte, certOpts ca.CertOpts) ([]byte, error)
 	}
 
 	certSigner := certOpts.CertSigner
-	return r.kubernetesSign(context.Background(), csrPEM, r.raOpts.CaCertFile, certSigner, certOpts.TTL)
+	// Always send the lifetime resolved by preSign. A zero lifetime would leave
+	// expirationSeconds unset on the CSR and let the signer pick its own default.
+	return r.kubernetesSign(context.Background(), csrPEM, r.raOpts.CaCertFile, certSigner, lifetime)
 }
 
 // SignWithCertChain is similar to Sign but returns the leaf cert and the entire cert chain.

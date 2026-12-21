@@ -217,6 +217,8 @@ func TestPreSignTTLCap(t *testing.T) {
 	cases := []struct {
 		name                 string
 		maxRAWorkloadCertTTL time.Duration
+		zeroDefaultCertTTL   bool
+		zeroMaxCertTTL       bool
 		requested            time.Duration
 		wantErr              bool
 		wantTTL              time.Duration
@@ -225,6 +227,35 @@ func TestPreSignTTLCap(t *testing.T) {
 			name:      "zero requested uses default",
 			requested: 0,
 			wantTTL:   24 * time.Hour,
+		},
+		{
+			name:      "negative requested uses default",
+			requested: -time.Hour,
+			wantTTL:   24 * time.Hour,
+		},
+		{
+			name:                 "zero requested uses default bounded by custom cap",
+			maxRAWorkloadCertTTL: 12 * time.Hour,
+			requested:            0,
+			wantTTL:              12 * time.Hour,
+		},
+		{
+			name:                 "zero requested uses default bounded by MaxCertTTL",
+			maxRAWorkloadCertTTL: 200 * 24 * time.Hour,
+			requested:            0,
+			wantTTL:              24 * time.Hour,
+		},
+		{
+			name:               "zero requested with zero default TTL rejected",
+			zeroDefaultCertTTL: true,
+			requested:          0,
+			wantErr:            true,
+		},
+		{
+			name:           "zero requested with zero max TTL rejected",
+			zeroMaxCertTTL: true,
+			requested:      0,
+			wantErr:        true,
 		},
 		{
 			name:      "below default cap accepted",
@@ -265,6 +296,12 @@ func TestPreSignTTLCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			o := *opts
 			o.MaxRAWorkloadCertTTL = tc.maxRAWorkloadCertTTL
+			if tc.zeroDefaultCertTTL {
+				o.DefaultCertTTL = 0
+			}
+			if tc.zeroMaxCertTTL {
+				o.MaxCertTTL = 0
+			}
 			ttl, err := preSign(&o, validCSRPEM(t), []string{testPreSignIdentity}, tc.requested, false)
 			if tc.wantErr {
 				if err == nil {

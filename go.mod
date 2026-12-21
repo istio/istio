@@ -23,8 +23,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.10.1+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261212214834-d967856f0784
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261212214834-d967856f0784
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261218192819-6a30ce59cd3e
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
@@ -100,8 +100,8 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v4 v4.3.3
-	istio.io/api v1.32.0-alpha.0.0.20261215171123-f33d510a75c6
-	istio.io/client-go v1.32.0-alpha.0.0.20261215171624-cdab0471f265
+	istio.io/api v1.32.0-alpha.0.0.20261218192307-da47f9e153ad
+	istio.io/client-go v1.32.0-alpha.0.0.20261220182407-6d8aefeee9b9
 	k8s.io/api v0.37.2
 	k8s.io/apiextensions-apiserver v0.37.2
 	k8s.io/apimachinery v0.37.2
