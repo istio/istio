@@ -27,6 +27,7 @@ import (
 	"istio.io/istio/cni/pkg/routing"
 	"istio.io/istio/cni/pkg/trafficmanager"
 	"istio.io/istio/cni/pkg/util"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -36,6 +37,11 @@ type meshDataplane struct {
 	hostTrafficManager trafficmanager.TrafficRuleManager
 	hostAddrSet        set.AddressSetManager
 	hostProbeRoutes    *routing.HostProbeRoutes
+
+	// hostAddrOwners tracks, per IP, the UIDs of enrolled pods that hold it (oldest first). Normally
+	// one, but a faulty IPAM can give two live pods the same IP; removing one must not drop the other's entry.
+	hostAddrOwnersMu sync.Mutex
+	hostAddrOwners   map[netip.Addr][]string
 
 	// branchENIRules tracks the branch ENI routing info we added rules for,
 	// keyed by pod IP. We cache it at add time so teardown can delete the rules
@@ -354,6 +360,9 @@ func (s *meshDataplane) addPodToHostAddrSet(pod *corev1.Pod, podIPs []netip.Addr
 				log.Errorf("failed adding ip %s to addressSet, error was %s", pip, err)
 			} else {
 				addedIps = append(addedIps, pip)
+				if s.trackHostAddrOwner(pip, podUID) {
+					log.Warnf("ip %s is held by multiple enrolled pods on this node; IPAM may have assigned a duplicate address", pip)
+				}
 			}
 
 			// Detect branch ENI pods (AWS VPC CNI with Security Groups for Pods).
@@ -393,11 +402,22 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 		}
 		log.Debugf("removed pod from host addressSet by pod UID %s", podUID)
 
+		stillHeld := s.releaseHostAddrOwner(podUID)
+		for ip, owner := range stillHeld {
+			if err := s.hostAddrSet.AddIP(ip, uint8(unix.IPPROTO_TCP), owner, true); err != nil {
+				return err
+			}
+			log.Warnf("ip %s is still held by pod UID %s, kept in host addressSet", ip, owner)
+		}
+
 		// Clean up branch ENI rules if we added any. Use the cached info from
 		// the add path instead of re-detecting, since aws-vpc-cni may have
 		// already torn down its iif rules.
 		if EnableAWSBranchENIProbe {
 			for _, pip := range podIPs {
+				if _, held := stillHeld[pip]; held {
+					continue
+				}
 				if info := s.forgetBranchENIRoute(pip); info != nil {
 					delBranchENIRules(pip, info)
 				}
@@ -405,6 +425,47 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 		}
 		return nil
 	})
+}
+
+// trackHostAddrOwner records podUID as a holder of ip and reports whether other pods already hold it.
+func (s *meshDataplane) trackHostAddrOwner(ip netip.Addr, podUID string) bool {
+	s.hostAddrOwnersMu.Lock()
+	defer s.hostAddrOwnersMu.Unlock()
+	if s.hostAddrOwners == nil {
+		s.hostAddrOwners = map[netip.Addr][]string{}
+	}
+	uids := s.hostAddrOwners[ip]
+	if i := slices.Index(uids, podUID); i >= 0 {
+		uids = slices.Delete(uids, i)
+	}
+	shared := len(uids) > 0
+	// Most recent add goes last: it is the owner recorded in the ipset.
+	s.hostAddrOwners[ip] = append(uids, podUID)
+	return shared
+}
+
+// releaseHostAddrOwner drops podUID as a holder of every IP and returns, for IPs other pods still hold, the UID that should own the entry.
+func (s *meshDataplane) releaseHostAddrOwner(podUID string) map[netip.Addr]string {
+	s.hostAddrOwnersMu.Lock()
+	defer s.hostAddrOwnersMu.Unlock()
+	var stillHeld map[netip.Addr]string
+	for ip, uids := range s.hostAddrOwners {
+		i := slices.Index(uids, podUID)
+		if i < 0 {
+			continue
+		}
+		if len(uids) == 1 {
+			delete(s.hostAddrOwners, ip)
+			continue
+		}
+		remaining := slices.Delete(uids, i)
+		s.hostAddrOwners[ip] = remaining
+		if stillHeld == nil {
+			stillHeld = map[netip.Addr]string{}
+		}
+		stillHeld[ip] = remaining[len(remaining)-1]
+	}
+	return stillHeld
 }
 
 func pruneHostAddrSet(expected sets.Set[netip.Addr], hostsideProbeSet set.AddressSetManager) error {

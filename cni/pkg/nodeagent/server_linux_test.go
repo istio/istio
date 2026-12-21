@@ -874,3 +874,152 @@ func getFakeDP(fs *fakeServer, fakeClient kubernetes.Interface) *meshDataplane {
 
 	return getFakeDPWithAddressSet(fs, fakeClient, setWrapper)
 }
+
+type statefulAddrSet struct {
+	entries map[netip.Addr]string
+}
+
+func (s *statefulAddrSet) AddIP(ip netip.Addr, _ uint8, comment string, _ bool) error {
+	s.entries[ip] = comment
+	return nil
+}
+
+func (s *statefulAddrSet) DeleteIP(ip netip.Addr, _ uint8) error {
+	delete(s.entries, ip)
+	return nil
+}
+
+func (s *statefulAddrSet) Flush() error {
+	clear(s.entries)
+	return nil
+}
+
+func (s *statefulAddrSet) DestroySet() error { return nil }
+
+func (s *statefulAddrSet) ClearEntriesWithComment(comment string) error {
+	for ip, c := range s.entries {
+		if c == comment {
+			delete(s.entries, ip)
+		}
+	}
+	return nil
+}
+
+func (s *statefulAddrSet) ClearEntriesWithIP(ip netip.Addr) error {
+	delete(s.entries, ip)
+	return nil
+}
+
+func (s *statefulAddrSet) ClearEntriesWithIPAndComment(ip netip.Addr, comment string) (string, error) {
+	if c, ok := s.entries[ip]; ok {
+		if c != comment {
+			return c, nil
+		}
+		delete(s.entries, ip)
+	}
+	return "", nil
+}
+
+func (s *statefulAddrSet) ListEntriesByIP() ([]netip.Addr, error) {
+	var out []netip.Addr
+	for ip := range s.entries {
+		out = append(out, ip)
+	}
+	return out, nil
+}
+
+func (s *statefulAddrSet) GetPrefix() string { return "stateful" }
+
+func TestMeshDataplaneRemovePodKeepsIPHeldByAnotherPod(t *testing.T) {
+	test.SetForTest(t, &pconstants.HostNetNSPath, pconstants.SelfNetNSPath)
+
+	older := buildConvincingPod(false)
+	older.Name, older.UID = "older", "older-uid"
+	newer := buildConvincingPod(false)
+	newer.Name, newer.UID = "newer", "newer-uid"
+
+	fakeClientSet := fake.NewClientset(older)
+	set := &statefulAddrSet{entries: map[netip.Addr]string{}}
+	dp := getFakeDPWithAddressSet(&fakeServer{}, fakeClientSet, set)
+
+	sharedIPs := []netip.Addr{netip.MustParseAddr("2.2.2.2"), netip.MustParseAddr("3.3.3.3")}
+	_, err := dp.addPodToHostAddrSet(older, sharedIPs)
+	assert.NoError(t, err)
+	_, err = dp.addPodToHostAddrSet(newer, sharedIPs)
+	assert.NoError(t, err)
+
+	assert.NoError(t, dp.removePodFromHostAddrSet(newer))
+
+	for _, ip := range sharedIPs {
+		_, ok := set.entries[ip]
+		assert.Equal(t, ok, true, "probe exemption for "+ip.String()+" must survive deletion of the other pod holding it")
+	}
+}
+
+func TestMeshDataplaneRemovePodKeepsLaterAddedIPHeldByAnotherPod(t *testing.T) {
+	test.SetForTest(t, &pconstants.HostNetNSPath, pconstants.SelfNetNSPath)
+
+	older := buildConvincingPod(false)
+	older.Name, older.UID = "older", "older-uid"
+	newer := buildConvincingPod(false)
+	newer.Name, newer.UID = "newer", "newer-uid"
+
+	addrs := &statefulAddrSet{entries: map[netip.Addr]string{}}
+	dp := getFakeDPWithAddressSet(&fakeServer{}, fake.NewClientset(older), addrs)
+
+	first, second := netip.MustParseAddr("2.2.2.2"), netip.MustParseAddr("3.3.3.3")
+	_, err := dp.addPodToHostAddrSet(older, []netip.Addr{first, second})
+	assert.NoError(t, err)
+	_, err = dp.addPodToHostAddrSet(newer, []netip.Addr{first})
+	assert.NoError(t, err)
+	// the newer pod's second IP only appears in a later status update
+	_, err = dp.addPodToHostAddrSet(newer, []netip.Addr{first, second})
+	assert.NoError(t, err)
+
+	newer.Status = corev1.PodStatus{}
+	assert.NoError(t, dp.removePodFromHostAddrSet(newer))
+
+	for _, ip := range []netip.Addr{first, second} {
+		assert.Equal(t, addrs.entries[ip], "older-uid")
+	}
+}
+
+func TestMeshDataplaneRemovePodWithThreeHoldersOfOneIP(t *testing.T) {
+	ip := netip.MustParseAddr("2.2.2.2")
+	cases := []struct {
+		name   string
+		remove []string
+		// owner of the entry after each removal; empty means the entry is gone
+		owners []string
+	}{
+		{"middle, owner, last", []string{"b", "c", "a"}, []string{"c", "a", ""}},
+		{"oldest, middle, owner", []string{"a", "b", "c"}, []string{"c", "c", ""}},
+		{"owner, then newest remaining", []string{"c", "b", "a"}, []string{"b", "a", ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &pconstants.HostNetNSPath, pconstants.SelfNetNSPath)
+
+			pods := map[string]*corev1.Pod{}
+			addrs := &statefulAddrSet{entries: map[netip.Addr]string{}}
+			dp := getFakeDPWithAddressSet(&fakeServer{}, fake.NewClientset(), addrs)
+			for _, name := range []string{"a", "b", "c"} {
+				pod := buildConvincingPod(false)
+				pod.Name, pod.UID = name, types.UID(name+"-uid")
+				pods[name] = pod
+				_, err := dp.addPodToHostAddrSet(pod, []netip.Addr{ip})
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, addrs.entries[ip], "c-uid")
+
+			for i, name := range tc.remove {
+				assert.NoError(t, dp.removePodFromHostAddrSet(pods[name]))
+				want := ""
+				if tc.owners[i] != "" {
+					want = tc.owners[i] + "-uid"
+				}
+				assert.Equal(t, addrs.entries[ip], want)
+			}
+		})
+	}
+}
