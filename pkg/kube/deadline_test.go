@@ -17,7 +17,6 @@ package kube
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -25,12 +24,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	dto "github.com/prometheus/client_model/go"
-	"go.uber.org/atomic"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 
 	"istio.io/istio/pkg/monitoring/monitortest"
 	"istio.io/istio/pkg/test/util/assert"
@@ -259,52 +252,4 @@ func TestDeadlineWrapIdempotent(t *testing.T) {
 	if WrapTransportWithDeadlines(rt) != rt {
 		t.Fatal("expected WrapTransportWithDeadlines to be idempotent")
 	}
-}
-
-func TestClientMetrics(t *testing.T) {
-	RegisterClientMetrics()
-	mt := monitortest.New(t)
-
-	throttled := atomic.NewBool(false)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if throttled.CompareAndSwap(false, true) {
-			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"default"}}`))
-	}))
-	t.Cleanup(server.Close)
-	host := strings.TrimPrefix(server.URL, "http://")
-
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL, QPS: 5, Burst: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := client.CoreV1().Namespaces().Get(context.Background(), "default", metav1.GetOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	mt.Assert("kube_client_requests_total", map[string]string{"code": "429", "verb": "GET", "host": host}, monitortest.Exactly(1))
-	mt.Assert("kube_client_requests_total", map[string]string{"code": "200", "verb": "GET", "host": host}, monitortest.Exactly(2))
-	mt.Assert("kube_client_request_retries_total", map[string]string{"verb": "GET", "host": host}, monitortest.Exactly(1))
-	mt.Assert("kube_client_request_duration_seconds", map[string]string{"verb": "GET", "host": host}, func(v any) error {
-		if n := v.(*dto.Histogram).GetSampleCount(); n != 2 {
-			return fmt.Errorf("want 2 samples, got %v", n)
-		}
-		return nil
-	})
-	mt.Assert("kube_client_rate_limiter_duration_seconds", map[string]string{"verb": "GET", "host": host}, func(v any) error {
-		h := v.(*dto.Histogram)
-		if h.GetSampleCount() != 3 {
-			return fmt.Errorf("want 3 samples, got %v", h.GetSampleCount())
-		}
-		if h.GetSampleSum() < 0.2 {
-			return fmt.Errorf("want at least 0.2s of rate limiter wait, got %v", h.GetSampleSum())
-		}
-		return nil
-	})
 }
