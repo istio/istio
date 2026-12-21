@@ -154,6 +154,9 @@ func NewGatewayScopeKey(proxyType NodeType, namespace string, gateways []string)
 }
 
 // PrevMergedGateway describes previous state of the gateway relevant to CDS and EDS.
+// CDS pushes for Gateway updates are skipped unless one of these fields changes, so any new
+// cluster-relevant MergedGateway field must be added here, copied in SetGatewaysForProxy,
+// and diffed in cdsNeedsPush so changes to it can trigger a CDS push.
 type PrevMergedGateway struct {
 	ContainsAutoPassthroughGateways     bool
 	ContainsIstioMutualTLSGatewayServer bool
