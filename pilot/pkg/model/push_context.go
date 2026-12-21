@@ -2521,35 +2521,31 @@ func (ps *PushContext) initEnvoyFilters(env *Environment, changed sets.Set[types
 		return
 	}
 
-	changedNamespaces := sets.New[string]()
+	changedByNamespace := map[string][]string{}
 	for ck := range changed {
-		changedNamespaces.Insert(ck.Namespace)
+		changedByNamespace[ck.Namespace] = append(changedByNamespace[ck.Namespace], ck.Name)
 	}
 
 	ps.envoyFiltersByNamespace = maps.Clone(previousIndex)
 
-	for ns := range changedNamespaces {
-		envoyFilterConfigs := env.List(gvk.EnvoyFilter, ns)
-		if len(envoyFilterConfigs) == 0 {
+	for ns, names := range changedByNamespace {
+		// Only changed filters are read from the store. Unchanged filters keep their previous wrapper, even if the
+		// store already reflects a pending update or deletion, until their own event arrives. This keeps the
+		// old and new indexes differing only by changed keys, so recorded push impacts cover every change.
+		efws := make([]*EnvoyFilterWrapper, 0, len(previousIndex[ns])+len(names))
+		for _, efw := range previousIndex[ns] {
+			if !changed.Contains(types.NamespacedName{Namespace: ns, Name: efw.Name}) {
+				efws = append(efws, efw)
+			}
+		}
+		for _, name := range names {
+			if cfg := env.ConfigStore.Get(gvk.EnvoyFilter, name, ns); cfg != nil {
+				efws = append(efws, convertToEnvoyFilterWrapper(cfg))
+			}
+		}
+		if len(efws) == 0 {
 			delete(ps.envoyFiltersByNamespace, ns)
 			continue
-		}
-
-		prevNs, ok := previousIndex[ns]
-		efws := make([]*EnvoyFilterWrapper, 0, len(envoyFilterConfigs))
-		for _, envoyFilterConfig := range envoyFilterConfigs {
-			if ok && !changed.Contains(envoyFilterConfig.NamespacedName()) {
-				// this is a changed namespace, but this specific config is not changed, we can reuse the previous
-				f := slices.FindFunc(prevNs, func(efw *EnvoyFilterWrapper) bool {
-					return efw.Name == envoyFilterConfig.Name
-				})
-				if f != nil {
-					efws = append(efws, *f)
-					continue
-				}
-			}
-			// Rebuild the envoy filter in all other cases.
-			efws = append(efws, convertToEnvoyFilterWrapper(&envoyFilterConfig))
 		}
 
 		sortEnvoyFilters(efws)

@@ -197,6 +197,41 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		checkGenerators(t, gw, merged, true, true, false, false, false, false)
 	})
 
+	t.Run("deletion observed during another EF's push is still pushed when its event arrives", func(t *testing.T) {
+		keyA := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "a", Namespace: "istio-system"}
+		keyB := model.ConfigKey{Kind: kind.EnvoyFilter, Name: "b", Namespace: "istio-system"}
+		cg := core.NewConfigGenTest(t, core.TestOptions{})
+		for _, ef := range []config.Config{
+			makeEF("a", "istio-system", nil, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY),
+			makeEF("b", "istio-system", nil, networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_GATEWAY),
+		} {
+			_, err := cg.Env().Create(ef)
+			assert.NoError(t, err)
+		}
+		push1 := model.NewPushContext()
+		push1.InitContext(cg.Env(), cg.PushContext(), &model.PushRequest{Push: push1, ConfigsUpdated: sets.New(keyA, keyB)})
+		gw := newGateway(push1)
+
+		// B is deleted from the store, but only A's update event has been processed so far.
+		assert.NoError(t, cg.Env().Delete(gvk.EnvoyFilter, "b", "istio-system", nil))
+		_, err := cg.Env().Update(makeEF("a", "istio-system", nil, networking.EnvoyFilter_LISTENER, networking.EnvoyFilter_GATEWAY))
+		assert.NoError(t, err)
+		push2 := model.NewPushContext()
+		req2 := &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(keyA)}
+		push2.InitContext(cg.Env(), push1, req2)
+		checkGenerators(t, gw, req2, true, false, true, false, false, false)
+		gw.SetSidecarScope(push2)
+		assert.Equal(t, len(push2.EnvoyFilters(gw).Patches[networking.EnvoyFilter_CLUSTER]), 1)
+
+		// B's deletion event removes its cluster patch with a CDS push.
+		push3 := model.NewPushContext()
+		req3 := &model.PushRequest{Push: push3, ConfigsUpdated: sets.New(keyB)}
+		push3.InitContext(cg.Env(), push2, req3)
+		checkGenerators(t, gw, req3, true, true, false, false, false, false)
+		gw.SetSidecarScope(push3)
+		assert.Equal(t, len(push3.EnvoyFilters(gw).Patches[networking.EnvoyFilter_CLUSTER]), 0)
+	})
+
 	t.Run("coalesced HTTP_FILTER EF is stripped from CDS and RDS updates to preserve delta", func(t *testing.T) {
 		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
 		req := pushEnvoyFilters(t, ef)
