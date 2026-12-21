@@ -126,6 +126,9 @@ func proxyDependentOnConfig(proxy *model.Proxy, config model.ConfigKey, push *mo
 	// Detailed config dependencies check.
 	switch proxy.Type {
 	case model.Router, model.SidecarProxy:
+		if config.Kind == kind.InboundTrafficPolicy {
+			return config.Namespace == push.Mesh.GetRootNamespace() || config.Namespace == proxy.ConfigNamespace
+		}
 		if proxy.SidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
 			return true
 		} else if proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, push.Mesh.RootNamespace) {
@@ -216,9 +219,9 @@ func filterUnaffectedUpdates(proxy *model.Proxy, req *model.PushRequest) (*model
 }
 
 // filterWaypointUpdates drops the updates a waypoint's scope does not depend on: services and their
-// endpoints outside the scope, DestinationRules and VirtualServices for other services, and Address changes
-// attached to other waypoints. Other kinds depend on
-// more than the scope, such as policies, and are always kept.
+// endpoints outside the scope, DestinationRules and VirtualServices for other services, Address changes
+// attached to other waypoints, and InboundTrafficPolicy changes outside the root or attached Service
+// namespaces. Other kinds are always kept.
 func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.PushRequest, bool) {
 	if len(req.ConfigsUpdated) == 0 {
 		return req, true
@@ -233,6 +236,17 @@ func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.P
 			continue
 		}
 		switch config.Kind {
+		case kind.InboundTrafficPolicy:
+			if config.Namespace == rootNs {
+				relevant.Insert(config)
+				continue
+			}
+			for _, service := range req.Push.ServicesForWaypoint(model.WaypointKeyForProxy(proxy)) {
+				if service.Service.GetNamespace() == config.Namespace {
+					relevant.Insert(config)
+					break
+				}
+			}
 		case kind.Address:
 			if addressRelevant {
 				relevant.Insert(config)

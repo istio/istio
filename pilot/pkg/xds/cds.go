@@ -40,6 +40,7 @@ var skippedCdsConfigs = sets.New(
 	kind.Secret,
 	kind.ConfigMap,
 	kind.Telemetry,
+	kind.InboundTrafficPolicy,
 	kind.WasmPlugin,
 	kind.TrafficExtension,
 	kind.ProxyConfig,

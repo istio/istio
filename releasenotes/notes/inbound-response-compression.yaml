@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+  - |
+    **Added** experimental HTTP response compression through `InboundTrafficPolicy` for sidecars,
+    Istio gateways, Gateway API ingress Gateways, and waypoint Services. Supports
+    gzip, Brotli, and Zstandard with workload, namespace, mesh, and resource attachment scopes.

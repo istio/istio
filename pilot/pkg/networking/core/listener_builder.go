@@ -472,6 +472,18 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 
 	reqIDExtensionCtx := configureTracing(lb.push, lb.node, connectionManager, httpOpts.class, httpOpts.policySvc)
 
+	var compressorFilters []*hcm.HttpFilter
+	if httpOpts.class == istionetworking.ListenerClassSidecarInbound || httpOpts.class == istionetworking.ListenerClassGateway {
+		port := uint32(httpOpts.port)
+		if httpOpts.class == istionetworking.ListenerClassGateway && httpOpts.gatewayListenerPort != 0 {
+			if _, gatewayAPI := lb.node.Labels[label.IoK8sNetworkingGatewayGatewayName.Name]; gatewayAPI {
+				port = httpOpts.gatewayListenerPort
+			}
+		}
+		settings := lb.push.InboundTrafficPolicies.HTTPForPort(lb.node, httpOpts.policySvc, port)
+		compressorFilters = buildHTTPCompressors(settings.GetCompression().GetResponse())
+	}
+
 	filters := []*hcm.HttpFilter{}
 	if !httpOpts.isWaypoint {
 		trafficExtensions := lb.push.TrafficExtensionsByListenerInfo(lb.node, model.ListenerInfo{
@@ -503,6 +515,7 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 		rbacFilters, routeOverridableRBACFilters := authz.PartitionRouteOverridableRBACFilters(
 			lb.node, httpOpts.class, lb.authzBuilder.BuildHTTP(httpOpts.class))
 		filters = append(filters, rbacFilters...)
+		filters = append(filters, compressorFilters...)
 		// TODO: these feel like the wrong place to insert, but this retains backwards compatibility with the original implementation
 		filters = extension.PopAppendHTTPTrafficExtension(filters, trafficExtensions, extensions.TrafficExtension_STATS)
 		filters = extension.PopAppendHTTPTrafficExtension(filters, trafficExtensions, extensions.TrafficExtension_UNSPECIFIED)
@@ -567,6 +580,10 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 	if httpOpts.class == istionetworking.ListenerClassSidecarOutbound &&
 		util.IsAllowAnyDynamicDNSOutbound(lb.node) {
 		filters = append(filters, buildAllowAnyDynamicDNSHTTPForwardProxyFilter(lb.node.Metadata))
+	}
+
+	if httpOpts.isWaypoint {
+		filters = append(filters, compressorFilters...)
 	}
 
 	// Router filter must be last

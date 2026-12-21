@@ -39,6 +39,13 @@ type HTTP struct {
 	// It is mandatory to specify TLS settings
 	HTTP3 bool
 
+	// ResponseBodyBase64 preserves the complete HTTP body in Response.RawBody["base64"].
+	ResponseBodyBase64 bool
+
+	// DisableCompression prevents automatic Accept-Encoding negotiation and response
+	// decompression. Explicit Accept-Encoding headers are still sent unchanged.
+	DisableCompression bool
+
 	// Path specifies the URL path for the HTTP(s) request.
 	Path string
 

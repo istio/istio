@@ -132,6 +132,8 @@ func newForwardRequest(opts echo.CallOptions) *proto.ForwardEchoRequest {
 		ExpectedResponse:        opts.TCP.ExpectedResponse,
 		Http2:                   opts.HTTP.HTTP2,
 		Http3:                   opts.HTTP.HTTP3,
+		ResponseBodyBase64:      opts.HTTP.ResponseBodyBase64,
+		DisableCompression:      opts.HTTP.DisableCompression,
 		Method:                  opts.HTTP.Method,
 		ServerFirst:             opts.Port.ServerFirst,
 		Cert:                    opts.TLS.Cert,

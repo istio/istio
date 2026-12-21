@@ -112,12 +112,13 @@ type Server struct {
 
 	multiclusterController *multicluster.Controller
 
-	configController         model.ConfigStoreController
-	virtualServiceController *model.VirtualServiceController
-	ConfigStores             []model.ConfigStoreController
-	serviceEntryController   *serviceentry.Controller
-	agentgatewayController   *agentgateway.Controller
-	ambientIndex             ambient.Index
+	configController               model.ConfigStoreController
+	virtualServiceController       *model.VirtualServiceController
+	inboundTrafficPolicyController *model.InboundTrafficPolicyController
+	ConfigStores                   []model.ConfigStoreController
+	serviceEntryController         *serviceentry.Controller
+	agentgatewayController         *agentgateway.Controller
+	ambientIndex                   ambient.Index
 
 	httpServer  *http.Server // debug, monitoring and readiness Server.
 	httpAddr    string
@@ -951,6 +952,9 @@ func (s *Server) cachesSynced() bool {
 	if s.virtualServiceController != nil && !s.virtualServiceController.HasSynced() {
 		return false
 	}
+	if s.inboundTrafficPolicyController != nil && !s.inboundTrafficPolicyController.HasSynced() {
+		return false
+	}
 	return true
 }
 
@@ -1000,8 +1004,8 @@ func (s *Server) initRegistryEventHandlers() {
 			if schema.GroupVersionKind().Group == gvk.KubernetesGateway.Group {
 				continue
 			}
-			// Already handled by virtual service controller
-			if schema.GroupVersionKind() == gvk.VirtualService {
+			// Derived controllers notify xDS only after their outputs are ready.
+			if schema.GroupVersionKind() == gvk.VirtualService || schema.GroupVersionKind() == gvk.InboundTrafficPolicy {
 				continue
 			}
 			// Traffic extension controller already emits TrafficExtension events, we should suppress WasmPlugin events

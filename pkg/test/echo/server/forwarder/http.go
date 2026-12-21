@@ -17,6 +17,7 @@ package forwarder
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -74,8 +75,9 @@ func (c *httpProtocol) ForwardEcho(ctx context.Context, cfg *Config) (*proto.For
 func newHTTP3TransportGetter(cfg *Config) (httpTransportGetter, func()) {
 	newConn := func() *http3.Transport {
 		return &http3.Transport{
-			TLSClientConfig: cfg.tlsConfig,
-			QUICConfig:      &quic.Config{},
+			TLSClientConfig:    cfg.tlsConfig,
+			DisableCompression: cfg.Request.GetDisableCompression(),
+			QUICConfig:         &quic.Config{},
 		}
 	}
 	closeFn := func(conn *http3.Transport) func() {
@@ -103,7 +105,7 @@ func newHTTP3TransportGetter(cfg *Config) (httpTransportGetter, func()) {
 
 func newHTTP2TransportGetter(cfg *Config) (httpTransportGetter, func()) {
 	newConn := func() *http.Transport {
-		transport := &http.Transport{Protocols: new(http.Protocols)}
+		transport := &http.Transport{Protocols: new(http.Protocols), DisableCompression: cfg.Request.GetDisableCompression()}
 		if cfg.scheme == scheme.HTTPS {
 			transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return hbone.TLSDialWithDialer(newDialer(cfg), network, addr, hbone.H2ClientTLSConfig(cfg.tlsConfig, addr))
@@ -157,9 +159,10 @@ func newHTTPTransportGetter(cfg *Config) (httpTransportGetter, func()) {
 		}
 		out := &http.Transport{
 			// No connection pooling.
-			DisableKeepAlives: true,
-			TLSClientConfig:   cfg.tlsConfig,
-			DialContext:       dialContext,
+			DisableKeepAlives:  true,
+			DisableCompression: cfg.Request.GetDisableCompression(),
+			TLSClientConfig:    cfg.tlsConfig,
+			DialContext:        dialContext,
 		}
 
 		// Set the proxy in the transport, if specified.
@@ -247,13 +250,13 @@ func (c *httpCall) makeRequest(ctx context.Context, cfg *Config, requestID int) 
 	echo.ActiveRequestsField.WriteForRequest(&outBuffer, requestID, fmt.Sprintf("%d", c.e.ActiveRequests()))
 
 	// Process the response.
-	err = processHTTPResponse(requestID, httpResp, &outBuffer)
+	err = processHTTPResponse(requestID, httpResp, &outBuffer, r.GetResponseBodyBase64())
 
 	// Extract the output string.
 	return outBuffer.String(), err
 }
 
-func processHTTPResponse(requestID int, httpResp *http.Response, outBuffer *bytes.Buffer) error {
+func processHTTPResponse(requestID int, httpResp *http.Response, outBuffer *bytes.Buffer, bodyBase64 bool) error {
 	// Make sure we close the body before exiting.
 	defer func() {
 		if err := httpResp.Body.Close(); err != nil {
@@ -280,6 +283,11 @@ func processHTTPResponse(requestID int, httpResp *http.Response, outBuffer *byte
 		for _, value := range values {
 			echo.ResponseHeaderField.WriteKeyValueForRequest(outBuffer, requestID, key, value)
 		}
+	}
+
+	if bodyBase64 {
+		echo.WriteBodyLine(outBuffer, requestID, "base64="+base64.StdEncoding.EncodeToString(data))
+		return nil
 	}
 
 	// Write the lines of the body to the output buffer.

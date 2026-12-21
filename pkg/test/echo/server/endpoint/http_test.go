@@ -20,6 +20,8 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +96,20 @@ func TestAddResponsePayloadALPNFromConn(t *testing.T) {
 				t.Fatalf("payload unexpectedly contains %q:\n%s", tt.notWant, got)
 			}
 		})
+	}
+}
+
+func TestHTTPResponseBody(t *testing.T) {
+	payload := "a deterministic response\x00with binary data"
+	query := url.Values{"responseBody": {payload}, "headers": {"Content-Type:application/octet-stream"}}
+	request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
+	recorder := httptest.NewRecorder()
+	handler := &httpHandler{}
+	handler.echo(recorder, request, [16]byte{})
+	if recorder.Body.String() != payload {
+		t.Fatalf("response body %q, want %q", recorder.Body.String(), payload)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("content type %q", got)
 	}
 }

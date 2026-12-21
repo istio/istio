@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"math/rand"
 	"net"
 	"net/http"
@@ -321,6 +322,14 @@ func (h *httpHandler) echo(w http.ResponseWriter, r *http.Request, id uuid.UUID)
 	code, err := setResponseFromCodes(r, w)
 	if err != nil {
 		writeError(&body, "codes error: "+err.Error())
+	}
+
+	// Allow callers to verify exact response transformations instead of the echo transcript.
+	if r.Form.Has("responseBody") {
+		if _, err := io.WriteString(w, r.FormValue("responseBody")); err != nil {
+			epLog.Warn(err)
+		}
+		return
 	}
 
 	h.addResponsePayload(r, &body)

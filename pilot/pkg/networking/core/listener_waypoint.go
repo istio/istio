@@ -967,6 +967,7 @@ func (lb *ListenerBuilder) buildWaypointInboundHTTPFilters(svc *model.Service, c
 		statPrefix:                cc.StatPrefix(),
 		isWaypoint:                true,
 		policySvc:                 svc,
+		port:                      cc.port.Port,
 	}
 	// See https://github.com/grpc/grpc-web/tree/master/net/grpc/gateway/examples/helloworld#configure-the-proxy
 	if cc.port.Protocol.IsHTTP2() {
