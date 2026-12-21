@@ -27,4 +27,4 @@
 
 **AI usage**
 
-- [ ] I have read the [AI Policy](https://github.com/istio/istio/blob/master/AI-POLICY.md). If AI tools were used to produce this PR, I have disclosed it here, and I have reviewed, tested, and can explain every change.
+- [ ] I have read the [AI Policy](https://github.com/istio/istio/blob/master/AI-POLICY.md). If AI tools were used to produce this PR, I have disclosed it here, and I have reviewed, tested, and can explain every change. I wrote (or carefully curated) this description myself, and no AI tool is listed as an author or co-author in commit trailers.
