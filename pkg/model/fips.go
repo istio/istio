@@ -50,8 +50,8 @@ func index(ciphers []string) map[string]struct{} {
 var fipsCipherIndex = index(fipsCiphers)
 
 // MeshSignatureAlgorithms is BoringSSL's default verify list, the kVerifySignatureAlgorithms array
-// in ssl/extensions.cc, with ML-DSA first:
-// https://github.com/google/boringssl/blob/main/ssl/extensions.cc#L283
+// in ssl/extensions.cc, without rsa_pkcs1_sha1 and with ML-DSA first:
+// https://github.com/google/boringssl/blob/0.20260929.0/ssl/extensions.cc#L286-L302
 // Envoy's signature_algorithms replaces both the algorithms it signs with and the ones it accepts
 // from peers, so mesh mTLS contexts keep the classical verify defaults and add ML-DSA. It covers
 // every workload key algorithm.
