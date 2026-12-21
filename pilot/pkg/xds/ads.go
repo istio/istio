@@ -514,7 +514,7 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 // waypointMayUseRule reports whether a DestinationRule or VirtualService change can affect a waypoint's scope.
 // A rule the push does not hold, such as a deleted one, is assumed to.
 func waypointMayUseRule(push *model.PushContext, proxy *model.Proxy, conf model.ConfigKey) bool {
-	if proxy.SidecarScope.DependsOnConfig(conf, "") {
+	if proxy.SidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace()) {
 		return true
 	}
 	hosts, found := push.RuleHosts(conf.Kind, conf.Name, conf.Namespace)
