@@ -461,9 +461,9 @@ func extractOCIArtifactImage(img v1.Image) ([]byte, error) {
 	defer r.Close()
 
 	// Just read it since the content is already a raw Wasm binary as mentioned above.
-	ret, err := io.ReadAll(io.LimitReader(r, features.MaxWasmBinarySizeBytes))
+	ret, err := readAllWithLimit(r, features.MaxWasmBinarySizeBytes)
 	if err != nil {
-		return nil, fmt.Errorf("could not extract wasm binary: %v", err)
+		return nil, fmt.Errorf("could not extract wasm binary: %w", err)
 	}
 	return ret, nil
 }

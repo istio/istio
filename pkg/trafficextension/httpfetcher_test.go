@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -302,10 +303,11 @@ func TestGetFirstFileFromTarRejectsUnreasonableSize(t *testing.T) {
 		name     string
 		typeflag byte
 		size     []byte
+		tooLarge bool
 	}{
 		// A directory is a header-only type, so archive/tar leaves Size unvalidated.
-		{"negative", tar.TypeDir, negativeSize()},
-		{"oversize", tar.TypeReg, oversizeSize()},
+		{"negative", tar.TypeDir, negativeSize(), false},
+		{"oversize", tar.TypeReg, oversizeSize(), true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -313,12 +315,68 @@ func TestGetFirstFileFromTarRejectsUnreasonableSize(t *testing.T) {
 			if !isPosixTar(b) {
 				t.Fatal("expected the crafted archive to be detected as a tar")
 			}
-			if got := getFirstFileFromTar(b, features.MaxWasmBinarySizeBytes); got != nil {
+			got, err := getFirstFileFromTar(b, features.MaxWasmBinarySizeBytes)
+			if got != nil {
 				t.Errorf("expected nil, got %d bytes", len(got))
 			}
+			if errors.Is(err, errModuleTooLarge) != c.tooLarge {
+				t.Errorf("got error %v, want too large=%v", err, c.tooLarge)
+			}
+			unboxed, err := unboxIfPossible(b, features.MaxWasmBinarySizeBytes, false)
+			if c.tooLarge {
+				// An oversized file must fail rather than be truncated.
+				if !errors.Is(err, errModuleTooLarge) {
+					t.Errorf("expected a too large error, got %v", err)
+				}
+				return
+			}
 			// unboxIfPossible must fall back to the original bytes rather than loop.
-			if got := unboxIfPossible(b, features.MaxWasmBinarySizeBytes, false); !bytes.Equal(got, b) {
-				t.Errorf("expected the original bytes back, got %d bytes", len(got))
+			if err != nil || !bytes.Equal(unboxed, b) {
+				t.Errorf("expected the original bytes back, got %d bytes, err %v", len(unboxed), err)
+			}
+		})
+	}
+}
+
+func TestHTTPFetchRejectsOversizedModule(t *testing.T) {
+	const maxSize = 1024
+	wasmOfSize := func(size int) []byte {
+		return append(append([]byte{}, wasmMagicNumber...), make([]byte, size-len(wasmMagicNumber))...)
+	}
+	cases := []struct {
+		name     string
+		body     []byte
+		want     []byte
+		tooLarge bool
+	}{
+		{name: "binary at limit", body: wasmOfSize(maxSize), want: wasmOfSize(maxSize)},
+		{name: "binary over limit", body: wasmOfSize(maxSize + 1), tooLarge: true},
+		// Gzip compresses the zero padding below the limit, so only the unpacked size exceeds it.
+		{name: "gzipped binary at limit", body: createGZ(t, wasmOfSize(maxSize)), want: wasmOfSize(maxSize)},
+		{name: "gzipped binary over limit", body: createGZ(t, wasmOfSize(maxSize+1)), tooLarge: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Write(c.body)
+			}))
+			defer ts.Close()
+			fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, DefaultHTTPRequestMaxRetries)
+			fetcher.initialBackoff = time.Microsecond
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			b, err := fetcher.Fetch(ctx, ts.URL, false, maxSize, false)
+			if c.tooLarge {
+				if !errors.Is(err, errModuleTooLarge) || b != nil {
+					t.Fatalf("expected a too large error, got %d bytes, err %v", len(b), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(b, c.want) {
+				t.Errorf("got %d bytes, want %d", len(b), len(c.want))
 			}
 		})
 	}
