@@ -429,7 +429,7 @@ If it is not installed already, you can install it via your OS&#39;s package man
 <p>To load completions in your current shell session:</p>
 <pre class="language-bash"><code>%s completion fish | source</code></pre>
 <p>To load completions for every new session, execute once:</p>
-<pre class="language-bash"><code>%s completion bash &gt; ~/.config/fish/completions/%s.fish</code></pre>
+<pre class="language-bash"><code>%s completion fish &gt; ~/.config/fish/completions/%s.fish</code></pre>
 <p>You will need to start a new shell for this setup to take effect.</p>`, cmd, cmd, cmd)
 	},
 

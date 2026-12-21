@@ -75,7 +75,7 @@ func (s *DiscoveryServer) StreamDeltas(stream DeltaDiscoveryStream) error {
 
 	ids, authCluster, err := s.authenticate(ctx)
 	if err != nil {
-		return status.Error(codes.Unauthenticated, err.Error())
+		return authenticationFailure(err)
 	}
 	if ids != nil {
 		deltaLog.Debugf("Authenticated XDS: %v with identity %v", peerAddr, ids)

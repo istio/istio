@@ -37,6 +37,9 @@ type RegistrationAuthority interface {
 	SetCACertificatesFromMeshConfig([]*meshconfig.MeshConfig_CertificateData)
 	// GetRootCertFromMeshConfig returns the root cert for the specific signer in mesh config
 	GetRootCertFromMeshConfig(signerName string) ([]byte, error)
+	// SetCertSignerNamespaceMap sets the mapping from workload namespace to the
+	// Kubernetes CSR signer suffix authorized for that namespace.
+	SetCertSignerNamespaceMap(map[string]string)
 }
 
 // CaExternalType : Type of External CA integration
@@ -198,11 +201,6 @@ func preSign(raOpts *IstioRAOptions, csrPEM []byte, subjectIDs []string, request
 		return requestedLifetime, raerror.NewError(raerror.CSRError, fmt.Errorf(
 			"unable to validate SAN Identities in CSR"))
 	}
-	// If the requested requestedLifetime is non-positive, apply the default TTL.
-	lifetime := requestedLifetime
-	if requestedLifetime.Seconds() <= 0 {
-		lifetime = raOpts.DefaultCertTTL
-	}
 	// For client-initiated requests on the Kubernetes RA path, apply a tighter TTL cap than
 	// MAX_WORKLOAD_CERT_TTL to limit the window a stolen istio-token can be exploited.
 	clientCap := raOpts.MaxRAWorkloadCertTTL
@@ -215,8 +213,18 @@ func preSign(raOpts *IstioRAOptions, csrPEM []byte, subjectIDs []string, request
 	}
 	// If the requested TTL is greater than the effective cap, return an error
 	if requestedLifetime.Seconds() > effectiveMaxTTL.Seconds() {
-		return lifetime, raerror.NewError(raerror.TTLError, fmt.Errorf(
+		return requestedLifetime, raerror.NewError(raerror.TTLError, fmt.Errorf(
 			"requested TTL %s is greater than the max allowed TTL %s", requestedLifetime, effectiveMaxTTL))
+	}
+	// If the requested lifetime is non-positive, apply the default TTL, bounded by the effective cap.
+	lifetime := requestedLifetime
+	if requestedLifetime <= 0 {
+		lifetime = min(raOpts.DefaultCertTTL, effectiveMaxTTL)
+	}
+	// A zero lifetime would leave expirationSeconds unset on the CSR, so reject it.
+	if lifetime <= 0 {
+		return lifetime, raerror.NewError(raerror.TTLError, fmt.Errorf(
+			"resolved TTL %s is not positive, check the default and max cert TTL settings", lifetime))
 	}
 	return lifetime, nil
 }

@@ -15,10 +15,14 @@
 package tokenreview
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/test/util/assert"
@@ -137,4 +141,14 @@ func TestGetTokenReviewResult(t *testing.T) {
 			assert.Equal(t, err, tc.expectedError)
 		})
 	}
+}
+
+func TestValidateK8sJwtBackendError(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "tokenreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+
+	_, err := ValidateK8sJwt(client, "some-token", []string{"istio-ca"})
+	assert.Equal(t, errors.Is(err, security.ErrAuthBackend), true)
 }

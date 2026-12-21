@@ -1393,6 +1393,46 @@ func newTestEnv() *model.Environment {
 	return env
 }
 
+func TestGatewayReconcileContinuesWhenVersionWriteFails(t *testing.T) {
+	c := kube.NewFakeClient(&corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+	})
+	tw := revisions.NewTagWatcher(c, "default", "istio-system")
+	env := newTestEnv()
+	d := NewDeploymentController(c, "", env, testInjectionConfig(t, ""), func(fn func()) {}, tw, "", "")
+	deploymentsApplied := atomic.NewInt32(0)
+	servicesApplied := atomic.NewInt32(0)
+	d.patcher = func(g schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
+		if g == gvr.KubernetesGateway {
+			return fmt.Errorf("name must be provided")
+		}
+		if g == gvr.Deployment {
+			deploymentsApplied.Inc()
+		}
+		if g == gvr.Service {
+			servicesApplied.Inc()
+		}
+		return nil
+	}
+	stop := test.NewStop(t)
+	gws := clienttest.Wrap(t, d.gateways)
+	env.PushContext().InitDone.Store(true)
+	go tw.Run(stop)
+	go d.Run(stop)
+	c.RunAndWait(stop)
+	kube.WaitForCacheSync("test", stop, d.queue.HasSynced)
+	gws.Create(&k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec: k8s.GatewaySpec{
+			GatewayClassName: k8s.ObjectName(features.GatewayAPIDefaultGatewayClass),
+		},
+	})
+	assert.EventuallyEqual(t, func() bool {
+		return deploymentsApplied.Load() > 0 && servicesApplied.Load() > 0
+	}, true, retry.Timeout(time.Second*10),
+		retry.Message("gateway Deployment and Service were not applied after version annotation write failed"))
+}
+
 func TestApplySafeguards(t *testing.T) {
 	// Create a minimal DeploymentController just to test the apply() method safeguards
 	// We mock out everything the apply() method needs beyond the safeguard checks

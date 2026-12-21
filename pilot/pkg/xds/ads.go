@@ -221,7 +221,7 @@ func (s *DiscoveryServer) Stream(stream DiscoveryStream) error {
 
 	ids, authCluster, err := s.authenticate(ctx)
 	if err != nil {
-		return status.Error(codes.Unauthenticated, err.Error())
+		return authenticationFailure(err)
 	}
 	if ids != nil {
 		log.Debugf("Authenticated XDS: %v with identity %v", peerAddr, ids)
@@ -254,6 +254,7 @@ func (s *DiscoveryServer) initConnection(node *core.Node, con *Connection, ident
 	con.SetID(connectionID(proxy.ID))
 	con.node = node
 	con.proxy = proxy
+	con.proxy.AuthenticatedClusterID = con.authClusterID
 	if proxy.IsZTunnel() && !features.EnableAmbient {
 		return fmt.Errorf("ztunnel requires PILOT_ENABLE_AMBIENT=true")
 	}
@@ -448,8 +449,23 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 		for conf := range request.ConfigsUpdated {
 			switch conf.Kind {
 			// we intentionally skip kind.Endpoints here, as endpoints do not trigger sidecar scope computation.
-			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication, kind.Sidecar:
+			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication:
 				shouldResetSidecarScope = true
+			case kind.Sidecar:
+				// Reset if the Sidecar may now apply to the proxy, or if the proxy's current scope was built
+				// from it. Checking the scope rather than earlier push contexts handles a root default Sidecar
+				// whose removal was already picked up by an unrelated push that did not reset the scope.
+				// Resetting when the previous scope was built from it refreshes PrevSidecarScope, so former
+				// consumers are not pushed again on later edits.
+				if !features.ScopeSidecarUpdates {
+					shouldResetSidecarScope = true
+				} else if proxy.Type == model.SidecarProxy &&
+					(conf.Namespace == proxy.ConfigNamespace ||
+						push.IsRootDefaultSidecar(conf) ||
+						proxy.SidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace()) ||
+						(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace()))) {
+					shouldResetSidecarScope = true
+				}
 			case kind.EnvoyFilter, kind.RequestAuthentication, kind.TrafficExtension:
 				// A waypoint scope holds the services these reference.
 				if proxy.Type == model.Waypoint {

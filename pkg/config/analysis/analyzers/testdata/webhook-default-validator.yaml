@@ -1,0 +1,15 @@
+# The Helm base chart with defaultRevision=1-24 makes 1-24 the default revision without a default tag.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: istiod-default-validator
+  labels:
+    istio.io/rev: 1-24
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: istiod-1-24
+      namespace: istio-system
+  name: validation.istio.io

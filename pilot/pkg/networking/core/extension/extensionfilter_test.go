@@ -334,14 +334,21 @@ func TestInsertedTrafficExtensionConfigurations(t *testing.T) {
 		},
 	}
 
+	// A wrapper with neither wasm nor lua set, e.g. a filter type ECDS does not support yet.
+	unknownFilter := &model.TrafficExtensionWrapper{
+		ResourceName:     "extensions.istio.io/trafficextension/default.unknown",
+		TrafficExtension: &extensions.TrafficExtension{},
+	}
+
 	// Mock BuildHTTPWasmFilter and BuildNetworkWasmFilter to return non-nil values
 	// In real implementation these are already implemented
 
-	filters := []*model.TrafficExtensionWrapper{luaFilter, wasmHTTPFilter, wasmNetworkFilter}
+	filters := []*model.TrafficExtensionWrapper{luaFilter, wasmHTTPFilter, wasmNetworkFilter, unknownFilter}
 	names := []string{
 		"extensions.istio.io/trafficextension/default.lua-filter",
 		"extensions.istio.io/trafficextension/default.wasm-http",
 		"extensions.istio.io/trafficextension/default.wasm-network",
+		"extensions.istio.io/trafficextension/default.unknown",
 	}
 	pullSecrets := map[string][]byte{}
 
@@ -360,6 +367,7 @@ func TestInsertedTrafficExtensionConfigurations(t *testing.T) {
 	assert.Equal(t, configNames["extensions.istio.io/trafficextension/default.wasm-http"], true)
 	assert.Equal(t, configNames["extensions.istio.io/trafficextension/default.wasm-network"], true)
 	assert.Equal(t, configNames["extensions.istio.io/trafficextension/default.lua-filter"], false, "Lua filter should not be in ECDS")
+	assert.Equal(t, configNames["extensions.istio.io/trafficextension/default.unknown"], false, "unknown filter type should not be in ECDS")
 }
 
 func TestMixedLuaWasmFilters(t *testing.T) {

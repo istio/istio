@@ -1,4 +1,5 @@
-{{- if or (eq .Values.global.resourceScope "all") (eq .Values.global.resourceScope "namespace") }}
+{{- if include "istiod.renderShared" . }}
+{{- if and (or (eq .Values.global.resourceScope "all") (eq .Values.global.resourceScope "namespace")) (dig "global" "enableValuesConfigMap" true .Values) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,4 +20,5 @@ data:
 {{- $_ := unset $.Values "_original" }}
   merged-values: |-
 {{ .Values | toPrettyJson | indent 4 }}
+{{- end }}
 {{- end }}

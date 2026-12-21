@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 61732
+releaseNotes:
+- |
+  **Fixed** DNS capture returning a literal wildcard as the CNAME target for a wildcard ServiceEntry queried
+  with a search suffix. The DNS proxy now returns A or AAAA records for the queried name.

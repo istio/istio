@@ -185,7 +185,8 @@ func TestHBONEOriginationAdapterPairing(t *testing.T) {
 						if tt.subset != "" {
 							subset += "/" + tt.subset
 						}
-						c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, subset, cg.PushContext().Mesh, policy, &dr)
+						destinationRule := model.ConvertConsolidatedDestRule(&dr, nil)
+						c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, subset, cg.PushContext().Mesh, policy, destinationRule)
 					} else {
 						c = &cluster.Cluster{ClusterDiscoveryType: &cluster.Cluster_Type{Type: cluster.Cluster_EDS}}
 						cb.applyTrafficPolicy(svc, buildClusterOpts{

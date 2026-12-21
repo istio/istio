@@ -213,7 +213,12 @@ func InsertedTrafficExtensionConfigurations(
 			continue
 		}
 		// Build the remaining Wasm configurations.
-		switch filter.GetWasm().Type {
+		wasm := filter.GetWasm()
+		if wasm == nil {
+			log.Warnf("unknown filter type for TrafficExtension %s", filter.ResourceName)
+			continue
+		}
+		switch wasm.Type {
 		case extensions.PluginType_NETWORK:
 			wasmExtensionConfig := filter.BuildNetworkWasmFilter()
 			if wasmExtensionConfig == nil {

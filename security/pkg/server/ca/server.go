@@ -16,6 +16,8 @@ package ca
 
 import (
 	"context"
+	"errors"
+	"math"
 	"time"
 
 	"google.golang.org/grpc"
@@ -35,6 +37,9 @@ import (
 )
 
 var serverCaLog = log.RegisterScope("serverca", "Citadel server log")
+
+// maxValidityDurationSeconds is the largest ValidityDuration, in seconds, that fits in a time.Duration.
+const maxValidityDurationSeconds = math.MaxInt64 / int64(time.Second)
 
 // CertificateAuthority contains methods to be supported by a CA.
 type CertificateAuthority interface {
@@ -79,6 +84,10 @@ func (s *Server) CreateCertificate(ctx context.Context, request *pb.IstioCertifi
 	s.monitoring.CSR.Increment()
 	caller, err := security.Authenticate(ctx, s.Authenticators)
 	if caller == nil || err != nil {
+		if errors.Is(err, security.ErrAuthBackend) {
+			s.monitoring.AuthnBackendError.Increment()
+			return nil, status.Error(codes.Unavailable, "authentication backend failure")
+		}
 		s.monitoring.AuthnError.Increment()
 		return nil, status.Error(codes.Unauthenticated, "request authenticate failure")
 	}
@@ -107,6 +116,10 @@ func (s *Server) CreateCertificate(ctx context.Context, request *pb.IstioCertifi
 		}
 		// Node is authorized to impersonate; overwrite the SAN to the impersonated identity.
 		sans = []string{impersonatedIdentity}
+	}
+	// Reject durations that would overflow when converted to time.Duration.
+	if request.ValidityDuration > maxValidityDurationSeconds || request.ValidityDuration < -maxValidityDurationSeconds {
+		return nil, status.Error(codes.InvalidArgument, "invalid validity duration")
 	}
 	serverCaLog.Debugf("generating a certificate, sans: %v, requested ttl: %s", sans, time.Duration(request.ValidityDuration*int64(time.Second)))
 	certSigner := crMetadata[security.CertSigner].GetStringValue()
@@ -210,6 +223,7 @@ func New(
 		ca:             ca,
 		monitoring:     newMonitoringMetrics(),
 	}
+	server.monitoring.initCounters()
 
 	if len(features.CATrustedNodeAccounts) > 0 {
 		// TODO: do we need some way to delayed readiness until this is synced? Probably
