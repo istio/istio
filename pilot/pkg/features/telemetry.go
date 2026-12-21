@@ -70,6 +70,10 @@ var (
 	EnableControllerQueueMetrics = env.Register("ISTIO_ENABLE_CONTROLLER_QUEUE_METRICS", false,
 		"If enabled, publishes metrics for queue depth, latency and processing times.").Get()
 
+	EnableKubeClientMetrics = env.Register("ISTIO_ENABLE_KUBE_CLIENT_METRICS", false,
+		"If enabled, publishes Kubernetes client metrics for API request results, retries, latency and "+
+			"client-side rate limiter wait time, per API server host.").Get()
+
 	AgentMergeEnvoyStats = env.Register("PILOT_AGENT_MERGE_ENVOY_STATS", true,
 		"If false, pilot agent will not merge Envoy stats in the agent stats endpoint.").Get()
 )

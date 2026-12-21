@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: feature
+area: telemetry
+issue:
+- 45845
+releaseNotes:
+- |
+  **Added** the `ISTIO_ENABLE_KUBE_CLIENT_METRICS` environment variable to istiod, disabled by default. When enabled,
+  istiod exports the `kube_client_requests_total`, `kube_client_request_retries_total`,
+  `kube_client_request_duration_seconds`, and `kube_client_rate_limiter_duration_seconds` metrics, labeled by
+  API server host, so client-side throttling, failing requests, and slow API servers are visible per cluster.
