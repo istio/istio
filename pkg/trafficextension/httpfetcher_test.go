@@ -95,7 +95,7 @@ func TestWasmHTTPFetch(t *testing.T) {
 			fetcher.initialBackoff = time.Microsecond
 			ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, false, features.MaxWasmBinarySizeBytes)
+			b, err := fetcher.Fetch(ctx, ts.URL, false, features.MaxWasmBinarySizeBytes, false)
 			if c.wantNumRequest != gotNumRequest {
 				t.Errorf("Wasm download request got %v, want %v", gotNumRequest, c.wantNumRequest)
 			}
@@ -154,7 +154,7 @@ func TestWasmHTTPInsecureServer(t *testing.T) {
 			fetcher.initialBackoff = time.Microsecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, c.insecure, features.MaxWasmBinarySizeBytes)
+			b, err := fetcher.Fetch(ctx, ts.URL, c.insecure, features.MaxWasmBinarySizeBytes, false)
 			if c.wantNumRequest != gotNumRequest {
 				t.Errorf("Wasm download request got %v, want %v", gotNumRequest, c.wantNumRequest)
 			}
@@ -207,65 +207,56 @@ func createGZ(t *testing.T, b []byte) []byte {
 	return buf.Bytes()
 }
 
-func TestWasmHTTPFetchCompressedOrTarFile(t *testing.T) {
-	wasmBinary := append(wasmMagicNumber, 0x00, 0x00, 0x00, 0x00)
-	tarball := createTar(t, wasmBinary)
-	gz := createGZ(t, wasmBinary)
-	gzTarball := createGZ(t, tarball)
-	cases := []struct {
+func TestHTTPFetchCompressedOrTarFile(t *testing.T) {
+	modules := []struct {
 		name    string
-		handler func(http.ResponseWriter, *http.Request, int)
+		binary  []byte
+		maxSize int64
+		dynamic bool
 	}{
-		{
-			name: "plain wasm binary",
-			handler: func(w http.ResponseWriter, r *http.Request, num int) {
-				w.Write(wasmBinary)
-			},
-		},
-		{
-			name: "tarball of wasm binary",
-			handler: func(w http.ResponseWriter, r *http.Request, num int) {
-				w.Write(tarball)
-			},
-		},
-		{
-			name: "gzipped wasm binary",
-			handler: func(w http.ResponseWriter, r *http.Request, num int) {
-				w.Write(gz)
-			},
-		},
-		{
-			name: "gzipped tarball of wasm binary",
-			handler: func(w http.ResponseWriter, r *http.Request, num int) {
-				w.Write(gzTarball)
-			},
-		},
+		{"wasm", append(wasmMagicNumber, 0x00, 0x00, 0x00, 0x00), features.MaxWasmBinarySizeBytes, false},
 	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			gotNumRequest := 0
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				c.handler(w, r, gotNumRequest)
-				gotNumRequest++
-			}))
-			defer ts.Close()
-			fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, DefaultHTTPRequestMaxRetries)
-			fetcher.initialBackoff = time.Microsecond
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			b, err := fetcher.Fetch(ctx, ts.URL, false, features.MaxWasmBinarySizeBytes)
-			if err != nil {
-				t.Errorf("Wasm download got an unexpected error: %v", err)
-			}
-
-			if diff := cmp.Diff(wasmBinary, b); diff != "" {
-				if len(diff) > 500 {
-					diff = diff[:500]
+	if b := testDynamicModuleBinary(); b != nil {
+		modules = append(modules, struct {
+			name    string
+			binary  []byte
+			maxSize int64
+			dynamic bool
+		}{"dynamic module", b, features.MaxDynamicModuleBinarySizeBytes, true})
+	}
+	for _, m := range modules {
+		tarball := createTar(t, m.binary)
+		packed := []struct {
+			name string
+			body []byte
+		}{
+			{"plain binary", m.binary},
+			{"tarball", tarball},
+			{"gzipped binary", createGZ(t, m.binary)},
+			{"gzipped tarball", createGZ(t, tarball)},
+		}
+		for _, c := range packed {
+			t.Run(m.name+"/"+c.name, func(t *testing.T) {
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Write(c.body)
+				}))
+				defer ts.Close()
+				fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, DefaultHTTPRequestMaxRetries)
+				fetcher.initialBackoff = time.Microsecond
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				b, err := fetcher.Fetch(ctx, ts.URL, false, m.maxSize, m.dynamic)
+				if err != nil {
+					t.Errorf("download got an unexpected error: %v", err)
 				}
-				t.Errorf("unexpected binary: (-want, +got)\n%v", diff)
-			}
-		})
+				if diff := cmp.Diff(m.binary, b); diff != "" {
+					if len(diff) > 500 {
+						diff = diff[:500]
+					}
+					t.Errorf("unexpected binary: (-want, +got)\n%v", diff)
+				}
+			})
+		}
 	}
 }
 
@@ -326,7 +317,7 @@ func TestGetFirstFileFromTarRejectsUnreasonableSize(t *testing.T) {
 				t.Errorf("expected nil, got %d bytes", len(got))
 			}
 			// unboxIfPossible must fall back to the original bytes rather than loop.
-			if got := unboxIfPossible(b, features.MaxWasmBinarySizeBytes); !bytes.Equal(got, b) {
+			if got := unboxIfPossible(b, features.MaxWasmBinarySizeBytes, false); !bytes.Equal(got, b) {
 				t.Errorf("expected the original bytes back, got %d bytes", len(got))
 			}
 		})

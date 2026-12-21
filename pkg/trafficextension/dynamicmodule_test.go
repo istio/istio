@@ -298,10 +298,12 @@ func TestDynamicModuleCacheIsolation(t *testing.T) {
 	}
 }
 
-func TestDynamicModuleHTTPCache(t *testing.T) {
+// testDynamicModuleBinary returns a minimal shared library ELF header for the host architecture,
+// or nil when the fixture does not support it.
+func testDynamicModuleBinary() []byte {
 	machine, ok := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[runtime.GOARCH]
 	if !ok {
-		t.Skip("ELF test fixture supports amd64 and arm64")
+		return nil
 	}
 	b := make([]byte, 64)
 	copy(b, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
@@ -309,6 +311,14 @@ func TestDynamicModuleHTTPCache(t *testing.T) {
 	binary.LittleEndian.PutUint16(b[18:], uint16(machine))
 	binary.LittleEndian.PutUint32(b[20:], 1)
 	binary.LittleEndian.PutUint16(b[52:], 64)
+	return b
+}
+
+func TestDynamicModuleHTTPCache(t *testing.T) {
+	b := testDynamicModuleBinary()
+	if b == nil {
+		t.Skip("ELF test fixture supports amd64 and arm64")
+	}
 	if !isValidDynamicModule(b) {
 		t.Fatal("invalid ELF fixture")
 	}
@@ -362,7 +372,7 @@ func TestDynamicModuleHTTPCache(t *testing.T) {
 		t.Fatal("accepted checksum mismatch")
 	}
 	other := elf.EM_X86_64
-	if machine == other {
+	if elf.Machine(binary.LittleEndian.Uint16(b[18:])) == other {
 		other = elf.EM_AARCH64
 	}
 	binary.LittleEndian.PutUint16(b[18:], uint16(other))

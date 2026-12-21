@@ -75,7 +75,8 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int) *HTTPFetc
 }
 
 // Fetch downloads an extension module with HTTP get. Responses and unpacked archives are limited to maxSize bytes.
-func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool, maxSize int64) ([]byte, error) {
+// Gzip and tar archives are unpacked until the content is a Wasm binary, or a DynamicModule when dynamic is set.
+func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool, maxSize int64, dynamic bool) ([]byte, error) {
 	c := f.client
 	if allowInsecure {
 		c = f.insecureClient
@@ -112,7 +113,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 			if err != nil {
 				trafficextensionLog.Infof("module server connection is not closed: %v", err)
 			}
-			return unboxIfPossible(body, maxSize), err
+			return unboxIfPossible(body, maxSize, dynamic), err
 		}
 		lastError = fmt.Errorf("module download request failed: status code %v", resp.StatusCode)
 		if retryable(resp.StatusCode) {
@@ -148,7 +149,7 @@ func isPosixTar(b []byte) bool {
 	return len(b) > 262 && bytes.Equal(b[257:262], tarMagicNumber)
 }
 
-// wasm plugin should be the only file in the tarball.
+// The module should be the only file in the tarball.
 func getFirstFileFromTar(b []byte, maxSize int64) []byte {
 	buf := bytes.NewBuffer(b)
 
@@ -192,13 +193,14 @@ func getFileFromGZ(b []byte, maxSize int64) []byte {
 	return ret
 }
 
+// unboxIfPossible unpacks gzip and tar layers until the content is a valid module of the extension type.
 // Just do the best effort.
 // If an error is encountered, just return the original bytes.
 // Errors will be handled upper layers.
-func unboxIfPossible(origin []byte, maxSize int64) []byte {
+func unboxIfPossible(origin []byte, maxSize int64, dynamic bool) []byte {
 	b := origin
 	for {
-		if isValidWasmBinary(b) {
+		if isValidModule(dynamic, b) {
 			return b
 		} else if isGZ(b) {
 			if b = getFileFromGZ(b, maxSize); b == nil {

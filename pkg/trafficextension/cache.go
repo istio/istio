@@ -241,8 +241,8 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 	defer cancel()
 	switch u.Scheme {
 	case "http", "https":
-		// Download the Wasm module with http fetcher.
-		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure, maxBinarySize(opts.DynamicModule))
+		// Download the module with http fetcher.
+		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure, maxBinarySize(opts.DynamicModule), opts.DynamicModule)
 		if err != nil {
 			incRemoteFetch(extensionTypeForModule(opts.DynamicModule), downloadFailure)
 			return nil, err
@@ -289,7 +289,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		}
 	}
 
-	if (!opts.DynamicModule && !isValidWasmBinary(b)) || (opts.DynamicModule && !isValidDynamicModule(b)) {
+	if !isValidModule(opts.DynamicModule, b) {
 		incRemoteFetch(extensionTypeForModule(opts.DynamicModule), fetchFailure)
 		if opts.DynamicModule {
 			return nil, fmt.Errorf("fetched DynamicModule binary from %s is not a shared library for linux/%s", key.downloadURL, runtime.GOARCH)
@@ -463,6 +463,14 @@ var wasmMagicNumber = []byte{0x00, 0x61, 0x73, 0x6d}
 func isValidWasmBinary(in []byte) bool {
 	// Wasm file header is 8 bytes (magic number + version).
 	return len(in) >= 8 && bytes.Equal(in[:4], wasmMagicNumber)
+}
+
+// isValidModule checks b against the binary format of the extension type.
+func isValidModule(dynamic bool, b []byte) bool {
+	if dynamic {
+		return isValidDynamicModule(b)
+	}
+	return isValidWasmBinary(b)
 }
 
 // maxBinarySize returns the configured size limit for the extension type.
