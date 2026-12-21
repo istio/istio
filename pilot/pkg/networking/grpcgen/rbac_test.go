@@ -40,6 +40,7 @@ import (
 	"istio.io/api/annotation"
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	security "istio.io/api/security/v1beta1"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/grpcgen"
 	"istio.io/istio/pilot/pkg/security/authz/builder"
@@ -53,6 +54,7 @@ import (
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/istio-agent/grpcxds"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/echo/common"
 	echoproto "istio.io/istio/pkg/test/echo/proto"
 	"istio.io/istio/pkg/test/echo/server/endpoint"
@@ -252,6 +254,8 @@ func TestRBACFilters(t *testing.T) {
 		wantDenyPrincipals []string
 		// The sidecar enforces the same rules. False for CUSTOM, which a sidecar sends to ext_authz.
 		parity bool
+		// Sets PILOT_PROXYLESS_GRPC_IGNORE_CUSTOM_AUTHZ.
+		ignoreCustom bool
 	}{
 		{
 			name:   "no policies",
@@ -325,11 +329,29 @@ func TestRBACFilters(t *testing.T) {
 			},
 		},
 		{
-			// Validation rejects dry-run on CUSTOM. If it gets through, a sidecar still sends the
-			// request to the provider, so it stays enforced.
-			name:     "dry-run custom is still enforced as deny",
-			cfgs:     []config.Config{authzPolicy("custom-dry-run", authzNS, security.AuthorizationPolicy_CUSTOM, true, headerRule("ext"))},
-			wantDeny: []string{policyKey(authzNS, "custom-dry-run")},
+			// Validation rejects dry-run on CUSTOM. If it gets through, it is skipped like dry-run
+			// ALLOW and DENY.
+			name: "dry-run custom is not enforced",
+			cfgs: []config.Config{
+				denyHeader,
+				authzPolicy("custom-dry-run", authzNS, security.AuthorizationPolicy_CUSTOM, true, headerRule("ext")),
+			},
+			wantDeny: []string{policyKey(authzNS, "deny-header")},
+		},
+		{
+			name:         "custom is ignored with the opt-out",
+			cfgs:         []config.Config{customHeader, denyHeader},
+			wantDeny:     []string{policyKey(authzNS, "deny-header")},
+			ignoreCustom: true,
+		},
+		{
+			name: "dry-run custom is not enforced with the opt-out",
+			cfgs: []config.Config{
+				denyHeader,
+				authzPolicy("custom-dry-run", authzNS, security.AuthorizationPolicy_CUSTOM, true, headerRule("ext")),
+			},
+			wantDeny:     []string{policyKey(authzNS, "deny-header")},
+			ignoreCustom: true,
 		},
 		{
 			name:               "principal in the default trust domain uses the mesh trust domain",
@@ -360,6 +382,7 @@ func TestRBACFilters(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.ProxylessGRPCIgnoreCustomAuthz, tt.ignoreCustom)
 			got, sidecar := inboundRBAC(t, tt.mesh, tt.cfgs)
 			deny, allow := got[grpcgen.RBACHTTPFilterNameDeny], got[grpcgen.RBACHTTPFilterName]
 			if deny != nil && deny.Action != rbacpb.RBAC_DENY {
@@ -464,6 +487,8 @@ func TestRBACEnforcement(t *testing.T) {
 		cfgs []config.Config
 		hdr  string
 		want codes.Code
+		// Sets PILOT_PROXYLESS_GRPC_IGNORE_CUSTOM_AUTHZ.
+		ignoreCustom bool
 	}{
 		{name: "allow with no rules denies", cfgs: []config.Config{allowNothing}, want: codes.PermissionDenied},
 		{name: "allow rule match is allowed", cfgs: []config.Config{allowNothing, allowHeader}, hdr: "allow", want: codes.OK},
@@ -485,14 +510,36 @@ func TestRBACEnforcement(t *testing.T) {
 		{name: "custom rule match is denied", cfgs: []config.Config{customHeader}, hdr: "ext", want: codes.PermissionDenied},
 		{name: "custom rule no match is allowed", cfgs: []config.Config{customHeader}, hdr: "other", want: codes.OK},
 		{
-			name: "dry-run custom rule match is denied",
+			name: "dry-run custom rule match is allowed",
 			cfgs: []config.Config{authzPolicy("custom-header", authzNS, security.AuthorizationPolicy_CUSTOM, true, headerRule("ext"))},
 			hdr:  "ext",
-			want: codes.PermissionDenied,
+			want: codes.OK,
+		},
+		{
+			name:         "custom rule match is allowed with the opt-out",
+			cfgs:         []config.Config{customHeader},
+			hdr:          "ext",
+			want:         codes.OK,
+			ignoreCustom: true,
+		},
+		{
+			name:         "deny rule match is still denied with the opt-out",
+			cfgs:         []config.Config{customHeader, denyHeader},
+			hdr:          "block",
+			want:         codes.PermissionDenied,
+			ignoreCustom: true,
+		},
+		{
+			name:         "dry-run custom rule match is allowed with the opt-out",
+			cfgs:         []config.Config{authzPolicy("custom-header", authzNS, security.AuthorizationPolicy_CUSTOM, true, headerRule("ext"))},
+			hdr:          "ext",
+			want:         codes.OK,
+			ignoreCustom: true,
 		},
 	}
 	for i, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.ProxylessGRPCIgnoreCustomAuthz, tt.ignoreCustom)
 			err := callWithAuthz(t, fmt.Sprintf("echo-authz-%d", i), tt.cfgs, tt.hdr)
 			if got := status.Code(err); got != tt.want {
 				t.Errorf("got %v (%v), want %v", got, err, tt.want)

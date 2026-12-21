@@ -28,11 +28,10 @@ import (
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
-	lru "github.com/hashicorp/golang-lru/v2"
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 
-	"istio.io/api/annotation"
 	"istio.io/api/label"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/security/authn"
@@ -41,7 +40,6 @@ import (
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pkg/istio-agent/grpcxds"
-	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -225,31 +223,6 @@ func buildInboundFilterChain(rbacFilters []*hcm.HttpFilter, nameSuffix string, t
 	return out
 }
 
-// customWarned keeps the CUSTOM policy warning to one line per proxy and set of policies, instead of
-// one line on every push.
-var customWarned = newWarnOnce(4096)
-
-// warnOnce remembers which (proxy, policies) pairs were already logged. Its size is bounded, so it
-// does not grow as proxies come and go. A hit does not refresh a pair, so pairs are evicted in the
-// order they were added. An evicted pair is logged again.
-type warnOnce struct {
-	seen *lru.Cache[string, struct{}]
-}
-
-func newWarnOnce(size int) warnOnce {
-	seen, err := lru.New[string, struct{}](size)
-	if err != nil {
-		panic(err)
-	}
-	return warnOnce{seen: seen}
-}
-
-// first returns true the first time it sees this proxy with these policies.
-func (w warnOnce) first(proxyID string, policies []string) bool {
-	contained, _ := w.seen.ContainsOrAdd(proxyID+"\x00"+strings.Join(policies, ","), struct{}{})
-	return !contained
-}
-
 // buildRBACFilters builds the inbound RBAC filters for a proxyless gRPC server.
 //
 // The rules come from the sidecar builder (security/authz/builder), so rule-less policies, trust
@@ -258,7 +231,8 @@ func (w warnOnce) first(proxyID string, policies []string) bool {
 //   - AUDIT policies are skipped. On a sidecar they only log.
 //   - CUSTOM policies are enforced as DENY, because gRPC cannot call an ext_authz provider. A request
 //     that a CUSTOM policy would send to the provider is denied, as a sidecar does when the provider
-//     cannot be used.
+//     cannot be used. Dry-run CUSTOM policies are skipped, like dry-run ALLOW and DENY policies.
+//     If PILOT_PROXYLESS_GRPC_IGNORE_CUSTOM_AUTHZ is set, CUSTOM policies are skipped.
 //
 // TODO: gRPC also supports 'per route override' - not yet clear how to use it, Istio uses path expressions instead and we don't generate
 // vhosts or routes for the inbound listener.
@@ -266,24 +240,18 @@ func buildRBACFilters(node *model.Proxy, push *model.PushContext) []*hcm.HttpFil
 	policies := push.AuthzPolicies.ListAuthorizationPolicies(model.PolicyMatcherForProxy(node))
 	deny := policies.Deny
 	if len(policies.Custom) > 0 {
-		deny = slices.Clone(policies.Deny)
 		names := make([]string, 0, len(policies.Custom))
 		for _, p := range policies.Custom {
 			names = append(names, p.Namespace+"/"+p.Name)
-			// A sidecar still sends requests that a dry-run CUSTOM policy matches to the provider,
-			// so it must not drop out of enforcement here.
-			if _, ok := p.Annotations[annotation.IoIstioDryRun.Name]; ok {
-				p.Annotations = maps.Clone(p.Annotations)
-				delete(p.Annotations, annotation.IoIstioDryRun.Name)
-			}
-			deny = append(deny, p)
 		}
-		if customWarned.first(node.ID, names) {
-			log.Warnf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
-				node.ID, names)
+		if features.ProxylessGRPCIgnoreCustomAuthz {
+			log.Debugf("proxyless gRPC does not support CUSTOM authorization policies, ignoring them on %s: %v", node.ID, names)
 		} else {
 			log.Debugf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
 				node.ID, names)
+			// The builder skips dry-run policies, so a dry-run CUSTOM policy is not enforced.
+			deny = slices.Clone(policies.Deny)
+			deny = append(deny, policies.Custom...)
 		}
 	}
 	tdBundle := trustdomain.NewBundle(push.Mesh.GetTrustDomain(), push.Mesh.GetTrustDomainAliases())
