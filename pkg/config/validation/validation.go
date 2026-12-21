@@ -1080,7 +1080,7 @@ func validateTrafficPolicy(configNamespace string, policy *networking.TrafficPol
 	}
 	if policy.OutlierDetection == nil && policy.ConnectionPool == nil &&
 		policy.LoadBalancer == nil && policy.Tls == nil && policy.PortLevelSettings == nil && policy.Tunnel == nil && policy.ProxyProtocol == nil &&
-		policy.RetryBudget == nil {
+		policy.RetryBudget == nil && policy.Compression == nil {
 		return WrapError(fmt.Errorf("traffic policy must have at least one field"))
 	}
 
