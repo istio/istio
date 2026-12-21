@@ -625,12 +625,9 @@ func (pr *PushRequest) EnvoyFilterImpact(config ConfigKey, proxy *Proxy) EnvoyFi
 		if impacts, ok := pr.envoyFilterImpacts[config]; ok {
 			return impacts.forProxyType(proxy.Type)
 		}
-		if pr.Push != nil {
-			if impact, found := pr.Push.EnvoyFilterImpactForProxy(proxy, config.Name, config.Namespace); found {
-				return impact
-			}
-		}
 	}
+	// Impacts are recorded in updateContext; without them we cannot know the previous
+	// version of the filter, so push everything rather than guess from the current state.
 	return EnvoyFilterImpactAll
 }
 
@@ -2685,18 +2682,6 @@ func (ps *PushContext) recordEnvoyFilterImpacts(
 		impacts[ConfigKey{Kind: kind.EnvoyFilter, Name: ck.Name, Namespace: ck.Namespace}] = oldImp.merge(newImp)
 	}
 	pushReq.envoyFilterImpacts = mergeEnvoyFilterImpacts(pushReq.envoyFilterImpacts, impacts)
-}
-
-func (ps *PushContext) EnvoyFilterImpactForProxy(proxy *Proxy, name, namespace string) (EnvoyFilterImpact, bool) {
-	if ps == nil || proxy == nil {
-		return EnvoyFilterImpactAll, false
-	}
-	for _, efw := range ps.envoyFiltersByNamespace[namespace] {
-		if efw.Name == name {
-			return efw.impacts.forProxyType(proxy.Type), true
-		}
-	}
-	return EnvoyFilterImpactNone, false
 }
 
 // pre computes gateways per namespace

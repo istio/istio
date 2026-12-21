@@ -416,16 +416,6 @@ func computeEnvoyFilterTypeImpacts(efw *EnvoyFilterWrapper) envoyFilterTypeImpac
 	return res
 }
 
-func EnvoyFilterImpactForProxy(proxy *Proxy, efw *EnvoyFilterWrapper) EnvoyFilterImpact {
-	if efw == nil || proxy == nil {
-		return EnvoyFilterImpactNone
-	}
-	if proxy.Type != Router && proxy.Type != SidecarProxy {
-		return EnvoyFilterImpactAll
-	}
-	return computeEnvoyFilterTypeImpacts(efw).forProxyType(proxy.Type)
-}
-
 func envoyFilterPatchImpact(proxyType NodeType, applyTo networking.EnvoyFilter_ApplyTo, ctx networking.EnvoyFilter_PatchContext) EnvoyFilterImpact {
 	// EXTENSION_CONFIG patches are applied in ECDS without checking Match.Context.
 	if applyTo == networking.EnvoyFilter_EXTENSION_CONFIG {

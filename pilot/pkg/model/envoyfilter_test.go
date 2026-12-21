@@ -412,7 +412,7 @@ func TestKeysApplyingTo(t *testing.T) {
 	}
 }
 
-func TestEnvoyFilterImpactForProxy(t *testing.T) {
+func TestEnvoyFilterTypeImpacts(t *testing.T) {
 	router := &Proxy{Type: Router, Metadata: &NodeMetadata{IstioVersion: "1.24.0"}}
 	sidecar := &Proxy{Type: SidecarProxy, Metadata: &NodeMetadata{IstioVersion: "1.24.0"}}
 
@@ -505,7 +505,7 @@ func TestEnvoyFilterImpactForProxy(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := EnvoyFilterImpactForProxy(tc.proxy, tc.efw); got != tc.want {
+			if got := computeEnvoyFilterTypeImpacts(tc.efw).forProxyType(tc.proxy.Type); got != tc.want {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
@@ -514,7 +514,7 @@ func TestEnvoyFilterImpactForProxy(t *testing.T) {
 	t.Run("filtered gateway does not add CDS without referenced-services annotation", func(t *testing.T) {
 		test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
 		efw := makeEFW(networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY, "")
-		if got := EnvoyFilterImpactForProxy(router, efw); got != EnvoyFilterImpactLDS {
+		if got := computeEnvoyFilterTypeImpacts(efw).forProxyType(router.Type); got != EnvoyFilterImpactLDS {
 			t.Fatalf("got %v, want %v", got, EnvoyFilterImpactLDS)
 		}
 	})
@@ -523,7 +523,7 @@ func TestEnvoyFilterImpactForProxy(t *testing.T) {
 		test.SetForTest(t, &features.FilterGatewayClusterConfig, true)
 		efw := makeEFW(networking.EnvoyFilter_HTTP_ROUTE, networking.EnvoyFilter_GATEWAY, "")
 		efw.ReferencedServices = sets.New("ext.example.com")
-		got := EnvoyFilterImpactForProxy(router, efw)
+		got := computeEnvoyFilterTypeImpacts(efw).forProxyType(router.Type)
 		want := EnvoyFilterImpactRDS | EnvoyFilterImpactCDS
 		if got != want {
 			t.Fatalf("got %v, want %v", got, want)
