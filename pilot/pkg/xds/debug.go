@@ -765,7 +765,10 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 						// Redact the image pull secret sent to the agent inside the filter config.
 						redacted, err := redactDynamicModulePullSecret(tce)
 						if err != nil {
-							istiolog.Warnf("failed to redact dynamic module filter: %v", err)
+							// Leave the entry out of the dump on purpose: a filter that cannot be decoded cannot be
+							// confirmed free of the pull secret, so serving it could leak the secret. The Wasm cases
+							// skip undecodable filters the same way.
+							istiolog.Warnf("failed to redact dynamic module filter %s, omitting it from the config dump: %v", rr.GetName(), err)
 							continue
 						}
 						if redacted {
