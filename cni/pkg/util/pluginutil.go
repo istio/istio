@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -30,6 +31,9 @@ type Watcher struct {
 	watcher *fsnotify.Watcher
 	Events  chan struct{}
 	Errors  chan error
+
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // Waits until a file is modified (returns nil), the context is cancelled (returns context error), or returns error
@@ -45,7 +49,10 @@ func (w *Watcher) Wait(ctx context.Context) error {
 }
 
 func (w *Watcher) Close() {
-	_ = w.watcher.Close()
+	w.closeOnce.Do(func() {
+		close(w.done)
+		_ = w.watcher.Close()
+	})
 }
 
 // Creates a file watcher that watches for any changes to the directory
@@ -56,7 +63,8 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 	}
 
 	fileModified, errChan := make(chan struct{}), make(chan error)
-	go watchFiles(watcher, fileModified, errChan)
+	done := make(chan struct{})
+	go watchFiles(watcher, fileModified, errChan, done)
 
 	for _, path := range paths {
 		if !file.Exists(path) {
@@ -75,10 +83,11 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 		watcher: watcher,
 		Events:  fileModified,
 		Errors:  errChan,
+		done:    done,
 	}, nil
 }
 
-func watchFiles(watcher *fsnotify.Watcher, fileModified chan struct{}, errChan chan error) {
+func watchFiles(watcher *fsnotify.Watcher, fileModified chan struct{}, errChan chan error, done <-chan struct{}) {
 	for {
 		select {
 		case event, ok := <-watcher.Events:
@@ -87,13 +96,21 @@ func watchFiles(watcher *fsnotify.Watcher, fileModified chan struct{}, errChan c
 			}
 			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove) != 0 {
 				log.Infof("file modified: %v", event.Name)
-				fileModified <- struct{}{}
+				select {
+				case fileModified <- struct{}{}:
+				case <-done:
+					return
+				}
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
 				return
 			}
-			errChan <- err
+			select {
+			case errChan <- err:
+			case <-done:
+				return
+			}
 		}
 	}
 }
