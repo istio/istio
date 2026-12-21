@@ -20,11 +20,15 @@ import (
 
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 
+	"istio.io/api/label"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/slices"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -240,6 +244,169 @@ spec:
 				tcpProxy := xdstest.ExtractTCPProxy(t, fc)
 				assert.Equal(t, tcpProxy.GetIdleTimeout() != nil, tt.want)
 			})
+		})
+	}
+}
+
+// TestWaypointDefaultRouteConsistentHash checks that the default inbound route (no VirtualService)
+// gets a hash_policy matching the lb policy CDS picks for the cluster, including port-level
+// overrides, which do not inherit from the destination-level policy.
+func TestWaypointDefaultRouteConsistentHash(t *testing.T) {
+	dr := func(trafficPolicy string) string {
+		return `apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: app
+  namespace: default
+spec:
+  host: app.com
+  trafficPolicy:
+` + trafficPolicy
+	}
+	httpChain := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "http", "app.com", 80)
+
+	for _, tt := range []struct {
+		name string
+		dr   string
+		want bool
+	}{
+		{
+			name: "top-level hash",
+			dr: dr(`    loadBalancer:
+      consistentHash:
+        httpHeaderName: x-hash`),
+			want: true,
+		},
+		{
+			name: "port-level hash",
+			dr: dr(`    portLevelSettings:
+    - port:
+        number: 80
+      loadBalancer:
+        consistentHash:
+          httpHeaderName: x-hash`),
+			want: true,
+		},
+		{
+			// port-level settings replace the destination-level policy, so CDS gets ROUND_ROBIN
+			// for this port and the route must not hash
+			name: "port-level override drops top-level hash",
+			dr: dr(`    loadBalancer:
+      consistentHash:
+        httpHeaderName: x-hash
+    portLevelSettings:
+    - port:
+        number: 80
+      loadBalancer:
+        simple: ROUND_ROBIN`),
+			want: false,
+		},
+		{
+			name: "port-level hash on another port",
+			dr: dr(`    portLevelSettings:
+    - port:
+        number: 81
+      loadBalancer:
+        consistentHash:
+          httpHeaderName: x-hash`),
+			want: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, proxy := setupWaypointTest(t,
+				waypointGateway, waypointSvc, waypointInstance,
+				appPod, appWorkloadEntry, appServiceEntry, tt.dr)
+			l := xdstest.ExtractListener("main_internal", d.Listeners(proxy))
+			fc := xdstest.ExtractFilterChain(httpChain, l)
+			hcm := xdstest.ExtractHTTPConnectionManager(t, fc)
+			hashed := false
+			for _, vh := range hcm.GetRouteConfig().GetVirtualHosts() {
+				for _, r := range vh.GetRoutes() {
+					if len(r.GetRoute().GetHashPolicy()) > 0 {
+						hashed = true
+					}
+				}
+			}
+			assert.Equal(t, hashed, tt.want)
+		})
+	}
+}
+
+// TestEastWestGatewayInboundVIPDestinationRule checks that EDS resolves no DestinationRule for
+// east-west gateway inbound-vip clusters, since CDS builds them without one.
+func TestEastWestGatewayInboundVIPDestinationRule(t *testing.T) {
+	test.SetAtomicBoolForTest(t, features.GlobalSendUnhealthyEndpoints, false)
+	test.SetAtomicBoolForTest(t, features.DefaultSendUnhealthyEndpoints, true)
+
+	const service = `apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: default
+  labels:
+    istio.io/use-waypoint: waypoint
+spec:
+  clusterIP: 1.2.3.4
+  ports:
+  - name: auto
+    port: 80
+    protocol: TCP`
+	// A minHealthPercent policy excludes unhealthy endpoints from EDS, so whether the rule is
+	// applied is visible in the endpoint list.
+	const dr = `apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: app
+  namespace: default
+spec:
+  host: app.default.svc.cluster.local
+  trafficPolicy:
+    outlierDetection:
+      minHealthPercent: 50`
+	const host = "app.default.svc.cluster.local"
+	tcpCluster := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", host, 80)
+
+	for _, tt := range []struct {
+		name     string
+		eastWest bool
+		want     []string
+	}{
+		{
+			name: "waypoint applies the rule",
+			want: []string{"10.0.0.1:8080"},
+		},
+		{
+			// CDS builds the cluster with a nil DestinationRule, so EDS must not apply one either
+			name:     "east-west gateway ignores the rule",
+			eastWest: true,
+			want:     []string{"10.0.0.1:8080", "10.0.0.2:8080"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, proxy := setupWaypointTest(t, waypointGateway, waypointSvc, waypointInstance, service, dr)
+			if tt.eastWest {
+				proxy = d.SetupProxy(&model.Proxy{
+					Type:            model.Waypoint,
+					ConfigNamespace: "default",
+					Labels: map[string]string{
+						label.IoK8sNetworkingGatewayGatewayName.Name: "waypoint",
+						label.GatewayManaged.Name:                    constants.ManagedGatewayEastWestControllerLabel,
+					},
+					IPAddresses: []string{"3.0.0.1"},
+				})
+			}
+			d.Discovery.EDSCacheUpdate(model.ShardKey{Cluster: "c1"}, host, "default", []*model.IstioEndpoint{
+				{Addresses: []string{"10.0.0.1"}, EndpointPort: 8080, ServicePortName: "auto", HealthStatus: model.Healthy},
+				{Addresses: []string{"10.0.0.2"}, EndpointPort: 8080, ServicePortName: "auto", HealthStatus: model.UnHealthy},
+			})
+			if xdstest.ExtractClusters(d.Clusters(proxy))[tcpCluster] == nil {
+				t.Fatalf("CDS missing cluster %s", tcpCluster)
+			}
+			for path, got := range waypointEDS(t, d, proxy, tcpCluster) {
+				t.Run(path, func(t *testing.T) {
+					assert.Equal(t, got, tt.want)
+				})
+			}
 		})
 	}
 }

@@ -54,6 +54,7 @@ import (
 	security "istio.io/istio/pilot/pkg/security/model"
 	netutil "istio.io/istio/pilot/pkg/util/network"
 	"istio.io/istio/pilot/pkg/util/protoconv"
+	"istio.io/istio/pilot/pkg/xds/endpoints"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
@@ -205,6 +206,7 @@ func (lb *ListenerBuilder) buildWaypointInbound() []*listener.Listener {
 	wls, wps := findWaypointResources(lb.node, lb.push)
 	if wps != nil {
 		orderedWPS = wps.orderedServices
+		lb.waypointSvcs = wps.services
 	}
 
 	listeners := []*listener.Listener{
@@ -1297,15 +1299,14 @@ func (lb *ListenerBuilder) translateWaypointRoute(
 }
 
 // waypointDestinationRule resolves the DestinationRule the same way CDS does for the cluster the
-// waypoint sends to: inbound for services attached to this waypoint, which ignores workload
-// selectors, and outbound for everything else.
+// waypoint sends to: services attached to this waypoint get inbound-vip clusters, everything else
+// outbound. The direction-to-rule mapping itself is shared with EDS.
 func (lb *ListenerBuilder) waypointDestinationRule(hostname host.Name) *model.ConsolidatedDestRule {
 	dir := model.TrafficDirectionOutbound
-	_, wps := findWaypointResources(lb.node, lb.push)
-	if _, f := wps.services[hostname]; f {
-		dir = model.TrafficDirectionInbound
+	if _, f := lb.waypointSvcs[hostname]; f {
+		dir = model.TrafficDirectionInboundVIP
 	}
-	return lb.node.SidecarScope.DestinationRule(dir, lb.node, hostname)
+	return endpoints.DestinationRuleForCluster(lb.node, dir, hostname)
 }
 
 // getWaypointDestinationCluster generates a cluster name for the route. If the destination is invalid
@@ -1331,10 +1332,8 @@ func (lb *ListenerBuilder) getWaypointDestinationCluster(destination *networking
 
 	subset := portToSubset(service, port, destination)
 	if service != nil {
-		_, wps := findWaypointResources(lb.node, lb.push)
-		_, f := wps.services[service.Hostname]
-		if !f {
-			// this waypoint proxy isn't responsible for this service so we use outbound; TODO quicker lookup
+		if _, f := lb.waypointSvcs[service.Hostname]; !f {
+			// this waypoint proxy isn't responsible for this service so we use outbound
 			dir, subset = model.TrafficDirectionOutbound, destination.Subset
 		}
 	}
