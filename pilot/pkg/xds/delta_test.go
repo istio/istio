@@ -28,6 +28,8 @@ import (
 	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 
+	networking "istio.io/api/networking/v1alpha3"
+
 	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
@@ -1050,4 +1052,99 @@ func parseConfig(t *testing.T, yaml string) config.Config {
 		t.Fatalf("parse %q: %v", yaml, err)
 	}
 	return configs[0]
+}
+
+// TestDeltaCDSSidecarEgressPortChange verifies that updating the egress ports of a Sidecar resource
+// for a multi-port service pushes the outbound clusters for newly allowed ports, and removes the clusters
+// for ports that are no longer allowed, over Delta CDS.
+// Regression test for https://github.com/istio/istio/issues/63513.
+func TestDeltaCDSSidecarEgressPortChange(t *testing.T) {
+	const svcHost = "ledger.default.svc.cluster.local"
+	type egress struct {
+		port uint32
+		name string
+	}
+	p80 := egress{80, "http"}
+	p8080 := egress{8080, "http-alt"}
+	cases := []struct {
+		name    string
+		before  []egress
+		after   []egress
+		added   []string
+		removed []string
+	}{
+		{
+			name:    "swap port 80 for port 8080",
+			before:  []egress{p80},
+			after:   []egress{p8080},
+			added:   []string{"outbound|8080||" + svcHost},
+			removed: []string{"outbound|80||" + svcHost},
+		},
+		{
+			name:   "add port 8080",
+			before: []egress{p80},
+			after:  []egress{p80, p8080},
+			added:  []string{"outbound|8080||" + svcHost},
+		},
+		{
+			name:    "remove port 8080",
+			before:  []egress{p80, p8080},
+			after:   []egress{p80},
+			removed: []string{"outbound|8080||" + svcHost},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{})
+			s.MemRegistry.AddService(&model.Service{
+				Hostname:       svcHost,
+				Attributes:     model.ServiceAttributes{Namespace: "default"},
+				DefaultAddress: "10.10.0.10",
+				Ports: model.PortList{
+					{Name: "http", Port: 80, Protocol: protocol.HTTP},
+					{Name: "http-alt", Port: 8080, Protocol: protocol.HTTP},
+				},
+			})
+			sidecar := func(egressPorts []egress) config.Config {
+				sc := &networking.Sidecar{}
+				for _, e := range egressPorts {
+					sc.Egress = append(sc.Egress, &networking.IstioEgressListener{
+						Hosts: []string{"default/" + svcHost},
+						Port:  &networking.SidecarPort{Number: e.port, Protocol: "HTTP", Name: e.name},
+					})
+				}
+				return config.Config{
+					Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Name: "web-egress", Namespace: "default"},
+					Spec: sc,
+				}
+			}
+			_, err := s.Store().Create(sidecar(tc.before))
+			assert.NoError(t, err)
+			s.EnsureSynced(t)
+
+			id := "sidecar~127.0.0.1~web.default~default.svc.cluster.local"
+			cds := s.ConnectDeltaADS().WithID(id).WithType(v3.ClusterType).WithTimeout(5 * time.Second)
+			cdsResp := cds.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
+			initial := sets.New(slices.Map(cdsResp.Resources, (*discovery.Resource).GetName)...)
+			for _, e := range tc.before {
+				assert.Equal(t, initial.Contains(fmt.Sprintf("outbound|%d||%s", e.port, svcHost)), true)
+			}
+
+			_, err = s.Store().Update(sidecar(tc.after))
+			assert.NoError(t, err)
+
+			cdsResp = cds.ResponseWithin(5 * time.Second)
+			if cdsResp == nil {
+				t.Fatalf("no Delta CDS response after Sidecar egress port update")
+			}
+			names := slices.Map(cdsResp.Resources, (*discovery.Resource).GetName)
+			t.Logf("CDS after update: %v removed %v", names, cdsResp.RemovedResources)
+			for _, c := range tc.added {
+				assert.Equal(t, slices.Contains(names, c), true, "expected cluster %s to be pushed", c)
+			}
+			for _, c := range tc.removed {
+				assert.Equal(t, slices.Contains(cdsResp.RemovedResources, c), true, "expected cluster %s to be removed", c)
+			}
+		})
+	}
 }

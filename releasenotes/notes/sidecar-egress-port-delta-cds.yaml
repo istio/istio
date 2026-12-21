@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63513
+releaseNotes:
+  - |
+    **Fixed** an issue where changing the ports a `Sidecar` egress exposes for a multi-port service updated routes and listeners but did not push the corresponding outbound clusters over Delta CDS.
