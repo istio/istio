@@ -257,6 +257,24 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		assert.Equal(t, canSendPartialFullPushes(edsReq, gw), true)
 	})
 
+	t.Run("coalesced headless marker and EXTENSION_CONFIG EF only pushes ECDS", func(t *testing.T) {
+		ef := makeEF("ecds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_EXTENSION_CONFIG, networking.EnvoyFilter_ANY)
+		efReq := pushEnvoyFilters(t, ef)
+		gw := newGateway(efReq.Push)
+		headless := &model.PushRequest{
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "headless.default.svc.cluster.local", Namespace: "default"}),
+			Reason:         model.NewReasonStats(model.HeadlessEndpointUpdate),
+		}
+		req := efReq.CopyMerge(headless)
+
+		_, gotCDS := cdsNeedsPush(req, gw)
+		_, gotRDS := rdsNeedsPush(req, gw)
+		assert.Equal(t, gotCDS, false)
+		assert.Equal(t, ldsNeedsPush(gw, req), false)
+		assert.Equal(t, gotRDS, false)
+		assert.Equal(t, ecdsNeedsPush(req, gw), true)
+	})
+
 	t.Run("non-ECDS EF coalesced with unrelated Secret does not force ECDS push", func(t *testing.T) {
 		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
 		req := pushEnvoyFilters(t, ef)

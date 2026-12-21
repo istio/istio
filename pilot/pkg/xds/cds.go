@@ -87,6 +87,13 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	filtered := false
 	checkGateway := false
 	for config := range req.ConfigsUpdated {
+		// Exclude irrelevant EnvoyFilters first so they do not defeat the headless-only optimization.
+		if config.Kind == kind.EnvoyFilter &&
+			req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS == 0 {
+			filtered = true
+			continue
+		}
+
 		// Check if all updates are ServiceEntry (headless endpoint marker)
 		if config.Kind != kind.ServiceEntry {
 			headlessOnly = false
@@ -104,12 +111,6 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 				relevantUpdates.Insert(config)
 				continue
 			}
-		}
-
-		if config.Kind == kind.EnvoyFilter &&
-			req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS == 0 {
-			filtered = true
-			continue
 		}
 
 		if !skippedCdsConfigs.Contains(config.Kind) {

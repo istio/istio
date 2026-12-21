@@ -73,6 +73,22 @@ func rdsConfigKindRelevant(config model.ConfigKey, proxy *model.Proxy, req *mode
 	return !skippedRdsConfigs.Contains(config.Kind)
 }
 
+// onlyHeadlessMarkersForRds reports whether req has at least one ServiceEntry and otherwise only
+// EnvoyFilters that do not affect RDS, so it can be treated as a headless-only update.
+func onlyHeadlessMarkersForRds(req *model.PushRequest, proxy *model.Proxy) bool {
+	sawServiceEntry := false
+	for config := range req.ConfigsUpdated {
+		switch {
+		case config.Kind == kind.ServiceEntry:
+			sawServiceEntry = true
+		case config.Kind == kind.EnvoyFilter && !rdsConfigKindRelevant(config, proxy, req):
+		default:
+			return false
+		}
+	}
+	return sawServiceEntry
+}
+
 // rdsNeedsPush may return a new PushRequest with ConfigsUpdated filtered to only include configs that impact RDS,
 // this is done because route generation checks if only some specific types of configs are present to enable delta generation.
 // The filtering is only useful to true delta route generation (see GenerateDeltas/BuildDeltaHTTPRoutes), so it is
@@ -91,10 +107,8 @@ func rdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	// the service hostname/port/subset (a static string), so it does not change when only
 	// endpoints change. However, if ServiceUpdate is also present, the service definition changed
 	// (ports, labels, etc.) and we need to push RDS.
-	headlessOnly := req.Reason.Has(model.HeadlessEndpointUpdate) &&
-		!req.Reason.Has(model.ServiceUpdate) &&
-		model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.ServiceEntry)
-	if headlessOnly {
+	if req.Reason.Has(model.HeadlessEndpointUpdate) && !req.Reason.Has(model.ServiceUpdate) &&
+		onlyHeadlessMarkersForRds(req, proxy) {
 		return req, false
 	}
 

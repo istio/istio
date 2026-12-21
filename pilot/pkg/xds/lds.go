@@ -97,6 +97,11 @@ func ldsNeedsPush(proxy *model.Proxy, req *model.PushRequest) bool {
 	}
 
 	for config := range req.ConfigsUpdated {
+		// Exclude irrelevant EnvoyFilters first so they do not defeat the headless-only optimization.
+		if config.Kind == kind.EnvoyFilter &&
+			req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactLDS == 0 {
+			continue
+		}
 		if headlessOnly {
 			if config.Kind == kind.ServiceEntry {
 				// Defer the decision on ServiceEntry until we know whether all updates are ServiceEntry.
@@ -111,10 +116,6 @@ func ldsNeedsPush(proxy *model.Proxy, req *model.PushRequest) bool {
 			if config.Kind == kind.PeerAuthentication && config.Namespace != proxy.ConfigNamespace &&
 				config.Namespace != req.Push.Mesh.RootNamespace {
 				// PeerAuthentication of the configNamespace or rootNamespace can only impact lds
-				continue
-			}
-			if config.Kind == kind.EnvoyFilter &&
-				req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactLDS == 0 {
 				continue
 			}
 			return true
