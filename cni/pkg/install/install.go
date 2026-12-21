@@ -695,8 +695,10 @@ func (i *installationThrottle) Throttle(ctx context.Context) {
 		i.hits = 0
 		return
 	}
-	// Otherwise, wait. We only wait up to 1s.
-	sleep.UntilContext(ctx, min(res.Delay(), time.Second))
+	// Otherwise, wait. We only wait up to 1s, so return the reservation rather than build up debt we never pay.
+	delay := res.Delay()
+	res.Cancel()
+	sleep.UntilContext(ctx, min(delay, time.Second))
 	// Increment our hits. If we are spamming this loop, we will hit this many times as we continually are sending >1 RPS
 	i.hits++
 	// Log every 5 times to not spam too much (and not log on initial startup where some reconciling is expected

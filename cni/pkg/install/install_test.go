@@ -970,3 +970,15 @@ func TestSleepWatchInstallStaleKubeconfig(t *testing.T) {
 	}
 	assert.Equal(t, isReady.Load(), false)
 }
+
+func TestThrottleDoesNotAccumulateDebt(t *testing.T) {
+	th := newInstallationThrottle(&Installer{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 5 {
+		th.Throttle(ctx)
+	}
+	if d := th.limiter.Reserve().Delay(); d > 5*time.Second {
+		t.Fatalf("throttle accumulated debt: next delay %v", d)
+	}
+}
