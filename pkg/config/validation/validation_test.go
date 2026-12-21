@@ -3415,6 +3415,49 @@ func TestValidateDestinationRule(t *testing.T) {
 	}
 }
 
+func TestValidateDestinationRuleCompressionOnly(t *testing.T) {
+	type testCase struct {
+		name        string
+		compression *networking.ClientCompressionSettings
+		valid       bool
+	}
+	cases := []testCase{
+		{name: "empty traffic policy", valid: false},
+		{name: "empty compression", compression: &networking.ClientCompressionSettings{}, valid: true},
+	}
+	for _, enabled := range []*wrapperspb.BoolValue{nil, wrapperspb.Bool(false), wrapperspb.Bool(true)} {
+		name := "unset"
+		if enabled != nil {
+			name = "false"
+			if enabled.Value {
+				name = "true"
+			}
+		}
+		cases = append(cases, testCase{name: name, compression: &networking.ClientCompressionSettings{
+			Response: &networking.ClientCompressionSettings_Response{
+				Decompress: &networking.ClientCompressionSettings_Decompression{Enabled: enabled},
+			},
+		}, valid: true})
+	}
+	for _, scope := range []string{"destination", "subset"} {
+		for _, tt := range cases {
+			t.Run(scope+"/"+tt.name, func(t *testing.T) {
+				policy := &networking.TrafficPolicy{Compression: tt.compression}
+				dr := &networking.DestinationRule{Host: "reviews"}
+				if scope == "destination" {
+					dr.TrafficPolicy = policy
+				} else {
+					dr.Subsets = []*networking.Subset{{Name: "v1", TrafficPolicy: policy}}
+				}
+				_, err := ValidateDestinationRule(config.Config{Spec: dr})
+				if (err == nil) != tt.valid {
+					t.Fatalf("got error %v, want valid=%v", err, tt.valid)
+				}
+			})
+		}
+	}
+}
+
 func TestValidateTrafficPolicy(t *testing.T) {
 	cases := []struct {
 		name  string

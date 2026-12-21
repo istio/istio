@@ -33,12 +33,14 @@ import (
 
 	istioioapiextensionsv1alpha1 "istio.io/api/extensions/v1alpha1"
 	istioioapimetav1alpha1 "istio.io/api/meta/v1alpha1"
+	istioioapinetworkingv1alpha1 "istio.io/api/networking/v1alpha1"
 	istioioapinetworkingv1alpha3 "istio.io/api/networking/v1alpha3"
 	istioioapinetworkingv1beta1 "istio.io/api/networking/v1beta1"
 	istioioapisecurityv1beta1 "istio.io/api/security/v1beta1"
 	istioioapitelemetryv1alpha1 "istio.io/api/telemetry/v1alpha1"
 	apiistioioapiextensionsv1alpha1 "istio.io/client-go/pkg/apis/extensions/v1alpha1"
 	apiistioioapinetworkingv1 "istio.io/client-go/pkg/apis/networking/v1"
+	apiistioioapinetworkingv1alpha1 "istio.io/client-go/pkg/apis/networking/v1alpha1"
 	apiistioioapinetworkingv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	apiistioioapinetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	apiistioioapisecurityv1 "istio.io/client-go/pkg/apis/security/v1"
@@ -86,6 +88,11 @@ func create(c kube.Client, cfg config.Config, objMeta metav1.ObjectMeta) (metav1
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(cfg.Namespace).Create(context.TODO(), &sigsk8siogatewayapiapisv1.HTTPRoute{
 			ObjectMeta: objMeta,
 			Spec:       *(cfg.Spec.(*sigsk8siogatewayapiapisv1.HTTPRouteSpec)),
+		}, metav1.CreateOptions{})
+	case gvk.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(cfg.Namespace).Create(context.TODO(), &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{
+			ObjectMeta: objMeta,
+			Spec:       *(cfg.Spec.(*istioioapinetworkingv1alpha1.InboundTrafficPolicy)),
 		}, metav1.CreateOptions{})
 	case gvk.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(cfg.Namespace).Create(context.TODO(), &sigsk8siogatewayapiinferenceextensionapiv1.InferencePool{
@@ -234,6 +241,11 @@ func update(c kube.Client, cfg config.Config, objMeta metav1.ObjectMeta) (metav1
 			ObjectMeta: objMeta,
 			Spec:       *(cfg.Spec.(*sigsk8siogatewayapiapisv1.HTTPRouteSpec)),
 		}, metav1.UpdateOptions{})
+	case gvk.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(cfg.Namespace).Update(context.TODO(), &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{
+			ObjectMeta: objMeta,
+			Spec:       *(cfg.Spec.(*istioioapinetworkingv1alpha1.InboundTrafficPolicy)),
+		}, metav1.UpdateOptions{})
 	case gvk.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(cfg.Namespace).Update(context.TODO(), &sigsk8siogatewayapiinferenceextensionapiv1.InferencePool{
 			ObjectMeta: objMeta,
@@ -380,6 +392,11 @@ func updateStatus(c kube.Client, cfg config.Config, objMeta metav1.ObjectMeta) (
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(cfg.Namespace).UpdateStatus(context.TODO(), &sigsk8siogatewayapiapisv1.HTTPRoute{
 			ObjectMeta: objMeta,
 			Status:     *(cfg.Status.(*sigsk8siogatewayapiapisv1.HTTPRouteStatus)),
+		}, metav1.UpdateOptions{})
+	case gvk.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(cfg.Namespace).UpdateStatus(context.TODO(), &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{
+			ObjectMeta: objMeta,
+			Status:     *(cfg.Status.(*istioioapimetav1alpha1.IstioStatus)),
 		}, metav1.UpdateOptions{})
 	case gvk.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(cfg.Namespace).UpdateStatus(context.TODO(), &sigsk8siogatewayapiinferenceextensionapiv1.InferencePool{
@@ -610,6 +627,21 @@ func patch(c kube.Client, orig config.Config, origMeta metav1.ObjectMeta, mod co
 			return nil, err
 		}
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(orig.Namespace).
+			Patch(context.TODO(), orig.Name, typ, patchBytes, metav1.PatchOptions{FieldManager: "pilot-discovery"})
+	case gvk.InboundTrafficPolicy:
+		oldRes := &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{
+			ObjectMeta: origMeta,
+			Spec:       *(orig.Spec.(*istioioapinetworkingv1alpha1.InboundTrafficPolicy)),
+		}
+		modRes := &apiistioioapinetworkingv1alpha1.InboundTrafficPolicy{
+			ObjectMeta: modMeta,
+			Spec:       *(mod.Spec.(*istioioapinetworkingv1alpha1.InboundTrafficPolicy)),
+		}
+		patchBytes, err := genPatchBytes(oldRes, modRes, typ)
+		if err != nil {
+			return nil, err
+		}
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(orig.Namespace).
 			Patch(context.TODO(), orig.Name, typ, patchBytes, metav1.PatchOptions{FieldManager: "pilot-discovery"})
 	case gvk.InferencePool:
 		oldRes := &sigsk8siogatewayapiinferenceextensionapiv1.InferencePool{
@@ -938,6 +970,8 @@ func delete(c kube.Client, typ config.GroupVersionKind, name, namespace string, 
 		return c.GatewayAPI().GatewayV1().GatewayClasses().Delete(context.TODO(), name, deleteOptions)
 	case gvk.HTTPRoute:
 		return c.GatewayAPI().GatewayV1().HTTPRoutes(namespace).Delete(context.TODO(), name, deleteOptions)
+	case gvk.InboundTrafficPolicy:
+		return c.Istio().NetworkingV1alpha1().InboundTrafficPolicies(namespace).Delete(context.TODO(), name, deleteOptions)
 	case gvk.InferencePool:
 		return c.GatewayAPIInference().InferenceV1().InferencePools(namespace).Delete(context.TODO(), name, deleteOptions)
 	case gvk.KubernetesGateway:
@@ -1286,6 +1320,25 @@ var translationMap = map[config.GroupVersionKind]func(r runtime.Object) config.C
 		return config.Config{
 			Meta: config.Meta{
 				GroupVersionKind:  gvk.HorizontalPodAutoscaler,
+				Name:              obj.Name,
+				Namespace:         obj.Namespace,
+				Labels:            obj.Labels,
+				Annotations:       obj.Annotations,
+				ResourceVersion:   obj.ResourceVersion,
+				CreationTimestamp: obj.CreationTimestamp.Time,
+				OwnerReferences:   obj.OwnerReferences,
+				UID:               string(obj.UID),
+				Generation:        obj.Generation,
+			},
+			Spec:   &obj.Spec,
+			Status: &obj.Status,
+		}
+	},
+	gvk.InboundTrafficPolicy: func(r runtime.Object) config.Config {
+		obj := r.(*apiistioioapinetworkingv1alpha1.InboundTrafficPolicy)
+		return config.Config{
+			Meta: config.Meta{
+				GroupVersionKind:  gvk.InboundTrafficPolicy,
 				Name:              obj.Name,
 				Namespace:         obj.Namespace,
 				Labels:            obj.Labels,

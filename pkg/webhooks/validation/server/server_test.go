@@ -208,6 +208,42 @@ func TestAdmitPilot(t *testing.T) {
 	}
 }
 
+func TestAdmitInboundTrafficPolicy(t *testing.T) {
+	wh := createTestWebhook(t)
+	wh.schemas = collections.Pilot
+	for _, tt := range []struct {
+		name, spec string
+		allowed    bool
+	}{
+		{"empty", `{}`, true},
+		{"compression", `{"http":{"compression":{"response":{"compressors":[{"gzip":{}}]}}}}`, true},
+		{"codec bounds", `{"http":{"compression":{"response":{"compressors":[{"gzip":{"compressionLevel":0}}]}}}}`, false},
+		{"missing codec", `{"http":{"compression":{"response":{"compressors":[{}]}}}}`, false},
+		{"negative uint", `{"http":{"compression":{"response":{"compressors":[{"brotli":{"quality":-1}}]}}}}`, false},
+		{"overflow uint", `{"http":{"compression":{"response":{"compressors":[{"gzip":{},"minContentLength":4294967296}]}}}}`, false},
+		{"duplicate codecs", `{"http":{"compression":{"response":{"compressors":[{"gzip":{}},{"gzip":{}}]}}}}`, false},
+		{"duplicate ports", `{"portLevelSettings":[{"port":{"number":80}},{"port":{"number":80}}]}`, false},
+		{"unsupported target", `{"targetRefs":[{"group":"networking.istio.io","kind":"ServiceEntry","name":"reviews"}]}`, false},
+	} {
+		for _, operation := range []string{kube.Create, kube.Update} {
+			t.Run(fmt.Sprintf("%s/%s", tt.name, operation), func(t *testing.T) {
+				request := &kube.AdmissionRequest{
+					Kind:      metav1.GroupVersionKind{Group: "networking.istio.io", Version: "v1alpha1", Kind: "InboundTrafficPolicy"},
+					Namespace: "default",
+					Operation: operation,
+					Object: runtime.RawExtension{Raw: []byte(fmt.Sprintf(
+						`{"apiVersion":"networking.istio.io/v1alpha1","kind":"InboundTrafficPolicy","metadata":{"name":"compression","namespace":"default"},"spec":%s}`,
+						tt.spec))},
+				}
+				response := wh.validate(request)
+				if response.Allowed != tt.allowed {
+					t.Fatalf("allowed=%v, got %v: %v", tt.allowed, response.Allowed, response.Result)
+				}
+			})
+		}
+	}
+}
+
 func makeTestReview(t *testing.T, valid bool, apiVersion string) []byte {
 	t.Helper()
 	review := admissionv1.AdmissionReview{

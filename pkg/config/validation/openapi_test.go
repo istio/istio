@@ -113,7 +113,8 @@ func compareCRDandWebhookValidation(t *testing.T, fuzz bool, item string, v *crd
 			// EnvoyFilter has CEL validation never implement in webhook.
 			t.Skip(openAPI)
 		}
-		if openAPI != nil && strings.Contains(openAPI.Error(), "TrafficExtension") &&
+		if openAPI != nil &&
+			(strings.Contains(openAPI.Error(), "TrafficExtension") || strings.Contains(openAPI.Error(), "InboundTrafficPolicy")) &&
 			strings.Contains(openAPI.Error(), "must validate one and only one schema (oneOf)") {
 			// Decoding into the proto keeps only the last oneof member, so the webhook cannot see this.
 			t.Skip(openAPI)
@@ -152,7 +153,9 @@ func validateWebhook(parseError func(args ...any), item string) (string, error) 
 	if err != nil {
 		if strings.Contains(err.Error(), "bad Duration") ||
 			strings.Contains(err.Error(), "unknown value") ||
-			strings.Contains(err.Error(), "invalid character") {
+			strings.Contains(err.Error(), "invalid character") ||
+			(strings.Contains(err.Error(), "cannot unmarshal number ") &&
+				strings.Contains(err.Error(), "into Go value of type uint32")) {
 			// These are basically validation errors, but webhook captures them in the 'wrong' place. Treat as non-parse error
 			return "", err
 		}

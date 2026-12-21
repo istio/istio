@@ -1,0 +1,15 @@
+apiVersion: networking.istio.io/v1alpha1
+kind: InboundTrafficPolicy
+metadata:
+  name: valid
+spec:
+  selector:
+    matchLabels:
+      app: productpage
+  http:
+    compression:
+      response:
+        compressors:
+        - zstd: {}
+        - gzip: {}
+        - brotli: {}

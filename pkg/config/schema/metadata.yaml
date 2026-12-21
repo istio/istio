@@ -530,3 +530,12 @@ resources:
     protoPackage: "istio.io/api/extensions/v1alpha1"
     statusProto: "istio.meta.v1alpha1.IstioStatus"
     statusProtoPackage: "istio.io/api/meta/v1alpha1"
+
+  - kind: "InboundTrafficPolicy"
+    plural: "inboundtrafficpolicies"
+    group: "networking.istio.io"
+    version: "v1alpha1"
+    proto: "istio.networking.v1alpha1.InboundTrafficPolicy"
+    protoPackage: "istio.io/api/networking/v1alpha1"
+    statusProto: "istio.meta.v1alpha1.IstioStatus"
+    statusProtoPackage: "istio.io/api/meta/v1alpha1"

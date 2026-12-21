@@ -856,6 +856,28 @@ spec:
                     trafficPolicy:
                       description: Traffic policies that apply to this subset.
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings, configured
+                            independently of the server's InboundTrafficPolicy.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -1347,6 +1369,30 @@ spec:
                           description: Traffic policies specific to individual ports.
                           items:
                             properties:
+                              compression:
+                                description: Client-side HTTP compression settings
+                                  for this destination port.
+                                properties:
+                                  response:
+                                    description: Response handling.
+                                    properties:
+                                      decompress:
+                                        description: Opt-in response decompression
+                                          on an outbound sidecar or waypoint's upstream
+                                          path.
+                                        properties:
+                                          enabled:
+                                            description: When true, the sidecar or
+                                              waypoint owns upstream response negotiation
+                                              and decompression for zstd, gzip, and
+                                              brotli, advertising Accept-Encoding
+                                              upstream and decompressing responses
+                                              before forwarding them downstream.
+                                            nullable: true
+                                            type: boolean
+                                        type: object
+                                    type: object
+                                type: object
                               connectionPool:
                                 properties:
                                   http:
@@ -2073,6 +2119,28 @@ spec:
                 description: Traffic policies to apply (load balancing policy, connection
                   pool sizes, outlier detection).
                 properties:
+                  compression:
+                    description: Client-side HTTP compression settings, configured
+                      independently of the server's InboundTrafficPolicy.
+                    properties:
+                      response:
+                        description: Response handling.
+                        properties:
+                          decompress:
+                            description: Opt-in response decompression on an outbound
+                              sidecar or waypoint's upstream path.
+                            properties:
+                              enabled:
+                                description: When true, the sidecar or waypoint owns
+                                  upstream response negotiation and decompression
+                                  for zstd, gzip, and brotli, advertising Accept-Encoding
+                                  upstream and decompressing responses before forwarding
+                                  them downstream.
+                                nullable: true
+                                type: boolean
+                            type: object
+                        type: object
+                    type: object
                   connectionPool:
                     properties:
                       http:
@@ -2543,6 +2611,28 @@ spec:
                     description: Traffic policies specific to individual ports.
                     items:
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings for this
+                            destination port.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -3392,6 +3482,28 @@ spec:
                     trafficPolicy:
                       description: Traffic policies that apply to this subset.
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings, configured
+                            independently of the server's InboundTrafficPolicy.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -3883,6 +3995,30 @@ spec:
                           description: Traffic policies specific to individual ports.
                           items:
                             properties:
+                              compression:
+                                description: Client-side HTTP compression settings
+                                  for this destination port.
+                                properties:
+                                  response:
+                                    description: Response handling.
+                                    properties:
+                                      decompress:
+                                        description: Opt-in response decompression
+                                          on an outbound sidecar or waypoint's upstream
+                                          path.
+                                        properties:
+                                          enabled:
+                                            description: When true, the sidecar or
+                                              waypoint owns upstream response negotiation
+                                              and decompression for zstd, gzip, and
+                                              brotli, advertising Accept-Encoding
+                                              upstream and decompressing responses
+                                              before forwarding them downstream.
+                                            nullable: true
+                                            type: boolean
+                                        type: object
+                                    type: object
+                                type: object
                               connectionPool:
                                 properties:
                                   http:
@@ -4609,6 +4745,28 @@ spec:
                 description: Traffic policies to apply (load balancing policy, connection
                   pool sizes, outlier detection).
                 properties:
+                  compression:
+                    description: Client-side HTTP compression settings, configured
+                      independently of the server's InboundTrafficPolicy.
+                    properties:
+                      response:
+                        description: Response handling.
+                        properties:
+                          decompress:
+                            description: Opt-in response decompression on an outbound
+                              sidecar or waypoint's upstream path.
+                            properties:
+                              enabled:
+                                description: When true, the sidecar or waypoint owns
+                                  upstream response negotiation and decompression
+                                  for zstd, gzip, and brotli, advertising Accept-Encoding
+                                  upstream and decompressing responses before forwarding
+                                  them downstream.
+                                nullable: true
+                                type: boolean
+                            type: object
+                        type: object
+                    type: object
                   connectionPool:
                     properties:
                       http:
@@ -5079,6 +5237,28 @@ spec:
                     description: Traffic policies specific to individual ports.
                     items:
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings for this
+                            destination port.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -5928,6 +6108,28 @@ spec:
                     trafficPolicy:
                       description: Traffic policies that apply to this subset.
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings, configured
+                            independently of the server's InboundTrafficPolicy.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -6419,6 +6621,30 @@ spec:
                           description: Traffic policies specific to individual ports.
                           items:
                             properties:
+                              compression:
+                                description: Client-side HTTP compression settings
+                                  for this destination port.
+                                properties:
+                                  response:
+                                    description: Response handling.
+                                    properties:
+                                      decompress:
+                                        description: Opt-in response decompression
+                                          on an outbound sidecar or waypoint's upstream
+                                          path.
+                                        properties:
+                                          enabled:
+                                            description: When true, the sidecar or
+                                              waypoint owns upstream response negotiation
+                                              and decompression for zstd, gzip, and
+                                              brotli, advertising Accept-Encoding
+                                              upstream and decompressing responses
+                                              before forwarding them downstream.
+                                            nullable: true
+                                            type: boolean
+                                        type: object
+                                    type: object
+                                type: object
                               connectionPool:
                                 properties:
                                   http:
@@ -7145,6 +7371,28 @@ spec:
                 description: Traffic policies to apply (load balancing policy, connection
                   pool sizes, outlier detection).
                 properties:
+                  compression:
+                    description: Client-side HTTP compression settings, configured
+                      independently of the server's InboundTrafficPolicy.
+                    properties:
+                      response:
+                        description: Response handling.
+                        properties:
+                          decompress:
+                            description: Opt-in response decompression on an outbound
+                              sidecar or waypoint's upstream path.
+                            properties:
+                              enabled:
+                                description: When true, the sidecar or waypoint owns
+                                  upstream response negotiation and decompression
+                                  for zstd, gzip, and brotli, advertising Accept-Encoding
+                                  upstream and decompressing responses before forwarding
+                                  them downstream.
+                                nullable: true
+                                type: boolean
+                            type: object
+                        type: object
+                    type: object
                   connectionPool:
                     properties:
                       http:
@@ -7615,6 +7863,28 @@ spec:
                     description: Traffic policies specific to individual ports.
                     items:
                       properties:
+                        compression:
+                          description: Client-side HTTP compression settings for this
+                            destination port.
+                          properties:
+                            response:
+                              description: Response handling.
+                              properties:
+                                decompress:
+                                  description: Opt-in response decompression on an
+                                    outbound sidecar or waypoint's upstream path.
+                                  properties:
+                                    enabled:
+                                      description: When true, the sidecar or waypoint
+                                        owns upstream response negotiation and decompression
+                                        for zstd, gzip, and brotli, advertising Accept-Encoding
+                                        upstream and decompressing responses before
+                                        forwarding them downstream.
+                                      nullable: true
+                                      type: boolean
+                                  type: object
+                              type: object
+                          type: object
                         connectionPool:
                           properties:
                             http:
@@ -9800,6 +10070,486 @@ spec:
         type: object
     served: true
     storage: false
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    "helm.sh/resource-policy": keep
+  labels:
+    app: istio-pilot
+    chart: istio
+    heritage: Tiller
+    release: istio
+  name: inboundtrafficpolicies.networking.istio.io
+spec:
+  group: networking.istio.io
+  names:
+    categories:
+    - istio-io
+    - networking-istio-io
+    kind: InboundTrafficPolicy
+    listKind: InboundTrafficPolicyList
+    plural: inboundtrafficpolicies
+    singular: inboundtrafficpolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          spec:
+            description: 'Configure inbound listener and filter-chain settings. See
+              more details at: https://istio.io/docs/reference/config/networking/inbound-traffic-policy.html'
+            properties:
+              http:
+                description: HTTP settings for all ports unless replaced by a port-level
+                  entry.
+                properties:
+                  compression:
+                    description: HTTP response compression.
+                    properties:
+                      response:
+                        description: Response compression.
+                        properties:
+                          compressors:
+                            description: Compressors use native Envoy negotiation.
+                            items:
+                              oneOf:
+                              - not:
+                                  anyOf:
+                                  - required:
+                                    - gzip
+                                  - required:
+                                    - brotli
+                                  - required:
+                                    - zstd
+                              - required:
+                                - gzip
+                              - required:
+                                - brotli
+                              - required:
+                                - zstd
+                              properties:
+                                brotli:
+                                  description: Brotli compression.
+                                  properties:
+                                    chunkSize:
+                                      description: Output buffer size in bytes.
+                                      maximum: 65536
+                                      minimum: 4096
+                                      nullable: true
+                                      type: integer
+                                    inputBlockBits:
+                                      description: Input block size in bits.
+                                      maximum: 24
+                                      minimum: 16
+                                      nullable: true
+                                      type: integer
+                                    quality:
+                                      description: Quality level.
+                                      maximum: 11
+                                      minimum: 0
+                                      nullable: true
+                                      type: integer
+                                    windowBits:
+                                      description: Sliding window size in bits.
+                                      maximum: 24
+                                      minimum: 10
+                                      nullable: true
+                                      type: integer
+                                  type: object
+                                contentType:
+                                  description: Eligible Content-Type values.
+                                  items:
+                                    type: string
+                                  type: array
+                                gzip:
+                                  description: Gzip compression.
+                                  properties:
+                                    chunkSize:
+                                      description: Output buffer size in bytes.
+                                      maximum: 65536
+                                      minimum: 4096
+                                      nullable: true
+                                      type: integer
+                                    compressionLevel:
+                                      description: Compression level.
+                                      maximum: 9
+                                      minimum: 1
+                                      nullable: true
+                                      type: integer
+                                    memoryLevel:
+                                      description: Zlib memory level.
+                                      maximum: 9
+                                      minimum: 1
+                                      nullable: true
+                                      type: integer
+                                    windowBits:
+                                      description: Zlib window size in bits.
+                                      maximum: 15
+                                      minimum: 9
+                                      nullable: true
+                                      type: integer
+                                  type: object
+                                minContentLength:
+                                  description: Minimum Content-Length header value,
+                                    in bytes, for compression.
+                                  maximum: 4294967295
+                                  minimum: 0
+                                  nullable: true
+                                  type: integer
+                                zstd:
+                                  description: Zstandard compression.
+                                  properties:
+                                    chunkSize:
+                                      description: Output buffer size in bytes.
+                                      maximum: 65536
+                                      minimum: 4096
+                                      nullable: true
+                                      type: integer
+                                    compressionLevel:
+                                      description: Compression level.
+                                      maximum: 22
+                                      minimum: 1
+                                      nullable: true
+                                      type: integer
+                                  type: object
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of gzip, brotli or zstd must
+                                  be set
+                                rule: '(has(self.gzip) ? 1 : 0) + (has(self.brotli)
+                                  ? 1 : 0) + (has(self.zstd) ? 1 : 0) == 1'
+                            maxItems: 3
+                            type: array
+                            x-kubernetes-validations:
+                            - message: compression algorithms must be unique
+                              rule: |-
+                                self.filter(c, has(c.gzip)).size() <= 1 && self.filter(c, has(c.brotli)).size() <= 1 &&
+                                self.filter(c, has(c.zstd)).size() <= 1
+                          disableOnEtag:
+                            description: Skip compression for responses containing
+                              an ETag header, including weak ETags.
+                            nullable: true
+                            type: boolean
+                          removeAcceptEncodingHeader:
+                            description: Remove Accept-Encoding before forwarding
+                              to the application so Istio owns compression.
+                            nullable: true
+                            type: boolean
+                        type: object
+                    type: object
+                type: object
+              portLevelSettings:
+                description: Port-specific settings replace the top-level settings
+                  in full.
+                items:
+                  properties:
+                    http:
+                      description: HTTP settings for this port.
+                      properties:
+                        compression:
+                          description: HTTP response compression.
+                          properties:
+                            response:
+                              description: Response compression.
+                              properties:
+                                compressors:
+                                  description: Compressors use native Envoy negotiation.
+                                  items:
+                                    oneOf:
+                                    - not:
+                                        anyOf:
+                                        - required:
+                                          - gzip
+                                        - required:
+                                          - brotli
+                                        - required:
+                                          - zstd
+                                    - required:
+                                      - gzip
+                                    - required:
+                                      - brotli
+                                    - required:
+                                      - zstd
+                                    properties:
+                                      brotli:
+                                        description: Brotli compression.
+                                        properties:
+                                          chunkSize:
+                                            description: Output buffer size in bytes.
+                                            maximum: 65536
+                                            minimum: 4096
+                                            nullable: true
+                                            type: integer
+                                          inputBlockBits:
+                                            description: Input block size in bits.
+                                            maximum: 24
+                                            minimum: 16
+                                            nullable: true
+                                            type: integer
+                                          quality:
+                                            description: Quality level.
+                                            maximum: 11
+                                            minimum: 0
+                                            nullable: true
+                                            type: integer
+                                          windowBits:
+                                            description: Sliding window size in bits.
+                                            maximum: 24
+                                            minimum: 10
+                                            nullable: true
+                                            type: integer
+                                        type: object
+                                      contentType:
+                                        description: Eligible Content-Type values.
+                                        items:
+                                          type: string
+                                        type: array
+                                      gzip:
+                                        description: Gzip compression.
+                                        properties:
+                                          chunkSize:
+                                            description: Output buffer size in bytes.
+                                            maximum: 65536
+                                            minimum: 4096
+                                            nullable: true
+                                            type: integer
+                                          compressionLevel:
+                                            description: Compression level.
+                                            maximum: 9
+                                            minimum: 1
+                                            nullable: true
+                                            type: integer
+                                          memoryLevel:
+                                            description: Zlib memory level.
+                                            maximum: 9
+                                            minimum: 1
+                                            nullable: true
+                                            type: integer
+                                          windowBits:
+                                            description: Zlib window size in bits.
+                                            maximum: 15
+                                            minimum: 9
+                                            nullable: true
+                                            type: integer
+                                        type: object
+                                      minContentLength:
+                                        description: Minimum Content-Length header
+                                          value, in bytes, for compression.
+                                        maximum: 4294967295
+                                        minimum: 0
+                                        nullable: true
+                                        type: integer
+                                      zstd:
+                                        description: Zstandard compression.
+                                        properties:
+                                          chunkSize:
+                                            description: Output buffer size in bytes.
+                                            maximum: 65536
+                                            minimum: 4096
+                                            nullable: true
+                                            type: integer
+                                          compressionLevel:
+                                            description: Compression level.
+                                            maximum: 22
+                                            minimum: 1
+                                            nullable: true
+                                            type: integer
+                                        type: object
+                                    type: object
+                                    x-kubernetes-validations:
+                                    - message: exactly one of gzip, brotli or zstd
+                                        must be set
+                                      rule: '(has(self.gzip) ? 1 : 0) + (has(self.brotli)
+                                        ? 1 : 0) + (has(self.zstd) ? 1 : 0) == 1'
+                                  maxItems: 3
+                                  type: array
+                                  x-kubernetes-validations:
+                                  - message: compression algorithms must be unique
+                                    rule: |-
+                                      self.filter(c, has(c.gzip)).size() <= 1 && self.filter(c, has(c.brotli)).size() <= 1 &&
+                                      self.filter(c, has(c.zstd)).size() <= 1
+                                disableOnEtag:
+                                  description: Skip compression for responses containing
+                                    an ETag header, including weak ETags.
+                                  nullable: true
+                                  type: boolean
+                                removeAcceptEncodingHeader:
+                                  description: Remove Accept-Encoding before forwarding
+                                    to the application so Istio owns compression.
+                                  nullable: true
+                                  type: boolean
+                              type: object
+                          type: object
+                      type: object
+                    port:
+                      description: Workload port for selector attachment, Service
+                        port for Service attachment, or listener port for Gateway
+                        attachment.
+                      properties:
+                        number:
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                      required:
+                      - number
+                      type: object
+                  required:
+                  - port
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-validations:
+                - message: portLevelSettings must have unique port numbers
+                  rule: self.all(p, self.filter(q, q.port.number == p.port.number).size()
+                    == 1)
+              selector:
+                description: Select sidecar or Istio gateway workloads by label only
+                  in this policy's namespace.
+                properties:
+                  matchLabels:
+                    additionalProperties:
+                      maxLength: 63
+                      type: string
+                      x-kubernetes-validations:
+                      - message: wildcard not allowed in label value match
+                        rule: '!self.contains("*")'
+                    description: One or more labels that indicate a specific set of
+                      pods/VMs on which a policy should be applied.
+                    maxProperties: 4096
+                    type: object
+                    x-kubernetes-validations:
+                    - message: wildcard not allowed in label key match
+                      rule: self.all(key, !key.contains("*"))
+                    - message: key must not be empty
+                      rule: self.all(key, key.size() != 0)
+                type: object
+              targetRefs:
+                description: Attach to Kubernetes ingress Gateways (group gateway.networking.k8s.io)
+                  or Services (empty group or core), in this policy's namespace.
+                items:
+                  properties:
+                    group:
+                      description: group is the group of the target resource.
+                      maxLength: 253
+                      pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    kind:
+                      description: kind is kind of the target resource.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$
+                      type: string
+                    name:
+                      description: name is the name of the target resource.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: namespace is the namespace of the referent.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: cross namespace referencing is not currently supported
+                        rule: self.size() == 0
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-validations:
+                - message: targetRefs must reference a Gateway or Service
+                  rule: |-
+                    self.all(t, t.kind == "Gateway" && has(t.group) && t.group == "gateway.networking.k8s.io" ||
+                    t.kind == "Service" && (!has(t.group) || t.group == "" || t.group == "core"))
+            type: object
+            x-kubernetes-validations:
+            - message: only one of targetRefs or selector can be set
+              rule: '!(has(self.selector) && has(self.targetRefs))'
+          status:
+            properties:
+              conditions:
+                description: Current service state of the resource.
+                items:
+                  properties:
+                    lastProbeTime:
+                      description: Last time we probed the condition.
+                      format: date-time
+                      type: string
+                    lastTransitionTime:
+                      description: Last time the condition transitioned from one status
+                        to another.
+                      format: date-time
+                      type: string
+                    message:
+                      description: Human-readable message indicating details about
+                        last transition.
+                      type: string
+                    observedGeneration:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Resource Generation to which the Condition refers.
+                      x-kubernetes-int-or-string: true
+                    reason:
+                      description: Unique, one-word, CamelCase reason for the condition's
+                        last transition.
+                      type: string
+                    status:
+                      description: Status is the status of the condition.
+                      type: string
+                    type:
+                      description: Type is the type of the condition.
+                      type: string
+                  type: object
+                type: array
+              observedGeneration:
+                anyOf:
+                - type: integer
+                - type: string
+                x-kubernetes-int-or-string: true
+              validationMessages:
+                description: Includes any errors or warnings detected by Istio's analyzers.
+                items:
+                  properties:
+                    documentationUrl:
+                      description: A url pointing to the Istio documentation for this
+                        specific error type.
+                      type: string
+                    level:
+                      description: |-
+                        Represents how severe a message is.
+
+                        Valid Options: UNKNOWN, ERROR, WARNING, INFO
+                      enum:
+                      - UNKNOWN
+                      - ERROR
+                      - WARNING
+                      - INFO
+                      type: string
+                    type:
+                      properties:
+                        code:
+                          description: A 7 character code matching `^IST[0-9]{4}$`
+                            intended to uniquely identify the message type.
+                          type: string
+                        name:
+                          description: A human-readable name for the message type.
+                          type: string
+                      type: object
+                  type: object
+                type: array
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
     subresources:
       status: {}
 ---
