@@ -338,48 +338,6 @@ func sidecarScopeForServices(ps *PushContext, configNamespace string, services [
 	return out
 }
 
-// virtualServicesForServices returns the VirtualServices with a host matching one of the services. A waypoint
-// only routes the services in its scope, so other VirtualServices cannot change its config.
-func virtualServicesForServices(virtualServices []*config.Config, services []*Service) []*config.Config {
-	exact := sets.NewWithLength[host.Name](len(services))
-	var wildcards []host.Name
-	for _, s := range services {
-		if s.Hostname.IsWildCarded() {
-			wildcards = append(wildcards, s.Hostname)
-		} else {
-			exact.Insert(s.Hostname)
-		}
-	}
-	matches := func(vsHost host.Name) bool {
-		if !vsHost.IsWildCarded() && exact.Contains(vsHost) {
-			return true
-		}
-		for _, w := range wildcards {
-			if vsHost.Matches(w) {
-				return true
-			}
-		}
-		if vsHost.IsWildCarded() {
-			for h := range exact {
-				if vsHost.Matches(h) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	out := make([]*config.Config, 0, len(virtualServices))
-	for _, vs := range virtualServices {
-		for _, h := range vs.Spec.(*networking.VirtualService).Hosts {
-			if matches(host.Name(h)) {
-				out = append(out, vs)
-				break
-			}
-		}
-	}
-	return out
-}
-
 // gatewaySidecarScope extends the initialized namespace scope of a router or ambient east-west gateway
 // with the VirtualServices bound to its gateway set. The common indexes, including the mesh egress
 // listener of a waypoint base, are immutable and shared with the namespace scope.
@@ -404,17 +362,21 @@ func gatewaySidecarScope(ps *PushContext, base *SidecarScope, gateways []string)
 
 // DefaultSidecarScopeForWaypoint extends the gateway scope with mesh VirtualServices for waypoint routing.
 func DefaultSidecarScopeForWaypoint(ps *PushContext, configNamespace string) *SidecarScope {
-	return waypointScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace))
+	return waypointScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace), false)
 }
 
-func waypointScopeForServices(ps *PushContext, configNamespace string, services []*Service) *SidecarScope {
+// waypointScopeForServices builds the scope of a waypoint. With onlyServiceRoutes, the scope holds only the
+// VirtualServices of its services.
+func waypointScopeForServices(ps *PushContext, configNamespace string, services []*Service, onlyServiceRoutes bool) *SidecarScope {
 	out := sidecarScopeForServices(ps, configNamespace, services)
 
-	waypointEgressListener := &IstioEgressListenerWrapper{
-		virtualServices: ps.virtualServicesForGateway(configNamespace, constants.IstioMeshGateway),
+	waypointEgressListener := &IstioEgressListenerWrapper{}
+	if onlyServiceRoutes {
+		waypointEgressListener.virtualServices = ps.meshVirtualServicesForServices(configNamespace, services)
+	} else {
+		waypointEgressListener.virtualServices = ps.virtualServicesForGateway(configNamespace, constants.IstioMeshGateway)
 	}
-	waypointEgressListener.configDependencies = buildEgressListenerConfigDependencies(
-		virtualServicesForServices(waypointEgressListener.virtualServices, services))
+	waypointEgressListener.configDependencies = buildEgressListenerConfigDependencies(waypointEgressListener.virtualServices)
 	out.EgressListeners = []*IstioEgressListenerWrapper{waypointEgressListener}
 
 	return out

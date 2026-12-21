@@ -231,6 +231,8 @@ type PushContext struct {
 	// virtualServiceIndex is the index of virtual services by various fields.
 	virtualServiceIndex virtualServiceIndex
 
+	waypointIdx waypointIndex
+
 	// destinationRuleIndex is the index of destination rules by various fields.
 	destinationRuleIndex destinationRuleIndex
 
@@ -1301,7 +1303,7 @@ func (ps *PushContext) gatewayScope(proxy *Proxy) *SidecarScope {
 	base, found := scopes[baseKey]
 	if !found {
 		if baseKey.Waypoint != "" {
-			base = waypointScopeForServices(ps, proxy.ConfigNamespace, attached)
+			base = waypointScopeForServices(ps, proxy.ConfigNamespace, attached, true)
 		} else if proxy.Type == Waypoint {
 			base = DefaultSidecarScopeForWaypoint(ps, proxy.ConfigNamespace)
 		} else {
@@ -1350,13 +1352,7 @@ func (ps *PushContext) waypointScopeServices(proxy *Proxy) (string, []*Service) 
 	wantedNamespaced, hosts := ps.extraServicesForProxy(proxy, ps.EnvoyFilters(proxy), attached)
 	wanted.Merge(hosts)
 
-	var out []*Service
-	for _, s := range ps.servicesExportedToNamespace(proxy.ConfigNamespace) {
-		if wanted.Contains(s.Hostname.String()) ||
-			wantedNamespaced.Contains(NamespacedHostname{Hostname: s.Hostname, Namespace: s.Attributes.Namespace}) {
-			out = append(out, s)
-		}
-	}
+	out := ps.servicesExportedToNamespaceByHostname(proxy.ConfigNamespace, wanted, wantedNamespaced)
 	return waypointScopeID(out), out
 }
 

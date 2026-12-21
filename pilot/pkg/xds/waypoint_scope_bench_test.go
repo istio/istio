@@ -107,6 +107,18 @@ spec:
 					p.InitContext(env, old, req)
 				}
 			})
+			b.Run("ColdScopeAll", func(b *testing.B) {
+				b.StopTimer()
+				for i := 0; i < b.N; i++ {
+					p := model.NewPushContext()
+					p.InitContext(env, nil, nil)
+					b.StartTimer()
+					for _, px := range proxies {
+						px.SetSidecarScope(p)
+					}
+					b.StopTimer()
+				}
+			})
 			b.Run("SetSidecarScopeAll", func(b *testing.B) {
 				b.StopTimer()
 				for i := 0; i < b.N; i++ {
