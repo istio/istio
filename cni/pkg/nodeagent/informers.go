@@ -383,11 +383,14 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 			}
 			// A replaced sandbox keeps the pod UID, and with some IPAMs (e.g. OVN-Kubernetes)
 			// the pod also keeps its IP, so a new IP cannot be the only trigger. The containers
-			// are always recreated into the new sandbox, so a changed container ID is the
+			// are always recreated into the new sandbox, so a replaced container ID is the
 			// reliable observable that the network namespace this pod was enrolled in - and
-			// with it its redirection rules and its ztunnel proxy - may be gone.
+			// with it its redirection rules and its ztunnel proxy - may be gone. A container
+			// ID showing up where there was none is just a container starting, so only a
+			// container losing its recorded ID or getting a different one counts: the check
+			// behind ReconcileEnrollment walks /proc, which is too much for every start.
 			// ReconcileEnrollment is a no-op when the pod is still in its enrolled namespace.
-			if ipsChanged || !slices.EqualUnordered(podContainerIDs(currentPod), podContainerIDs(oldPod)) {
+			if ipsChanged || containerIDReplaced(oldPod, currentPod) {
 				if err := s.dataplane.ReconcileEnrollment(s.ctx, []*corev1.Pod{currentPod}); err != nil {
 					log.Warnf("failed to reconcile enrollment for pod, will retry: %v", err)
 					return err
@@ -468,21 +471,37 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 	return nil
 }
 
-// podContainerIDs returns the container IDs recorded in the pod's status, across init,
-// regular and ephemeral containers. A sandbox recreate changes every one of them.
-func podContainerIDs(pod *corev1.Pod) []string {
+// podContainerIDs returns container name -> container ID as recorded in the pod's status,
+// across init, regular and ephemeral containers (names are unique across all three).
+// Containers with no recorded ID are left out.
+func podContainerIDs(pod *corev1.Pod) map[string]string {
 	statuses := [][]corev1.ContainerStatus{
 		pod.Status.InitContainerStatuses,
 		pod.Status.ContainerStatuses,
 		pod.Status.EphemeralContainerStatuses,
 	}
-	var out []string
+	out := make(map[string]string)
 	for _, ss := range statuses {
 		for _, cs := range ss {
 			if cs.ContainerID != "" {
-				out = append(out, cs.ContainerID)
+				out[cs.Name] = cs.ContainerID
 			}
 		}
 	}
 	return out
+}
+
+// containerIDReplaced reports whether a container that had a recorded ID in oldPod has a
+// different one - or none - in currentPod. A sandbox recreate replaces every container,
+// so it always trips this, even when the informer coalesced the intermediate updates.
+// A container ID appearing where none was recorded is just a container starting and does
+// not count, so pod startup never trips it.
+func containerIDReplaced(oldPod, currentPod *corev1.Pod) bool {
+	current := podContainerIDs(currentPod)
+	for name, oldID := range podContainerIDs(oldPod) {
+		if current[name] != oldID {
+			return true
+		}
+	}
+	return false
 }

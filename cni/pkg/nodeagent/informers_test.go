@@ -1532,6 +1532,105 @@ func TestInformerEnrolledPodUnrelatedStatusUpdateNoDataplaneCalls(t *testing.T) 
 	fs.AssertExpectations(t)
 }
 
+// A container ID appearing where none was recorded is an ordinary container start: it
+// happens for every container of every pod that comes up, and the enrollment check behind
+// ReconcileEnrollment walks /proc, so it must not fire for those.
+func TestInformerEnrolledPodContainerStartNoDataplaneCalls(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test",
+			Namespace:   "test",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Spec: corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{Name: "init", ContainerID: "cri-o://init-done"},
+			},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", ContainerID: "cri-o://app-started"},
+			},
+		},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, pod)
+	fs := &fakeServer{}
+
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	// The init container had run already; the app container's ID just got recorded.
+	startingOldPod := pod.DeepCopy()
+	startingOldPod.Status.ContainerStatuses[0].ContainerID = ""
+
+	assert.NoError(t, handlers.reconcile(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   startingOldPod,
+		New:   pod,
+	}))
+
+	fs.AssertExpectations(t)
+}
+
+// A recreate is not always one update: the kubelet may first report the container with no
+// ID and only later the replacement. The first half - a recorded ID gone - must already
+// trigger the check, because the second half looks like an ordinary container start.
+func TestInformerEnrolledPodEnrollmentReconciledWhenContainerIDRemoved(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test",
+			Namespace:   "test",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Spec: corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", ContainerID: ""},
+			},
+		},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, pod)
+	fs := &fakeServer{}
+	fs.On("ReconcileEnrollment", mock.Anything, mock.IsType([]*corev1.Pod{})).Once().Return(nil)
+
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	removedOldPod := pod.DeepCopy()
+	removedOldPod.Status.ContainerStatuses[0].ContainerID = "cri-o://original"
+
+	assert.NoError(t, handlers.reconcile(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   removedOldPod,
+		New:   pod,
+	}))
+
+	fs.AssertExpectations(t)
+}
+
 // The periodic enrollment check covers every enrolled pod on the node that should stay enrolled:
 // a pod opted out of the mesh may still carry the annotation right after its removal. A failed
 // check is left to the next one rather than retried by the queue.
