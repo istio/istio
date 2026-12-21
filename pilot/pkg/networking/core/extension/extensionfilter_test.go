@@ -334,7 +334,7 @@ func TestInsertedTrafficExtensionConfigurations(t *testing.T) {
 		},
 	}
 
-	// A wrapper with neither wasm nor lua set, e.g. a filter type ECDS does not support yet.
+	// A wrapper with no filter config set.
 	unknownFilter := &model.TrafficExtensionWrapper{
 		ResourceName:     "extensions.istio.io/trafficextension/default.unknown",
 		TrafficExtension: &extensions.TrafficExtension{},

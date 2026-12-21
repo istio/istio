@@ -270,7 +270,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 			wantNil: false,
 		},
 		{
-			desc: "neither wasm nor lua set",
+			desc: "no filter config set",
 			config: config.Config{
 				Meta: config.Meta{
 					Name:      "test-neither",
@@ -279,7 +279,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 				Spec: &extensions.TrafficExtension{},
 			},
 			wantNil:    true,
-			wantErrLog: "neither wasm nor lua is set",
+			wantErrLog: "none of wasm, lua or dynamicModule is set",
 		},
 		{
 			desc: "lua code empty",
