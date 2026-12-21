@@ -66,13 +66,19 @@ Contributions that do not meet these requirements may be closed without review.
 
 Please add a disclosure in the PR description or other appropriate location when you have used AI tools to generate substantial content for the contribution. It should be something like this:
 
-```
+```markdown
 AI disclosure: Used AI tools to generate substantial content. Reviewed and verified by human contributor.
+```
+
+You may also add an [AIL](https://danielmiessler.com/blog/ai-influence-level-ail) label to show how much influence AI had:
+
+```markdown
+AI disclosure: Used AI tools to generate substantial content (AIL-3). Reviewed and verified by human contributor.
 ```
 
 For rough work that has not been fully reviewed yet (see [Contributor Requirements](#contributor-requirements)), say so explicitly:
 
-```
+```markdown
 AI disclosure: Used AI tools to generate substantial content. WIP: unreviewed AI draft, not ready for review.
 ```
 
