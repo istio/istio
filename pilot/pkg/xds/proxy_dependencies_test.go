@@ -1935,7 +1935,7 @@ func TestWaypointAndEastWestGatewaySkipSidecarUpdates(t *testing.T) {
 	eastWest.SetSidecarScope(push)
 
 	sidecarKey := model.ConfigKey{Kind: kind.Sidecar, Name: "sc", Namespace: "default"}
-	vsKey := model.ConfigKey{Kind: kind.VirtualService, Name: "vs", Namespace: "default"}
+	vsKey := model.ConfigKey{Kind: kind.AuthorizationPolicy, Name: "ap", Namespace: "default"}
 
 	for _, tc := range []struct {
 		name       string
@@ -2074,4 +2074,113 @@ func TestScopeSidecarUpdatesDisabled(t *testing.T) {
 	assert.Equal(t, p.SidecarScope != old, true)
 	assert.Equal(t, p.PrevSidecarScope == old, true)
 	assert.Equal(t, p.SidecarScope.Name, "sc-b")
+}
+
+func TestWaypointSkipsPushForUnrelatedDestinationRuleAndVirtualService(t *testing.T) {
+	svc := func(name string) *model.Service {
+		return &model.Service{
+			Hostname:   host.Name(name + ".backend.svc.cluster.local"),
+			Attributes: model.ServiceAttributes{Name: name, Namespace: "backend", ExportTo: sets.New(visibility.Public)},
+		}
+	}
+	attached, unrelated, waypointSvc := svc("attached"), svc("unrelated"), svc("waypoint")
+	rules := func(name string) string {
+		return fmt.Sprintf(`
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: dr-%[1]s
+  namespace: backend
+spec:
+  host: %[1]s.backend.svc.cluster.local
+  subsets:
+  - name: v1
+    labels:
+      version: v1
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: vs-%[1]s
+  namespace: backend
+spec:
+  hosts: [%[1]s.backend.svc.cluster.local]
+  http:
+  - route:
+    - destination:
+        host: %[1]s.backend.svc.cluster.local
+---
+`, name)
+	}
+	cg := core.NewConfigGenTest(t, core.TestOptions{
+		Services:     []*model.Service{attached, unrelated, waypointSvc},
+		ConfigString: rules("attached") + rules("unrelated"),
+	})
+	env := cg.Env()
+	env.AmbientIndexes = attachedServicesIndex{attached: []*model.ServiceInfo{{
+		Service: &workloadapi.Service{Namespace: "backend", Hostname: attached.Hostname.String()},
+	}}}
+	push := model.NewPushContext()
+	push.InitContext(env, nil, nil)
+
+	proxy := &model.Proxy{
+		Type:             model.Waypoint,
+		ConfigNamespace:  "backend",
+		Metadata:         &model.NodeMetadata{},
+		ServiceTargets:   []model.ServiceTarget{{Service: waypointSvc}},
+		WatchedResources: map[string]*model.WatchedResource{},
+	}
+	proxy.SetSidecarScope(push)
+
+	key := func(k kind.Kind, name string) model.ConfigKey {
+		return model.ConfigKey{Kind: k, Name: name, Namespace: "backend"}
+	}
+	for _, k := range []kind.Kind{kind.DestinationRule, kind.VirtualService} {
+		prefix := map[kind.Kind]string{kind.DestinationRule: "dr-", kind.VirtualService: "vs-"}[k]
+		_, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+			Push: push, ConfigsUpdated: sets.New(key(k, prefix+"unrelated")),
+		})
+		assert.Equal(t, needsPush, false, k.String()+" unrelated")
+		_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{
+			Push: push, ConfigsUpdated: sets.New(key(k, prefix+"attached")),
+		})
+		assert.Equal(t, needsPush, true, k.String()+" attached")
+	}
+
+	filtered, needsPush := DefaultProxyNeedsPush(proxy, &model.PushRequest{
+		Push: push, ConfigsUpdated: sets.New(key(kind.DestinationRule, "dr-unrelated"), key(kind.VirtualService, "vs-attached")),
+	})
+	assert.Equal(t, needsPush, true)
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(key(kind.VirtualService, "vs-attached")))
+
+	// The scope is only rebuilt for rules of the waypoint's services.
+	ds := &DiscoveryServer{Env: env}
+	for _, k := range []kind.Kind{kind.DestinationRule, kind.VirtualService} {
+		prefix := map[kind.Kind]string{kind.DestinationRule: "dr-", kind.VirtualService: "vs-"}[k]
+		for name, tt := range map[string]struct {
+			key     model.ConfigKey
+			rebuilt bool
+		}{
+			"unrelated": {key(k, prefix+"unrelated"), false},
+			"attached":  {key(k, prefix+"attached"), true},
+			"deleted":   {key(k, prefix+"deleted"), true},
+		} {
+			next := model.NewPushContext()
+			next.InitContext(env, nil, nil)
+			before := proxy.SidecarScope
+			ds.computeProxyState(proxy, &model.PushRequest{Push: next, ConfigsUpdated: sets.New(tt.key)})
+			assert.Equal(t, proxy.SidecarScope != before, tt.rebuilt, k.String()+" "+name)
+		}
+	}
+
+	test.SetForTest(t, &features.FilterWaypointConfig, false)
+	_, needsPush = DefaultProxyNeedsPush(proxy, &model.PushRequest{
+		Push: push, ConfigsUpdated: sets.New(key(kind.DestinationRule, "dr-unrelated")),
+	})
+	assert.Equal(t, needsPush, true)
+	next := model.NewPushContext()
+	next.InitContext(env, nil, nil)
+	before := proxy.SidecarScope
+	ds.computeProxyState(proxy, &model.PushRequest{Push: next, ConfigsUpdated: sets.New(key(kind.DestinationRule, "dr-unrelated"))})
+	assert.Equal(t, proxy.SidecarScope != before, true)
 }

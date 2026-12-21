@@ -16,6 +16,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -4491,4 +4492,29 @@ func configsToPointers(configs []config.Config) []*config.Config {
 		result[i] = &configs[i]
 	}
 	return result
+}
+
+func TestSidecarScopeMayUseHosts(t *testing.T) {
+	svc := func(h string) *Service { return &Service{Hostname: host.Name(h)} }
+	scope := &SidecarScope{servicesByHostname: map[host.Name]*Service{}}
+	for _, s := range []*Service{svc("a.ns.svc.cluster.local"), svc("*.wild.com")} {
+		scope.servicesByHostname[s.Hostname] = s
+	}
+	for _, tt := range []struct {
+		hosts []host.Name
+		want  bool
+	}{
+		{[]host.Name{"a.ns.svc.cluster.local"}, true},
+		{[]host.Name{"b.ns.svc.cluster.local"}, false},
+		{[]host.Name{"*.ns.svc.cluster.local"}, true},
+		{[]host.Name{"*.other.svc.cluster.local"}, false},
+		{[]host.Name{"x.wild.com"}, true},
+		{[]host.Name{"b.ns.svc.cluster.local", "a.ns.svc.cluster.local"}, true},
+		{[]host.Name{"*"}, true},
+		{nil, false},
+	} {
+		assert.Equal(t, scope.MayUseHosts(tt.hosts), tt.want, fmt.Sprint(tt.hosts))
+	}
+	var nilScope *SidecarScope
+	assert.Equal(t, nilScope.MayUseHosts(nil), true)
 }
