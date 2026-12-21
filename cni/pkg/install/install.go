@@ -408,6 +408,11 @@ func (in *Installer) sleepWatchInstall(ctx context.Context, installedBinFiles se
 		return nil
 	}
 
+	// The service account token may have rotated while no watcher was open; the swap would then never produce an event.
+	if err := checkValidKubeConfig(in.cfg); err != nil {
+		return nil
+	}
+
 	// Valid configuration; set isReady to true and wait for modifications before checking again
 	setReady(in.isReady)
 	cniInstalls.With(resultLabel.Value(resultSuccess)).Increment()
