@@ -6,5 +6,5 @@ releaseNotes:
   - |
     **Improved** xDS push efficiency for `EnvoyFilter` updates on gateways and sidecars by only
     pushing the xDS resource types (`CDS`, `LDS`, `RDS`, `ECDS`) affected by the filter's `applyTo`
-    and `match.context` fields, skipping `EDS` pushes, and preserving Delta CDS/RDS when coalesced
-    with unrelated `EnvoyFilter` updates.
+    and `match.context` fields, skipping `EDS` pushes for filters that do not affect clusters, and
+    preserving Delta CDS/RDS when coalesced with unrelated `EnvoyFilter` updates.

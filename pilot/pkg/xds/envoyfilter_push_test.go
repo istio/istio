@@ -131,11 +131,14 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		checkGenerators(t, gw, req, true, false, true, false, false, false)
 	})
 
-	t.Run("CLUSTER EF pushes CDS only", func(t *testing.T) {
+	t.Run("CLUSTER EF pushes CDS and full EDS", func(t *testing.T) {
 		ef := makeEF("cds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_GATEWAY)
 		req := pushEnvoyFilters(t, ef)
 		gw := newGateway(req.Push)
-		checkGenerators(t, gw, req, true, true, false, false, false, false)
+		checkGenerators(t, gw, req, true, true, false, false, true, false)
+
+		epKey := model.ConfigKey{Kind: kind.Endpoints, Name: "foo.example.com", Namespace: "default"}
+		assert.Equal(t, canSendPartialFullPushes(req.CopyMerge(&model.PushRequest{ConfigsUpdated: sets.New(epKey)}), gw), false)
 	})
 
 	t.Run("HTTP_ROUTE EF pushes RDS only on gateway", func(t *testing.T) {
@@ -174,27 +177,27 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		gw := newGateway(push1)
 		checkGenerators(t, gw, req1, true, false, true, false, false, false)
 
-		// Change applyTo from HTTP_FILTER to CLUSTER -> pushes both LDS (remove) and CDS (add).
+		// Change applyTo from HTTP_FILTER to CLUSTER -> pushes LDS (remove), CDS (add), and EDS (warming).
 		_, err = cg.Env().Update(makeEF("evolve-ef", "istio-system", nil, networking.EnvoyFilter_CLUSTER, networking.EnvoyFilter_GATEWAY))
 		assert.NoError(t, err)
 		push2 := model.NewPushContext()
 		req2 := &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(key)}
 		push2.InitContext(cg.Env(), push1, req2)
-		checkGenerators(t, gw, req2, true, true, true, false, false, false)
+		checkGenerators(t, gw, req2, true, true, true, false, true, false)
 
-		// Delete EF -> pushes CDS (remove) only.
+		// Delete EF -> pushes CDS (remove) and EDS (warming).
 		assert.NoError(t, cg.Env().Delete(gvk.EnvoyFilter, "evolve-ef", "istio-system", nil))
 		push3 := model.NewPushContext()
 		req3 := &model.PushRequest{Push: push3, ConfigsUpdated: sets.New(key)}
 		push3.InitContext(cg.Env(), push2, req3)
-		checkGenerators(t, gw, req3, true, true, false, false, false, false)
+		checkGenerators(t, gw, req3, true, true, false, false, true, false)
 
 		// Coalescing req3 (EF delete) with a subsequent non-EF push preserves the deleted EF's CDS impact.
 		push4 := model.NewPushContext()
 		req4 := &model.PushRequest{Push: push4, ConfigsUpdated: sets.New(dnsKey)}
 		push4.InitContext(cg.Env(), push3, req4)
 		merged := req3.CopyMerge(req4)
-		checkGenerators(t, gw, merged, true, true, false, false, false, false)
+		checkGenerators(t, gw, merged, true, true, false, false, true, false)
 	})
 
 	t.Run("deletion observed during another EF's push is still pushed when its event arrives", func(t *testing.T) {
@@ -223,16 +226,16 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		gw.SetSidecarScope(push2)
 		assert.Equal(t, len(push2.EnvoyFilters(gw).Patches[networking.EnvoyFilter_CLUSTER]), 1)
 
-		// B's deletion event removes its cluster patch with a CDS push.
+		// B's deletion event removes its cluster patch with CDS and EDS pushes.
 		push3 := model.NewPushContext()
 		req3 := &model.PushRequest{Push: push3, ConfigsUpdated: sets.New(keyB)}
 		push3.InitContext(cg.Env(), push2, req3)
-		checkGenerators(t, gw, req3, true, true, false, false, false, false)
+		checkGenerators(t, gw, req3, true, true, false, false, true, false)
 		gw.SetSidecarScope(push3)
 		assert.Equal(t, len(push3.EnvoyFilters(gw).Patches[networking.EnvoyFilter_CLUSTER]), 0)
 	})
 
-	t.Run("coalesced HTTP_FILTER EF is stripped from CDS and RDS updates to preserve delta", func(t *testing.T) {
+	t.Run("coalesced HTTP_FILTER EF preserves delta CDS, RDS, and partial EDS", func(t *testing.T) {
 		ef := makeEF("lds-ef", "istio-system", map[string]string{"app": "ingressgateway"}, networking.EnvoyFilter_HTTP_FILTER, networking.EnvoyFilter_GATEWAY)
 		req := pushEnvoyFilters(t, ef)
 		gw := newGateway(req.Push)
@@ -247,6 +250,11 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 		rdsReq, needsRDS := rdsNeedsPush(req.CopyMerge(&model.PushRequest{ConfigsUpdated: sets.New(vsKey)}), gw)
 		assert.Equal(t, needsRDS, true)
 		assert.Equal(t, rdsReq.ConfigsUpdated, sets.New(vsKey))
+
+		epKey := model.ConfigKey{Kind: kind.Endpoints, Name: "foo.example.com", Namespace: "default"}
+		edsReq := req.CopyMerge(&model.PushRequest{ConfigsUpdated: sets.New(epKey)})
+		assert.Equal(t, edsNeedsPush(edsReq, gw), true)
+		assert.Equal(t, canSendPartialFullPushes(edsReq, gw), true)
 	})
 
 	t.Run("non-ECDS EF coalesced with unrelated Secret does not force ECDS push", func(t *testing.T) {
@@ -266,6 +274,6 @@ func TestEnvoyFilterScopedXdsPushes(t *testing.T) {
 			Push:           push,
 			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.EnvoyFilter, Name: "lds-ef", Namespace: "istio-system"}),
 		}
-		checkGenerators(t, gw, req, true, true, true, true, false, true)
+		checkGenerators(t, gw, req, true, true, true, true, true, true)
 	})
 }

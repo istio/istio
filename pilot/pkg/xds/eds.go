@@ -146,7 +146,6 @@ var skippedEdsConfigs = sets.New(
 	kind.ProxyConfig,
 	kind.DNSName,
 	kind.Sidecar,
-	kind.EnvoyFilter,
 	// we can skip Address here to avoid pushing Sidecars and Gateways on Address changes,
 	// it's already checked in waypointNeedsPush
 	kind.Address,
@@ -173,11 +172,23 @@ func edsNeedsPush(req *model.PushRequest, proxy *model.Proxy) bool {
 		return true
 	}
 	for config := range req.ConfigsUpdated {
+		if config.Kind == kind.EnvoyFilter {
+			if envoyFilterReplacesClusters(req, proxy, config) {
+				return true
+			}
+			continue
+		}
 		if !skippedEdsConfigs.Contains(config.Kind) {
 			return true
 		}
 	}
 	return false
+}
+
+// envoyFilterReplacesClusters reports whether an EnvoyFilter update may replace existing clusters on proxy.
+// Envoy may need an EDS response for every replaced cluster to finish warming, so such updates require a full EDS push.
+func envoyFilterReplacesClusters(req *model.PushRequest, proxy *model.Proxy, config model.ConfigKey) bool {
+	return req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS != 0
 }
 
 func (eds *EdsGenerator) Generate(proxy *model.Proxy, w *model.WatchedResource, req *model.PushRequest) (model.Resources, model.XdsLogDetails, error) {
@@ -207,6 +218,12 @@ func canSendPartialFullPushes(req *model.PushRequest, proxy *model.Proxy) bool {
 	}
 
 	for cfg := range req.ConfigsUpdated {
+		if cfg.Kind == kind.EnvoyFilter {
+			if envoyFilterReplacesClusters(req, proxy, cfg) {
+				return false
+			}
+			continue
+		}
 		// Skipped kinds do not affect EDS and may be coalesced with an update that does.
 		// TODO(ilrudie): Address can affect waypoint endpoint tunnel metadata. We cannot determine
 		// which services are affected, so Address updates must conservatively trigger full EDS.
