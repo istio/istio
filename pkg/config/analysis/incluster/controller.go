@@ -54,6 +54,8 @@ func NewController(stop <-chan struct{}, rwConfigStore model.ConfigStoreControll
 	ia.AddSource(rwConfigStore)
 
 	// Filter out configs watched by rwConfigStore so we don't watch multiple times
+	all = all.Remove(rwConfigStore.Schemas().All()...)
+	webhooks := all.Intersect(kuberesource.WebhookSchemas())
 	store := crdclient.NewForSchemas(kubeClient,
 		crdclient.Option{
 			Revision:     revision,
@@ -61,9 +63,18 @@ func NewController(stop <-chan struct{}, rwConfigStore model.ConfigStoreControll
 			Identifier:   "analysis-controller",
 			FiltersByGVK: ia.GetFiltersByGVK(),
 		},
-		all.Remove(rwConfigStore.Schemas().All()...))
-
+		all.Remove(webhooks.All()...))
 	ia.AddSource(store)
+
+	// Webhooks of every revision, so the webhook analyzer sees a default revision or tag owned by another revision.
+	webhookStore := crdclient.NewForSchemas(kubeClient,
+		crdclient.Option{
+			DomainSuffix: domainSuffix,
+			Identifier:   "analysis-controller-webhooks",
+			FiltersByGVK: ia.GetFiltersByGVK(),
+		},
+		webhooks)
+	ia.AddSource(webhookStore)
 	kubeClient.RunAndWait(stop)
 	err := ia.Init(stop)
 	if err != nil {
@@ -102,6 +113,10 @@ func (c *Controller) Run(stop <-chan struct{}) {
 		// reorganize messages to map
 		index := map[status.Resource]diag.Messages{}
 		for _, m := range res.Messages {
+			// A message about no resource in particular has no status to write.
+			if m.Resource == nil {
+				continue
+			}
 			key := status.ResourceFromMetadata(m.Resource.Metadata)
 			index[key] = append(index[key], m)
 		}
@@ -111,6 +126,9 @@ func (c *Controller) Run(stop <-chan struct{}) {
 		// other than write every object's status every loop.
 		for _, a := range res.ExecutedAnalyzers {
 			for _, m := range oldmsgs[a] {
+				if m.Resource == nil {
+					continue
+				}
 				key := status.ResourceFromMetadata(m.Resource.Metadata)
 				if _, ok := index[key]; !ok {
 					index[key] = diag.Messages{}

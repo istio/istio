@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"go.uber.org/atomic"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/types"
 
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -1199,7 +1200,7 @@ func (ps *PushContext) getSidecarScope(proxy *Proxy, workloadLabels labels.Insta
 	sidecar := ps.doGetSidecarScope(proxy, workloadLabels)
 	// we need to make sure sidecar scope is initialized before returning
 	if sidecar != nil && features.EnableLazySidecarEvaluation {
-		sidecar.initFunc()
+		sidecar.initialize(ps)
 	}
 
 	return sidecar
@@ -1501,6 +1502,7 @@ func (ps *PushContext) updateContext(
 		trafficExtensionsChanged, proxyConfigsChanged bool
 
 	changedEnvoyFilters := sets.New[types.NamespacedName]()
+	changedSidecars := sets.New[types.NamespacedName]()
 
 	// We do not need to watch Ingress or Gateway API changes. Both of these have their own controllers which will send
 	// events for Istio types (Gateway and VirtualService).
@@ -1516,6 +1518,7 @@ func (ps *PushContext) updateContext(
 			gatewayChanged = true
 		case kind.Sidecar:
 			sidecarsChanged = true
+			changedSidecars.Insert(types.NamespacedName{Namespace: conf.Namespace, Name: conf.Name})
 		case kind.TrafficExtension:
 			trafficExtensionsChanged = true
 		case kind.EnvoyFilter:
@@ -1615,8 +1618,11 @@ func (ps *PushContext) updateContext(
 
 	// Must be initialized in the end
 	// Sidecars need to be updated if services, virtual services, destination rules, envoy filters, or the sidecar configs change
-	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || sidecarsChanged || envoyFiltersChanged {
+	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || envoyFiltersChanged ||
+		(sidecarsChanged && !features.ScopeSidecarUpdates) {
 		ps.initSidecarScopes(env)
+	} else if sidecarsChanged {
+		ps.updateSidecarScopes(env, oldPushContext, changedSidecars)
 	} else {
 		// new ADS connection may insert new entry to computedSidecarsByNamespace/gatewayDefaultSidecarsByNamespace.
 		oldPushContext.sidecarIndex.derivedSidecarMutex.RLock()
@@ -2008,8 +2014,29 @@ func (ps *PushContext) initDefaultExportMaps() {
 // with the proxy and derive listeners/routes/clusters based on the sidecar
 // scope.
 func (ps *PushContext) initSidecarScopes(env *Environment) {
-	rawSidecarConfigs := env.List(gvk.Sidecar, NamespaceAll)
+	sidecarConfigs := orderSidecarConfigs(env.List(gvk.Sidecar, NamespaceAll))
+	defaults := make(map[string]*config.Config)
+	for i := range sidecarConfigs {
+		if sidecarConfigs[i].Spec.(*networking.Sidecar).WorkloadSelector == nil {
+			defaults[sidecarConfigs[i].Namespace] = &sidecarConfigs[i]
+		}
+	}
 
+	ps.sidecarIndex.meshRootSidecarConfig = defaults[ps.Mesh.RootNamespace]
+	ps.sidecarIndex.sidecarsByNamespace = make(map[string][]*SidecarScope)
+	ps.convertSidecarScopes(sidecarConfigs, defaults)
+}
+
+// IsRootDefaultSidecar reports whether conf is the mesh root namespace's selectorless default Sidecar.
+func (ps *PushContext) IsRootDefaultSidecar(conf ConfigKey) bool {
+	if conf.Kind != kind.Sidecar || ps == nil || ps.sidecarIndex.meshRootSidecarConfig == nil {
+		return false
+	}
+	root := ps.sidecarIndex.meshRootSidecarConfig
+	return conf.Namespace == root.Namespace && conf.Name == root.Name
+}
+
+func orderSidecarConfigs(rawSidecarConfigs []config.Config) []config.Config {
 	sortConfigByCreationTime(rawSidecarConfigs)
 
 	sidecarConfigs := make([]config.Config, 0, len(rawSidecarConfigs))
@@ -2020,38 +2047,133 @@ func (ps *PushContext) initSidecarScopes(env *Environment) {
 			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
 		}
 	}
-	// Only the first selectorless Sidecar in each namespace can win. Keep the
-	// original defaults so each workload can resolve all three levels together.
-	defaults := make(map[string]*config.Config)
-	for i := range rawSidecarConfigs {
-		cfg := &rawSidecarConfigs[i]
-		if cfg.Spec.(*networking.Sidecar).WorkloadSelector != nil || defaults[cfg.Namespace] != nil {
-			continue
+	// Only the first selectorless Sidecar in each namespace can win.
+	seenDefault := sets.New[string]()
+	for _, sidecarConfig := range rawSidecarConfigs {
+		if sidecarConfig.Spec.(*networking.Sidecar).WorkloadSelector == nil && !seenDefault.InsertContains(sidecarConfig.Namespace) {
+			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
 		}
-		defaults[cfg.Namespace] = cfg
-		sidecarConfigs = append(sidecarConfigs, *cfg)
+	}
+	return sidecarConfigs
+}
+
+func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *PushContext, changed sets.Set[types.NamespacedName]) {
+	changedNamespaces := sets.New[string]()
+	for ck := range changed {
+		changedNamespaces.Insert(ck.Namespace)
 	}
 
-	ps.sidecarIndex.meshRootSidecarConfig = defaults[ps.Mesh.RootNamespace]
-	ps.sidecarIndex.sidecarsByNamespace = make(map[string][]*SidecarScope)
-	ps.convertSidecarScopes(sidecarConfigs, defaults)
+	mergeEnabled := features.SidecarMergeEnabled()
+	// Every merged scope inherits from the root default, so a root namespace change invalidates all of them.
+	if mergeEnabled && changedNamespaces.Contains(ps.Mesh.RootNamespace) {
+		ps.initSidecarScopes(env)
+		return
+	}
+
+	if len(oldPushContext.sidecarIndex.sidecarsByNamespace) > 0 {
+		ps.sidecarIndex.sidecarsByNamespace = maps.Clone(oldPushContext.sidecarIndex.sidecarsByNamespace)
+	}
+	ps.sidecarIndex.meshRootSidecarConfig = oldPushContext.sidecarIndex.meshRootSidecarConfig
+
+	rootNSChanged := false
+	for ns := range changedNamespaces {
+		rawSidecarConfigs := env.List(gvk.Sidecar, ns)
+		if len(rawSidecarConfigs) == 0 {
+			delete(ps.sidecarIndex.sidecarsByNamespace, ns)
+			if ns == ps.Mesh.RootNamespace && ps.sidecarIndex.meshRootSidecarConfig != nil {
+				ps.sidecarIndex.meshRootSidecarConfig = nil
+				rootNSChanged = true
+			}
+			continue
+		}
+
+		sidecarConfigs := orderSidecarConfigs(rawSidecarConfigs)
+		var nsDefault *config.Config
+		for i, sidecarConfig := range sidecarConfigs {
+			if sidecarConfig.Spec.(*networking.Sidecar).WorkloadSelector == nil {
+				nsDefault = &sidecarConfigs[i]
+				break
+			}
+		}
+		if ns == ps.Mesh.RootNamespace {
+			oldRoot := oldPushContext.sidecarIndex.meshRootSidecarConfig
+			if (oldRoot == nil) != (nsDefault == nil) ||
+				(nsDefault != nil && (oldRoot.Name != nsDefault.Name || changed.Contains(nsDefault.NamespacedName()) ||
+					!proto.Equal(oldRoot.Spec.(*networking.Sidecar), nsDefault.Spec.(*networking.Sidecar)))) {
+				rootNSChanged = true
+			}
+			ps.sidecarIndex.meshRootSidecarConfig = nsDefault
+		}
+
+		prevNs := oldPushContext.sidecarIndex.sidecarsByNamespace[ns]
+		prevByName := make(map[string]*SidecarScope, len(prevNs))
+		for _, sc := range prevNs {
+			prevByName[sc.Name] = sc
+		}
+
+		scopes := make([]*SidecarScope, len(sidecarConfigs))
+		var toConvert []config.Config
+		var toConvertIdx []int
+		for i, sidecarConfig := range sidecarConfigs {
+			// Merged scopes inherit from the namespace default, so none in a changed namespace can be reused.
+			if !mergeEnabled && !changed.Contains(sidecarConfig.NamespacedName()) {
+				// The store may already hold a newer spec whose event is still pending. Ordering above uses that
+				// spec, so a scope is reused only if it was built from the same spec.
+				if prev, ok := prevByName[sidecarConfig.Name]; ok && proto.Equal(prev.Sidecar, sidecarConfig.Spec.(*networking.Sidecar)) {
+					// Reused scopes intentionally keep their old Version, matching pushes that share the full index.
+					scopes[i] = prev
+					continue
+				}
+			}
+			toConvert = append(toConvert, sidecarConfig)
+			toConvertIdx = append(toConvertIdx, i)
+		}
+
+		if len(toConvert) > 0 {
+			converted := ps.convertSidecarConfigSlice(toConvert, map[string]*config.Config{ns: nsDefault})
+			for j, idx := range toConvertIdx {
+				scopes[idx] = converted[j]
+			}
+		}
+		ps.sidecarIndex.sidecarsByNamespace[ns] = scopes
+	}
+
+	oldPushContext.sidecarIndex.derivedSidecarMutex.RLock()
+	// Safe to clone unconditionally: doGetSidecarScope prefers meshRootSidecarsByNamespace whenever a root
+	// config exists, and cached defaults stay valid if the root default is removed since services did not change.
+	if len(oldPushContext.sidecarIndex.defaultSidecarsByNamespace) > 0 {
+		ps.sidecarIndex.defaultSidecarsByNamespace = maps.Clone(oldPushContext.sidecarIndex.defaultSidecarsByNamespace)
+	}
+	if len(oldPushContext.sidecarIndex.sidecarsForGatewaysByGatewayScope) > 0 {
+		ps.sidecarIndex.sidecarsForGatewaysByGatewayScope = maps.Clone(oldPushContext.sidecarIndex.sidecarsForGatewaysByGatewayScope)
+	}
+	if !rootNSChanged && len(oldPushContext.sidecarIndex.meshRootSidecarsByNamespace) > 0 {
+		ps.sidecarIndex.meshRootSidecarsByNamespace = maps.Clone(oldPushContext.sidecarIndex.meshRootSidecarsByNamespace)
+	}
+	oldPushContext.sidecarIndex.derivedSidecarMutex.RUnlock()
 }
 
 func (ps *PushContext) convertSidecarScopes(sidecarConfigs []config.Config, defaults map[string]*config.Config) {
 	if len(sidecarConfigs) == 0 {
 		return
 	}
-	if features.ConvertSidecarScopeConcurrency > 1 {
-		ps.concurrentConvertToSidecarScope(sidecarConfigs, defaults)
-	} else {
-		for _, sidecarConfig := range sidecarConfigs {
-			ps.sidecarIndex.sidecarsByNamespace[sidecarConfig.Namespace] = append(ps.sidecarIndex.sidecarsByNamespace[sidecarConfig.Namespace],
-				ps.scopeForSidecar(&sidecarConfig, defaults[sidecarConfig.Namespace]))
-		}
+	for _, sc := range ps.convertSidecarConfigSlice(sidecarConfigs, defaults) {
+		ps.sidecarIndex.sidecarsByNamespace[sc.Namespace] = append(ps.sidecarIndex.sidecarsByNamespace[sc.Namespace], sc)
 	}
 }
 
-func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.Config, defaults map[string]*config.Config) {
+func (ps *PushContext) convertSidecarConfigSlice(sidecarConfigs []config.Config, defaults map[string]*config.Config) []*SidecarScope {
+	if features.ConvertSidecarScopeConcurrency > 1 && len(sidecarConfigs) > 1 {
+		return ps.concurrentConvertToSidecarScope(sidecarConfigs, defaults)
+	}
+	scopes := make([]*SidecarScope, len(sidecarConfigs))
+	for i := range sidecarConfigs {
+		scopes[i] = ps.scopeForSidecar(&sidecarConfigs[i], defaults[sidecarConfigs[i].Namespace])
+	}
+	return scopes
+}
+
+func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.Config, defaults map[string]*config.Config) []*SidecarScope {
 	type taskItem struct {
 		idx int
 		cfg config.Config
@@ -2082,9 +2204,7 @@ func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.C
 	close(taskItems)
 	wg.Wait()
 
-	for _, sc := range sidecarScopes {
-		ps.sidecarIndex.sidecarsByNamespace[sc.Namespace] = append(ps.sidecarIndex.sidecarsByNamespace[sc.Namespace], sc)
-	}
+	return sidecarScopes
 }
 
 // Split out of DestinationRule expensive conversions - once per push.

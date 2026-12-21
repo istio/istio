@@ -34,6 +34,8 @@ import (
 type Analyzer struct {
 	SkipServiceCheck             bool
 	SkipDefaultRevisionedWebhook bool
+	// CheckDefaultRevision reports when no webhook injects for the default revision or a default tag.
+	CheckDefaultRevision bool
 }
 
 var _ analysis.Analyzer = &Analyzer{}
@@ -48,6 +50,9 @@ func (a *Analyzer) Metadata() analysis.Metadata {
 	}
 	if !a.SkipServiceCheck {
 		meta.Inputs = append(meta.Inputs, gvk.Service)
+	}
+	if a.CheckDefaultRevision {
+		meta.Inputs = append(meta.Inputs, gvk.ValidatingWebhookConfiguration)
 	}
 	return meta
 }
@@ -89,6 +94,11 @@ func (a *Analyzer) Analyze(context analysis.Context) {
 		revisions.InsertAll(revs...)
 		return true
 	})
+
+	if a.CheckDefaultRevision && len(resources) > 0 && !hasDefaultInjector(webhooks) && !hasDefaultValidator(context, revisions) {
+		// No resource is at fault for a missing default injector, so the message names none.
+		context.Report(gvk.MutatingWebhookConfiguration, msg.NewNoDefaultRevision(nil))
+	}
 
 	// Set up all relevant namespace and object selector permutations
 	namespaceLabels := getNamespaceLabels()
@@ -146,6 +156,31 @@ func (a *Analyzer) Analyze(context analysis.Context) {
 			}
 		}
 	}
+}
+
+// hasDefaultInjector reports whether any webhook injects into namespaces labeled istio-injection=enabled. Only the
+// default revision and the default tag do.
+func hasDefaultInjector(webhooks map[string][]v1.MutatingWebhook) bool {
+	for _, whs := range webhooks {
+		for _, wh := range whs {
+			if selectorMatches(wh.NamespaceSelector, klabels.Set{"istio-injection": "enabled"}) && selectorMatches(wh.ObjectSelector, klabels.Set{}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasDefaultValidator reports whether the base chart's defaultRevision webhook names one of the given revisions in
+// its istio.io/rev label. Like the tag watcher, istiod treats that revision as the default revision.
+func hasDefaultValidator(context analysis.Context, revisions sets.String) bool {
+	found := false
+	context.ForEach(gvk.ValidatingWebhookConfiguration, func(r *resource.Instance) bool {
+		rev := r.Metadata.Labels[label.IoIstioRev.Name]
+		found = r.Metadata.FullName.Name == "istiod-default-validator" && rev != "" && revisions.Contains(rev)
+		return !found
+	})
+	return found
 }
 
 func isIstioWebhook(wh *v1.MutatingWebhookConfiguration) bool {

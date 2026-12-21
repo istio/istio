@@ -1,5 +1,5 @@
 {{- if include "istiod.renderShared" . }}
-{{- if or (eq .Values.global.resourceScope "all") (eq .Values.global.resourceScope "namespace") }}
+{{- if and (or (eq .Values.global.resourceScope "all") (eq .Values.global.resourceScope "namespace")) (dig "global" "enableValuesConfigMap" true .Values) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

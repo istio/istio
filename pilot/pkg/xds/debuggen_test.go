@@ -21,11 +21,13 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	xdsfake "istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -51,4 +53,48 @@ func TestDebugGenRejectsMalformedResourceName(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDebugGenAllowlistedNamespace(t *testing.T) {
+	test.SetForTest(t, &features.EnableDebugEndpointAuth, true)
+	test.SetForTest(t, &features.DebugEndpointAuthAllowedNamespaces, sets.New("allowed-ns"))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{})
+	gen := xds.NewDebugGen(s.Discovery, "istio-system", mux)
+
+	for ns, wantErr := range map[string]bool{"allowed-ns": false, "denied-ns": true} {
+		proxy := &model.Proxy{ID: "p." + ns, VerifiedIdentity: &spiffe.Identity{Namespace: ns}}
+		w := &model.WatchedResource{TypeUrl: v3.DebugType, ResourceNames: sets.New("syncz")}
+		_, _, err := gen.Generate(proxy, w, nil)
+		if (err != nil) != wantErr {
+			t.Errorf("namespace %s: err=%v, wantErr=%v", ns, err, wantErr)
+		}
+	}
+}
+
+func TestDebugGenAuthDisabled(t *testing.T) {
+	test.SetForTest(t, &features.EnableDebugEndpointAuth, false)
+	test.SetForTest(t, &features.DebugEndpointAuthAllowedNamespaces, sets.New("allowed-ns"))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	s := xdsfake.NewFakeDiscoveryServer(t, xdsfake.FakeOptions{})
+	gen := xds.NewDebugGen(s.Discovery, "istio-system", mux)
+
+	for ns, wantErr := range map[string]bool{"istio-system": false, "allowed-ns": true, "denied-ns": true} {
+		proxy := &model.Proxy{ID: "p." + ns, VerifiedIdentity: &spiffe.Identity{Namespace: ns}}
+		w := &model.WatchedResource{TypeUrl: v3.DebugType, ResourceNames: sets.New("syncz")}
+		_, _, err := gen.Generate(proxy, w, nil)
+		if (err != nil) != wantErr {
+			t.Errorf("namespace %s: err=%v, wantErr=%v", ns, err, wantErr)
+		}
+	}
+}
+
+func TestDebugEndpointAuthAllowedNamespacesSkipsEmpty(t *testing.T) {
+	assert.Equal(t, features.DebugEndpointAuthAllowedNamespaces.Contains(""), false)
 }

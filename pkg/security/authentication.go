@@ -17,6 +17,7 @@ package security
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -58,5 +59,8 @@ func Authenticate(ctx context.Context, authenticators []Authenticator) (*Caller,
 		return u, nil
 	}
 	securityLog.Errorf("Failed to authenticate client from %s: %s", peerInfo.Addr.String(), am.FailedMessages())
+	if am.backendErr {
+		return nil, fmt.Errorf("authentication failure: %w", ErrAuthBackend)
+	}
 	return nil, errors.New("authentication failure")
 }

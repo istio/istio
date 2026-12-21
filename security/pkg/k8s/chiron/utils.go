@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -156,7 +157,8 @@ func submitCSR(
 		},
 	}
 	if requestedLifetime != time.Duration(0) {
-		csr.Spec.ExpirationSeconds = ptr.Of(int32(requestedLifetime.Seconds()))
+		// ExpirationSeconds is an int32, so cap it to keep very long lifetimes from wrapping.
+		csr.Spec.ExpirationSeconds = ptr.Of(int32(min(requestedLifetime.Seconds(), math.MaxInt32)))
 	}
 	resp, err := client.CertificatesV1().CertificateSigningRequests().Create(ctx, csr, metav1.CreateOptions{})
 	if err != nil {

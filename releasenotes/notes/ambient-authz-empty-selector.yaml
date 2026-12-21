@@ -4,6 +4,4 @@ area: security
 issue: []
 releaseNotes:
   - |
-    **Fixed** an issue in ambient mode where ztunnel did not enforce an `AuthorizationPolicy` with an empty `selector`
-    (for example `selector: {}`). Such policies now apply to the whole namespace, or the whole mesh when in the root namespace,
-    matching the sidecar behavior.
+    **Fixed** an issue in ambient mode where ztunnel did not enforce an `AuthorizationPolicy` with an empty `selector` (for example `selector: {}`). Such policies now apply to the whole namespace, or the whole mesh when in the root namespace, matching the sidecar behavior.

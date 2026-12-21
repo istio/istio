@@ -141,7 +141,6 @@ func NewCDSEndpointBuilder(
 		isSelfDiscoveryCluster:          clusterName == util.SelfDiscoveryCluster,
 	}
 
-	b.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(service, b.DestinationRule(), port, subsetName)
 	b.populateSubsetInfo()
 	b.populateFailoverPriorityLabels()
 	if features.EnableAmbientMultiNetwork {
@@ -170,17 +169,15 @@ func (b *EndpointBuilder) WithSubset(subset string) *EndpointBuilder {
 	subsetBuilder := *b
 	subsetBuilder.subsetName = subset
 	subsetBuilder.populateSubsetInfo()
-	subsetBuilder.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(
-		subsetBuilder.service, subsetBuilder.DestinationRule(), subsetBuilder.port, subsetBuilder.subsetName,
-	)
 	return &subsetBuilder
 }
 
 func (b *EndpointBuilder) populateSubsetInfo() {
 	if b.dir == model.TrafficDirectionInboundVIP {
-		b.subsetName = strings.TrimPrefix(b.subsetName, "http/")
-		b.subsetName = strings.TrimPrefix(b.subsetName, "tcp/")
+		// Waypoint cluster names encode <protocol>[/<subset>]. A bare protocol has no subset.
+		_, b.subsetName, _ = strings.Cut(b.subsetName, "/")
 	}
+	b.supportsUnhealthyEndpoints = supportsUnhealthyEndpoints(b.service, b.DestinationRule(), b.port, b.subsetName)
 	b.mtlsChecker = newMtlsChecker(b.push, b.proxy.SidecarScope.AuthnPolicies, b.port, b.destinationRule.GetRule(), b.subsetName)
 	b.subsetLabels = getSubSetLabels(b.DestinationRule(), b.subsetName)
 }

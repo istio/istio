@@ -22,7 +22,13 @@ import (
 	"testing"
 	"time"
 
+	admin "github.com/envoyproxy/go-control-plane/envoy/admin/v3"
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	"istio.io/api/label"
+	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/test/echo/common/scheme"
 	"istio.io/istio/pkg/test/framework"
@@ -223,6 +229,209 @@ func verifyAmbient(ctx framework.TestContext, source echo.Caller, server echo.In
 	}
 }
 
+// TestHeadlessServerFirst verifies the migration of a headless StatefulSet from sidecar to
+// ambient mode while its clients keep their sidecars. Sidecars reach the pods of a headless Service
+// directly by pod IP. An ambient pod does not accept legacy Istio mTLS, so the Service opts in to
+// HBONE with the model.HeadlessTransportAnnotation. See https://github.com/istio/istio/issues/54921.
+//
+// The test follows the user procedure: legacy mTLS first, then the annotation, then one server pod
+// at a time, then the clients. While one server pod is ambient and one has a sidecar, both must
+// stay reachable.
+func TestHeadlessServerFirst(t *testing.T) {
+	// See TestEastWestServerFirst: https://github.com/istio/istio/issues/61665
+	if os.Getenv("KUBERNETES_CNI") == "calico" {
+		t.Skip()
+	}
+	runMigrationTestWithServer(t, headlessServerConfig, runHeadlessServerFirstMigration)
+}
+
+// headlessServerReplicas is the number of server pods. With two pods, one pod can be ambient while
+// the other pod still has a sidecar.
+const headlessServerReplicas = 2
+
+// headlessServerConfig returns a headless TCP StatefulSet with two pods. Clients dial the pod IP
+// and the Service port, so the Service port is the workload port.
+func headlessServerConfig(ns namespace.Instance) echo.Config {
+	return echo.Config{
+		Service:     "headless",
+		Namespace:   ns,
+		Headless:    true,
+		StatefulSet: true,
+		Subsets:     []echo.SubsetConfig{{Replicas: headlessServerReplicas}},
+		Ports: []echo.Port{
+			{
+				Name:         "tcp",
+				Protocol:     protocol.TCP,
+				ServicePort:  9091,
+				WorkloadPort: 9091,
+			},
+		},
+	}
+}
+
+// runHeadlessServerFirstMigration runs the headless migration. A restart changes the pod
+// IP, and DNS caches can return the old IP for a short time. Thus, the test calls each server pod
+// by its pod IP, which still uses the headless listener of the sidecar. The test does not send
+// traffic during restarts. After each step, it waits until each client reaches each server pod,
+// and then it requires that steady traffic has no errors.
+func runHeadlessServerFirstMigration(ctx framework.TestContext, env *testEnv) {
+	clients := []echo.Instance{env.client1, env.client2}
+	pods := env.server.WorkloadsOrFail(ctx)
+
+	ctx.Log("Verifying legacy Istio mTLS from sidecar clients")
+	waitForHeadlessCluster(ctx, env.server, false, clients...)
+	checkHeadlessTraffic(ctx, "sidecar clients -> sidecar server, legacy mTLS", env.server, clients...)
+
+	ctx.Log("Adding the headless transport annotation")
+	setHeadlessTransport(ctx, env.server)
+	waitForHeadlessCluster(ctx, env.server, true, clients...)
+	checkHeadlessTraffic(ctx, "sidecar clients -> sidecar server, HBONE", env.server, clients...)
+
+	ctx.Log("Migrating namespace to ambient mode")
+	migrateNSToAmbient(ctx, env.ns)
+
+	movePodToAmbient(ctx, env, pods[0].PodName())
+	checkHeadlessTraffic(ctx, "sidecar clients -> one ambient and one sidecar server pod", env.server, clients...)
+
+	movePodToAmbient(ctx, env, pods[1].PodName())
+	checkHeadlessTraffic(ctx, "sidecar clients -> ambient server", env.server, clients...)
+
+	restartOrFail(ctx, "client1", env.client1)
+	restartOrFail(ctx, "client2", env.client2)
+	checkHeadlessTraffic(ctx, "ambient clients -> ambient server", env.server, clients...)
+}
+
+// setHeadlessTransport adds the model.HeadlessTransportAnnotation with the value hbone to the
+// Service of server.
+func setHeadlessTransport(ctx framework.TestContext, server echo.Instance) {
+	ctx.Helper()
+	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:"hbone"}}}`, model.HeadlessTransportAnnotation))
+	cfg := server.Config()
+	if _, err := cfg.Cluster.Kube().CoreV1().Services(cfg.Namespace.Name()).Patch(
+		ctx.Context(), cfg.Service, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		ctx.Fatalf("failed to annotate Service %s: %v", cfg.Service, err)
+	}
+}
+
+// waitForHeadlessCluster waits until the sidecar of each client has the expected outbound cluster
+// for the headless server port. With hbone, the cluster is STATIC and its only endpoint is the
+// connect_originate internal listener. Without hbone, the cluster is ORIGINAL_DST.
+func waitForHeadlessCluster(ctx framework.TestContext, server echo.Instance, hbone bool, clients ...echo.Instance) {
+	ctx.Helper()
+	port := server.Config().Ports.MustForName("tcp").ServicePort
+	name := fmt.Sprintf("outbound|%d||%s", port, server.Config().ClusterLocalFQDN())
+	for _, c := range clients {
+		for _, wl := range c.WorkloadsOrFail(ctx) {
+			wl.Sidecar().WaitForConfigOrFail(ctx, func(cd *admin.ConfigDump) (bool, error) {
+				cl, err := findDynamicCluster(cd, name)
+				if err != nil {
+					return false, err
+				}
+				if got := isHeadlessHBONECluster(cl); got != hbone {
+					return false, fmt.Errorf("pod %s: cluster %s has type %v, HBONE=%v, want HBONE=%v",
+						wl.PodName(), name, cl.GetType(), got, hbone)
+				}
+				return true, nil
+			})
+		}
+	}
+}
+
+// findDynamicCluster returns the dynamic cluster name from a config dump.
+func findDynamicCluster(cd *admin.ConfigDump, name string) (*clusterv3.Cluster, error) {
+	for _, c := range cd.GetConfigs() {
+		dump := &admin.ClustersConfigDump{}
+		if c.MessageIs(dump) {
+			if err := c.UnmarshalTo(dump); err != nil {
+				return nil, err
+			}
+			for _, dc := range dump.GetDynamicActiveClusters() {
+				cl := &clusterv3.Cluster{}
+				if err := dc.GetCluster().UnmarshalTo(cl); err != nil {
+					return nil, err
+				}
+				if cl.GetName() == name {
+					return cl, nil
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("cluster %s not found", name)
+}
+
+// isHeadlessHBONECluster reports whether cl is STATIC with the connect_originate internal listener
+// as its only endpoint.
+func isHeadlessHBONECluster(cl *clusterv3.Cluster) bool {
+	eps := cl.GetLoadAssignment().GetEndpoints()
+	if cl.GetType() != clusterv3.Cluster_STATIC || len(eps) != 1 || len(eps[0].GetLbEndpoints()) != 1 {
+		return false
+	}
+	return eps[0].GetLbEndpoints()[0].GetEndpoint().GetAddress().GetEnvoyInternalAddress().GetServerListenerName() == "connect_originate"
+}
+
+// movePodToAmbient deletes the server pod podName. The StatefulSet creates the pod again in ambient
+// mode, because the namespace has the ambient label. The other server pods keep their mode.
+func movePodToAmbient(ctx framework.TestContext, env *testEnv, podName string) {
+	ctx.Helper()
+	ctx.Logf("Moving server pod %s to ambient", podName)
+	cfg := env.server.Config()
+	if err := cfg.Cluster.Kube().CoreV1().Pods(env.ns.Name()).Delete(ctx.Context(), podName, metav1.DeleteOptions{}); err != nil {
+		ctx.Fatalf("failed to delete pod %s: %v", podName, err)
+	}
+	retry.UntilSuccessOrFail(ctx, func() error {
+		wls, err := env.server.Workloads()
+		if err != nil {
+			return err
+		}
+		if len(wls) != headlessServerReplicas {
+			return fmt.Errorf("%d of %d server pods are ready", len(wls), headlessServerReplicas)
+		}
+		for _, wl := range wls {
+			if wl.PodName() == podName && wl.Sidecar() == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("pod %s is not ready in ambient mode", podName)
+	}, retry.Timeout(3*time.Minute), retry.Delay(time.Second))
+}
+
+// headlessPodCalls returns one call for each ready server pod, by pod IP.
+func headlessPodCalls(ctx framework.TestContext, server echo.Instance) []echo.CallOptions {
+	ctx.Helper()
+	var calls []echo.CallOptions
+	for _, wl := range server.WorkloadsOrFail(ctx) {
+		calls = append(calls, echo.CallOptions{To: server, Address: wl.Address(), Port: echo.Port{Name: "tcp"}})
+	}
+	return calls
+}
+
+// checkHeadlessTraffic waits until each client reaches each server pod. Then it sends traffic from
+// each client to each server pod for stabilizationWindow, with no restarts, and requires that every
+// request succeeds.
+func checkHeadlessTraffic(ctx framework.TestContext, name string, server echo.Instance, clients ...echo.Instance) {
+	ctx.Helper()
+	calls := headlessPodCalls(ctx, server)
+	for _, c := range clients {
+		for _, call := range calls {
+			waitForConnectivity(ctx, c, call, 2*time.Minute)
+		}
+	}
+
+	ctx.Logf("Running steady traffic: %s", name)
+	var gens []traffic.Generator
+	for _, c := range clients {
+		for _, call := range calls {
+			gens = append(gens, traffic.NewGenerator(ctx, migrationTrafficConfig(c, call)).Start())
+		}
+	}
+	time.Sleep(stabilizationWindow)
+	for i, g := range gens {
+		result := g.Stop()
+		ctx.Logf("%s, generator%d:\n%s", name, i+1, result)
+		result.CheckSuccessRate(ctx, 1.0)
+	}
+}
+
 // TestNorthSouth verifies that migrating workloads from sidecar to ambient mode does not cause
 // any packet loss for north-south traffic (ingress gateway -> server).
 func TestNorthSouth(t *testing.T) {
@@ -318,11 +527,28 @@ type testEnv struct {
 	client1 echo.Instance
 	client2 echo.Instance
 	server  echo.Instance
+	// probe calls the server on its first port.
+	probe echo.CallOptions
+}
+
+// httpServerConfig returns the default HTTP server of the migration tests.
+func httpServerConfig(ns namespace.Instance) echo.Config {
+	return echo.Config{
+		Service:   "server",
+		Namespace: ns,
+		Ports: []echo.Port{
+			{
+				Name:         "http",
+				Protocol:     protocol.HTTP,
+				WorkloadPort: 8090,
+			},
+		},
+	}
 }
 
 // newTestEnv creates an isolated namespace and echo deployments for a single test. Resources are
 // automatically cleaned up when the test context completes.
-func newTestEnv(ctx framework.TestContext, nsPrefix string) *testEnv {
+func newTestEnv(ctx framework.TestContext, nsPrefix string, server func(namespace.Instance) echo.Config) *testEnv {
 	ctx.Helper()
 
 	env := &testEnv{}
@@ -335,17 +561,7 @@ func newTestEnv(ctx framework.TestContext, nsPrefix string) *testEnv {
 		ctx.Fatal(err)
 	}
 
-	serverCfg := echo.Config{
-		Service:   "server",
-		Namespace: env.ns,
-		Ports: []echo.Port{
-			{
-				Name:         "http",
-				Protocol:     protocol.HTTP,
-				WorkloadPort: 8090,
-			},
-		},
-	}
+	serverCfg := server(env.ns)
 
 	builder := deployment.New(ctx).
 		With(&env.client1, echo.Config{
@@ -363,6 +579,7 @@ func newTestEnv(ctx framework.TestContext, nsPrefix string) *testEnv {
 	if _, err := builder.Build(); err != nil {
 		ctx.Fatal(err)
 	}
+	env.probe = echo.CallOptions{To: env.server, Port: echo.Port{Name: serverCfg.Ports[0].Name}}
 
 	return env
 }
@@ -371,15 +588,20 @@ func newTestEnv(ctx framework.TestContext, nsPrefix string) *testEnv {
 // modes. Permissive mode may briefly allow plain-text traffic during the ambient transition;
 // strict mode disallows plain-text entirely and may surface failures the permissive run hides.
 func runMigrationTest(t *testing.T, run func(framework.TestContext, *testEnv)) {
+	runMigrationTestWithServer(t, httpServerConfig, run)
+}
+
+// runMigrationTestWithServer is runMigrationTest with a different server.
+func runMigrationTestWithServer(t *testing.T, server func(namespace.Instance) echo.Config, run func(framework.TestContext, *testEnv)) {
 	framework.NewMulticlusterTest(t).Run(func(ctx framework.TestContext) {
 		if ctx.Settings().AmbientMultiNetwork {
 			t.Skip("skipping cross-cluster test")
 		}
 		ctx.NewSubTest("permissive").Run(func(ctx framework.TestContext) {
-			run(ctx, newTestEnv(ctx, "sidecar-to-ambient-permissive"))
+			run(ctx, newTestEnv(ctx, "sidecar-to-ambient-permissive", server))
 		})
 		ctx.NewSubTest("strict-mtls").Run(func(ctx framework.TestContext) {
-			env := newTestEnv(ctx, "sidecar-to-ambient-strict-mtls")
+			env := newTestEnv(ctx, "sidecar-to-ambient-strict-mtls", server)
 			applyStrictPeerAuth(ctx, env)
 			run(ctx, env)
 		})
@@ -420,12 +642,7 @@ func applyStrictPeerAuth(ctx framework.TestContext, env *testEnv) {
 	ctx.ConfigIstio().YAML(env.ns.Name(), peerAuthenticationStrict).ApplyOrFail(ctx)
 
 	ctx.Log("Waiting for strict PeerAuthentication to propagate")
-	waitForConnectivity(
-		ctx,
-		env.client1,
-		echo.CallOptions{To: env.server, Port: echo.Port{Name: "http"}},
-		30*time.Second,
-	)
+	waitForConnectivity(ctx, env.client1, env.probe, 30*time.Second)
 	ctx.Log("Strict PeerAuthentication active")
 }
 

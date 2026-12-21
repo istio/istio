@@ -690,7 +690,10 @@ message GlobalConfig {
   // Optionally specify a custom service account to bind to the istio-reader ClusterRole.
   // When set, the default istio-reader-service-account is not created.
   ReaderServiceAccount readerServiceAccount = 79;
-  // The next available key is 80
+  // If true (the default), render the `values` ConfigMap containing the final Helm values used to render the chart.
+  // The ConfigMap is for debugging and external tooling only; disabling it has no effect on istiod.
+  google.protobuf.BoolValue enableValuesConfigMap = 80;
+  // The next available key is 81
 }
 
 message Agentgateway {

@@ -112,9 +112,15 @@ var (
 		v := env.Register(
 			"DEBUG_ENDPOINT_AUTH_ALLOWED_NAMESPACES",
 			"",
-			"Comma separated list of namespaces to allow access to debug endpoints. Only used if ENABLE_DEBUG_ENDPOINT_AUTH is enabled. The system namespace"+
+			"Comma separated list of namespaces to allow access to debug endpoints. Only used if ENABLE_DEBUG_ENDPOINT_AUTH is enabled. The system namespace "+
 				"is always authorized.").Get()
-		return sets.New(strings.Split(v, ",")...)
+		allowed := sets.New[string]()
+		for _, ns := range strings.Split(v, ",") {
+			if ns = strings.TrimSpace(ns); ns != "" {
+				allowed.Insert(ns)
+			}
+		}
+		return allowed
 	}()
 
 	EnableServiceEntrySelectPods = env.Register("PILOT_ENABLE_SERVICEENTRY_SELECT_PODS", true,
@@ -348,6 +354,11 @@ var (
 
 	EnableLazySidecarEvaluation = env.Register("ENABLE_LAZY_SIDECAR_EVALUATION", true,
 		"If enabled, pilot will only compute sidecar resources when actually used").Get()
+
+	ScopeSidecarUpdates = env.Register("PILOT_SCOPE_SIDECAR_UPDATES", true,
+		"If enabled, a push that only changes Sidecar resources rebuilds the sidecar scopes of the affected "+
+			"namespaces and resets the scopes of only the affected sidecar proxies. "+
+			"If disabled, every Sidecar change rebuilds all sidecar scopes and resets the scopes of all proxies.").Get()
 
 	// EnableCACRL ToDo (nilekh): remove this feature flag once it's stable
 	EnableCACRL = env.Register(

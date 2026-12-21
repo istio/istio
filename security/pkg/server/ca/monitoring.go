@@ -16,6 +16,7 @@ package ca
 
 import (
 	"istio.io/istio/pkg/monitoring"
+	caerror "istio.io/istio/security/pkg/pki/error"
 )
 
 const (
@@ -33,6 +34,11 @@ var (
 	authnErrorCounts = monitoring.NewSum(
 		"citadel_server_authentication_failure_count",
 		"The number of authentication failures.",
+	)
+
+	authnBackendErrorCounts = monitoring.NewSum(
+		"citadel_server_authentication_backend_failures_total",
+		"The number of authentication failures caused by backend errors.",
 	)
 
 	csrParsingErrorCounts = monitoring.NewSum(
@@ -79,6 +85,7 @@ var (
 type monitoringMetrics struct {
 	CSR               monitoring.Metric
 	AuthnError        monitoring.Metric
+	AuthnBackendError monitoring.Metric
 	Success           monitoring.Metric
 	CSRError          monitoring.Metric
 	IDExtractionError monitoring.Metric
@@ -90,6 +97,7 @@ func newMonitoringMetrics() monitoringMetrics {
 	return monitoringMetrics{
 		CSR:               csrCounts,
 		AuthnError:        authnErrorCounts,
+		AuthnBackendError: authnBackendErrorCounts,
 		Success:           successCounts,
 		CSRError:          csrParsingErrorCounts,
 		IDExtractionError: idExtractionErrorCounts,
@@ -99,4 +107,19 @@ func newMonitoringMetrics() monitoringMetrics {
 
 func (m *monitoringMetrics) GetCertSignError(err string) monitoring.Metric {
 	return m.certSignErrors.With(errorTag.Value(err))
+}
+
+func (m *monitoringMetrics) initCounters() {
+	m.CSR.Record(0)
+	m.AuthnError.Record(0)
+	m.AuthnBackendError.Record(0)
+	m.Success.Record(0)
+	for _, errType := range []caerror.ErrType{
+		caerror.CANotReady,
+		caerror.CSRError,
+		caerror.TTLError,
+		caerror.CertGenError,
+	} {
+		m.GetCertSignError(caerror.NewError(errType, nil).ErrorType()).Record(0)
+	}
 }

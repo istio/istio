@@ -215,10 +215,28 @@ type SidecarScope struct {
 	// gateway scopes share with their namespace scope.
 	gatewayConfigDependencies sets.Set[ConfigHash]
 
-	// Function that will initialize the sidecar scope. This is used to
-	// defer the initialization of the sidecar scope until the first time
-	// it is used
-	initFunc func()
+	// initOnce defers initialization of the internal indexes until first use. It is nil for scopes
+	// that are fully built on creation. The PushContext is passed at initialization rather than
+	// captured, so scopes reused across pushes do not retain the PushContext that created them.
+	initOnce *sync.Once
+	// initPush pins initialization to the creating PushContext when ScopeSidecarUpdates is disabled.
+	// It is cleared once initialized.
+	initPush *PushContext
+}
+
+// initialize builds the internal indexes of a lazily evaluated scope from ps. Reused scopes are only
+// shared between pushes whose scope inputs are unchanged, so any such ps yields the same result.
+func (sc *SidecarScope) initialize(ps *PushContext) {
+	if sc.initOnce == nil {
+		return
+	}
+	sc.initOnce.Do(func() {
+		if sc.initPush != nil {
+			ps = sc.initPush
+			sc.initPush = nil
+		}
+		initSidecarScopeInternalIndexes(ps, sc, sc.Namespace)
+	})
 }
 
 // MarshalJSON implements json.Marshaller
@@ -319,8 +337,6 @@ func sidecarScopeForServices(ps *PushContext, configNamespace string, services [
 
 	out.selectAuthnPolicies(ps, configNamespace)
 
-	out.initFunc = func() {}
-
 	return out
 }
 
@@ -386,12 +402,13 @@ func convertToSidecarScope(ps *PushContext, sidecarConfig *config.Config, config
 
 	}
 
-	out.initFunc = sync.OnceFunc(func() {
-		initSidecarScopeInternalIndexes(ps, out, configNamespace)
-	})
+	out.initOnce = &sync.Once{}
+	if !features.ScopeSidecarUpdates {
+		out.initPush = ps
+	}
 
 	if features.ConvertSidecarScopeConcurrency > 1 || !features.EnableLazySidecarEvaluation {
-		out.initFunc()
+		out.initialize(ps)
 	}
 
 	return out
