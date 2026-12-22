@@ -1,0 +1,18 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+issue:
+  - 60452
+releaseNotes:
+  - |
+    **Added** `status.supportedFeatures` to the `istio` and `istio-agentgateway` `GatewayClass` resources.
+upgradeNotes:
+  - title: Older Gateway API CRDs and GatewayClass `status.supportedFeatures`
+    content: |
+      Istio now writes `status.supportedFeatures` on the `istio` and `istio-agentgateway` `GatewayClass` resources.
+      The effect on older Gateway API CRDs depends on the installed channel:
+
+      * Experimental channel v1.0 and v1.1: the field has an incompatible format, so status updates to these resources,
+        including the `Accepted` condition, are rejected. Upgrade the CRDs to v1.2 or later before upgrading Istio.
+      * Standard channel v1.0 to v1.3: the field does not exist, so it is dropped and istiod may log
+        `unknown field "status.supportedFeatures"`. This is harmless, and upgrading the CRDs to v1.4 or later avoids it.

@@ -116,6 +116,53 @@ status:
     reason: Accepted
     status: "True"
     type: Accepted
+  supportedFeatures:
+  - name: BackendTLSPolicy
+  - name: BackendTLSPolicySANValidation
+  - name: GRPCRoute
+  - name: GRPCRouteNamedRouteRule
+  - name: GRPCRouteRequestHeaderModifier
+  - name: Gateway
+  - name: GatewayAddressEmpty
+  - name: GatewayBackendClientCertificate
+  - name: GatewayFrontendClientCertificateValidation
+  - name: GatewayFrontendClientCertificateValidationInsecureFallback
+  - name: GatewayHTTPListenerIsolation
+  - name: GatewayInfrastructure
+  - name: GatewayPort8080
+  - name: GatewayStaticAddresses
+  - name: HTTPRoute
+  - name: HTTPRoute303RedirectStatusCode
+  - name: HTTPRoute307RedirectStatusCode
+  - name: HTTPRoute308RedirectStatusCode
+  - name: HTTPRouteBackendProtocolH2C
+  - name: HTTPRouteBackendProtocolWebSocket
+  - name: HTTPRouteBackendRequestHeaderModification
+  - name: HTTPRouteBackendTimeout
+  - name: HTTPRouteCORS
+  - name: HTTPRouteDestinationPortMatching
+  - name: HTTPRouteHostRewrite
+  - name: HTTPRouteMethodMatching
+  - name: HTTPRouteNamedRouteRule
+  - name: HTTPRouteParentRefPort
+  - name: HTTPRoutePathRedirect
+  - name: HTTPRoutePathRewrite
+  - name: HTTPRoutePortRedirect
+  - name: HTTPRouteQueryParamMatching
+  - name: HTTPRouteRequestMirror
+  - name: HTTPRouteRequestMultipleMirrors
+  - name: HTTPRouteRequestPercentageMirror
+  - name: HTTPRouteRequestTimeout
+  - name: HTTPRouteResponseHeaderModification
+  - name: HTTPRouteRetryCodes
+  - name: HTTPRouteRetryConnectionError
+  - name: HTTPRouteSchemeRedirect
+  - name: ListenerSet
+  - name: ReferenceGrant
+  - name: TCPRoute
+  - name: TLSRoute
+  - name: TLSRouteModeMixed
+  - name: TLSRouteModeTerminate
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
