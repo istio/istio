@@ -281,9 +281,8 @@ func (s *meshDataplane) SyncHostProbeIPSet(pod *corev1.Pod, podIPs []netip.Addr)
 // syncHostAddrSets is called after the host node ipset has been created (or found + flushed)
 // during initial snapshot creation, it will insert every snapshotted pod's IP into the set.
 //
-// The set does not allow dupes (obviously, that would be undefined) - but in the real world due to misconfigured
-// IPAM or other things, we may see two pods with the same IP on the same node - we will skip the dupes,
-// which is all we can do - these pods will fail healthcheck until the IPAM issue is resolved (which seems reasonable)
+// The set holds each IP once. If a faulty IPAM gives two pods the same IP, both are tracked in
+// hostAddrOwners and the entry stays while either remains enrolled.
 func (s *meshDataplane) syncHostAddrSets(ambientPods []*corev1.Pod) error {
 	var addedIPSnapshot []netip.Addr
 	// If any enrolled pod is read without an IP, this snapshot is not a trustworthy view of
@@ -302,7 +301,7 @@ func (s *meshDataplane) syncHostAddrSets(ambientPods []*corev1.Pod) error {
 		} else {
 			addedIps, err := s.addPodToHostAddrSet(pod, podIPs)
 			if err != nil {
-				log.Errorf("pod %s has IP collision (%v), pod will be skipped and will fail healthchecks: %v", pod.Name, podIPs, err)
+				log.Errorf("failed to add pod %s IPs %v to host ipset, its healthchecks may fail: %v", pod.Name, podIPs, err)
 			}
 			addedIPSnapshot = append(addedIPSnapshot, addedIps...)
 		}
