@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"istio.io/istio/cni/pkg/config"
@@ -969,4 +970,20 @@ func TestSleepWatchInstallStaleKubeconfig(t *testing.T) {
 		t.Fatal("sleepWatchInstall did not yield for a stale kubeconfig token")
 	}
 	assert.Equal(t, isReady.Load(), false)
+}
+
+func TestThrottle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		th := newInstallationThrottle(&Installer{})
+		for range 20 {
+			th.Throttle(t.Context())
+		}
+		assert.Equal(t, th.hits, 19)
+
+		time.Sleep(time.Minute)
+		start := time.Now()
+		th.Throttle(t.Context())
+		assert.Equal(t, time.Since(start), 0)
+		assert.Equal(t, th.hits, 0)
+	})
 }
