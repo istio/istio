@@ -39,8 +39,9 @@ if [[ -z "${ENVOY_SHA}" ]]; then
   exit 1
 fi
 
-# A development build of 1.N (1.N.0-dev) includes every release up to 1.(N-1); a release build of
-# 1.N includes 1.N itself. Patch releases do not change the ABI, so take the newest one.
+# A build of Envoy's main branch (1.N.0-dev) includes every release up to 1.(N-1). A release
+# branch build (1.N.P-dev with P > 0) and a release build (1.N.P) already include 1.N. Patch
+# releases do not change the ABI, so take the newest one.
 ENVOY_VERSION="$(curl -fsSL "https://raw.githubusercontent.com/envoyproxy/envoy/${ENVOY_SHA}/VERSION.txt")"
 if [[ ! "${ENVOY_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-dev)?$ ]]; then
   echo "Unexpected Envoy version ${ENVOY_VERSION} at ${ENVOY_SHA}" >&2

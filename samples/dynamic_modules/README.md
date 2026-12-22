@@ -35,7 +35,7 @@ the next proxy update. This is why the SDK is pinned to a release, and not to th
 Envoy commit the proxy is built from.
 
 Rebuild and republish the images only when the module itself changes or when
-Envoy breaks a part of the ABI that the module uses. Such a break also makes the
+Envoy breaks a part of the ABI that the module imports. Such a break also makes the
 integration tests that load these images fail.
 
 Before rebuilding, update the pinned SDK to the newest Envoy release that the
