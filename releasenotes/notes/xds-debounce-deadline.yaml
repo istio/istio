@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 57674
+releaseNotes:
+- |
+  **Fixed** xDS debounce timers exceeding `PILOT_DEBOUNCE_MAX` during continuous updates.
