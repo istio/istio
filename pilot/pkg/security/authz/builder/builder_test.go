@@ -584,3 +584,90 @@ func TestBuildHTTPRBACForRouteCustomBuilder(t *testing.T) {
 		t.Fatalf("expected nil for custom builder, got %v", got)
 	}
 }
+
+func TestBuildEnforcedRBAC(t *testing.T) {
+	dryRun := func(p model.AuthorizationPolicy) model.AuthorizationPolicy {
+		p.Annotations = map[string]string{"istio.io/dry-run": "true"}
+		return p
+	}
+	ruleless := func(p model.AuthorizationPolicy) model.AuthorizationPolicy {
+		p.Spec = &authpb.AuthorizationPolicy{Action: p.Spec.Action}
+		return p
+	}
+	cases := []struct {
+		name     string
+		policies model.AuthorizationPoliciesResult
+		// Policy count per action. A missing action means no rules for it.
+		want map[rbacpb.RBAC_Action]int
+	}{
+		{
+			name: "allow and deny",
+			policies: model.AuthorizationPoliciesResult{
+				Allow: []model.AuthorizationPolicy{authzPolicy("allow", authpb.AuthorizationPolicy_ALLOW)},
+				Deny:  []model.AuthorizationPolicy{authzPolicy("deny", authpb.AuthorizationPolicy_DENY)},
+			},
+			want: map[rbacpb.RBAC_Action]int{rbacpb.RBAC_ALLOW: 1, rbacpb.RBAC_DENY: 1},
+		},
+		{
+			name: "rule-less allow keeps a match-never policy",
+			policies: model.AuthorizationPoliciesResult{
+				Allow: []model.AuthorizationPolicy{ruleless(authzPolicy("allow", authpb.AuthorizationPolicy_ALLOW))},
+			},
+			want: map[rbacpb.RBAC_Action]int{rbacpb.RBAC_ALLOW: 1},
+		},
+		{
+			name: "audit is left out",
+			policies: model.AuthorizationPoliciesResult{
+				Audit: []model.AuthorizationPolicy{authzPolicy("audit", authpb.AuthorizationPolicy_AUDIT)},
+			},
+			want: map[rbacpb.RBAC_Action]int{},
+		},
+		{
+			name: "dry-run only is left out",
+			policies: model.AuthorizationPoliciesResult{
+				Allow: []model.AuthorizationPolicy{dryRun(ruleless(authzPolicy("allow", authpb.AuthorizationPolicy_ALLOW)))},
+				Deny:  []model.AuthorizationPolicy{dryRun(authzPolicy("deny", authpb.AuthorizationPolicy_DENY))},
+			},
+			want: map[rbacpb.RBAC_Action]int{},
+		},
+		{
+			name: "dry-run next to enforced keeps only enforced",
+			policies: model.AuthorizationPoliciesResult{
+				Deny: []model.AuthorizationPolicy{
+					authzPolicy("deny", authpb.AuthorizationPolicy_DENY),
+					dryRun(authzPolicy("deny-dry-run", authpb.AuthorizationPolicy_DENY)),
+				},
+			},
+			want: map[rbacpb.RBAC_Action]int{rbacpb.RBAC_DENY: 1},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := New(trustdomain.NewBundle("cluster.local", nil), nil, tc.policies, Option{})
+			if b == nil {
+				t.Fatal("got nil builder")
+			}
+			got := b.BuildEnforcedRBAC()
+			if len(got) != len(tc.want) {
+				t.Fatalf("got actions %v, want %v", got, tc.want)
+			}
+			for action, n := range tc.want {
+				r := got[action]
+				if r.GetAction() != action {
+					t.Errorf("action %v: inner action is %v", action, r.GetAction())
+				}
+				if len(r.GetPolicies()) != n {
+					t.Errorf("action %v: got %d policies, want %d", action, len(r.GetPolicies()), n)
+				}
+			}
+		})
+	}
+
+	custom := Builder{
+		option:         Option{IsCustomBuilder: true},
+		customPolicies: []model.AuthorizationPolicy{authzPolicy("custom", authpb.AuthorizationPolicy_CUSTOM)},
+	}
+	if got := custom.BuildEnforcedRBAC(); got != nil {
+		t.Fatalf("expected nil for custom builder, got %v", got)
+	}
+}

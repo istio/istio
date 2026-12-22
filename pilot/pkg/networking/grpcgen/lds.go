@@ -31,13 +31,16 @@ import (
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 
 	"istio.io/api/label"
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/security/authn"
-	authzmodel "istio.io/istio/pilot/pkg/security/authz/model"
+	"istio.io/istio/pilot/pkg/security/authz/builder"
+	"istio.io/istio/pilot/pkg/security/trustdomain"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pkg/istio-agent/grpcxds"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -75,6 +78,8 @@ func buildInboundListeners(node *model.Proxy, push *model.PushContext, names []s
 	}
 	var out model.Resources
 	mtlsPolicy := authn.NewMtlsPolicy(push, node.SidecarScope.AuthnPolicies, node.Metadata.Namespace, node.Labels, node.IsWaypointProxy())
+	// Policies select by workload, not port, so build the RBAC filters once for all listeners.
+	rbacFilters := buildRBACFilters(node, push)
 	serviceInstancesByPort := map[uint32]model.ServiceTarget{}
 	for _, si := range node.ServiceTargets {
 		serviceInstancesByPort[si.Port.TargetPort] = si
@@ -108,7 +113,7 @@ func buildInboundListeners(node *model.Proxy, push *model.PushContext, names []s
 					},
 				},
 			}},
-			FilterChains: buildInboundFilterChains(node, push, si, mtlsPolicy),
+			FilterChains: buildInboundFilterChains(node, si, mtlsPolicy, rbacFilters),
 			// the following must not be set or the client will NACK
 			ListenerFilters: nil,
 			UseOriginalDst:  nil,
@@ -128,7 +133,7 @@ func buildInboundListeners(node *model.Proxy, push *model.PushContext, names []s
 }
 
 // nolint: unparam
-func buildInboundFilterChains(node *model.Proxy, push *model.PushContext, si model.ServiceTarget, checker authn.MtlsPolicy) []*listener.FilterChain {
+func buildInboundFilterChains(node *model.Proxy, si model.ServiceTarget, checker authn.MtlsPolicy, rbacFilters []*hcm.HttpFilter) []*listener.FilterChain {
 	mode := checker.GetMutualTLSModeForPort(si.Port.TargetPort)
 
 	// auto-mtls label is set - clients will attempt to connect using mtls, and
@@ -163,45 +168,18 @@ func buildInboundFilterChains(node *model.Proxy, push *model.PushContext, si mod
 	var out []*listener.FilterChain
 	switch mode {
 	case model.MTLSDisable:
-		out = append(out, buildInboundFilterChain(node, push, "plaintext", nil))
+		out = append(out, buildInboundFilterChain(rbacFilters, "plaintext", nil))
 	case model.MTLSStrict:
-		out = append(out, buildInboundFilterChain(node, push, "mtls", tlsContext))
+		out = append(out, buildInboundFilterChain(rbacFilters, "mtls", tlsContext))
 		// TODO permissive builts both plaintext and mtls; when tlsContext is present add a match for protocol
 	}
 
 	return out
 }
 
-func buildInboundFilterChain(node *model.Proxy, push *model.PushContext, nameSuffix string, tlsContext *tls.DownstreamTlsContext) *listener.FilterChain {
-	fc := []*hcm.HttpFilter{}
-	// See security/authz/builder and grpc internal/xds/rbac
-	// grpc supports ALLOW and DENY actions (fail if it is not one of them), so we can't use the normal generator
-	selectionOpts := model.PolicyMatcherForProxy(node)
-	policies := push.AuthzPolicies.ListAuthorizationPolicies(selectionOpts)
-	if len(policies.Deny)+len(policies.Allow) > 0 {
-		rules := buildRBAC(rbacpb.RBAC_DENY, policies.Deny)
-		if rules != nil && len(rules.Policies) > 0 {
-			rbac := &rbachttp.RBAC{
-				Rules: rules,
-			}
-			fc = append(fc,
-				&hcm.HttpFilter{
-					Name:       RBACHTTPFilterNameDeny,
-					ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: protoconv.MessageToAny(rbac)},
-				})
-		}
-		arules := buildRBAC(rbacpb.RBAC_ALLOW, policies.Allow)
-		if arules != nil && len(arules.Policies) > 0 {
-			rbac := &rbachttp.RBAC{
-				Rules: arules,
-			}
-			fc = append(fc,
-				&hcm.HttpFilter{
-					Name:       RBACHTTPFilterName,
-					ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: protoconv.MessageToAny(rbac)},
-				})
-		}
-	}
+func buildInboundFilterChain(rbacFilters []*hcm.HttpFilter, nameSuffix string, tlsContext *tls.DownstreamTlsContext) *listener.FilterChain {
+	// Clone so the router filter is not appended into the slice shared by other filter chains.
+	fc := slices.Clone(rbacFilters)
 
 	// Must be last
 	fc = append(fc, xdsfilters.BuildRouterFilter(xdsfilters.RouterFilterContext{
@@ -245,34 +223,63 @@ func buildInboundFilterChain(node *model.Proxy, push *model.PushContext, nameSuf
 	return out
 }
 
-// buildRBAC builds the RBAC config expected by gRPC.
+// buildRBACFilters builds the inbound RBAC filters for a proxyless gRPC server.
 //
-// See: xds/internal/httpfilter/rbac
+// The rules come from the sidecar builder (security/authz/builder), so rule-less policies, trust
+// domain aliases and dry-run policies behave as they do on a sidecar. gRPC only supports the ALLOW
+// and DENY actions (see grpc internal/xds/rbac):
+//   - AUDIT policies are skipped. On a sidecar they only log.
+//   - CUSTOM policies are enforced as DENY, because gRPC cannot call an ext_authz provider. A request
+//     that a CUSTOM policy would send to the provider is denied, as a sidecar does when the provider
+//     cannot be used. Dry-run CUSTOM policies are skipped, like dry-run ALLOW and DENY policies.
+//     If PILOT_PROXYLESS_GRPC_IGNORE_CUSTOM_AUTHZ is set, CUSTOM policies are skipped.
 //
 // TODO: gRPC also supports 'per route override' - not yet clear how to use it, Istio uses path expressions instead and we don't generate
 // vhosts or routes for the inbound listener.
-//
-// For gateways it would make a lot of sense to use this concept, same for moving path prefix at top level ( more scalable, easier for users)
-// This should probably be done for the v2 API.
-func buildRBAC(a rbacpb.RBAC_Action, policies []model.AuthorizationPolicy) *rbacpb.RBAC {
-	rules := &rbacpb.RBAC{
-		Action:   a,
-		Policies: map[string]*rbacpb.Policy{},
-	}
-	for _, policy := range policies {
-		for i, rule := range policy.Spec.Rules {
-			name := fmt.Sprintf("%s-%s-%d", policy.Namespace, policy.Name, i)
-			m, err := authzmodel.New(policy.NamespacedName(), rule)
-			if err != nil {
-				log.Warnf("Invalid rule %v: %v", rule, err)
-				continue
-			}
-			generated, _ := m.Generate(false, true, a)
-			rules.Policies[name] = generated
+func buildRBACFilters(node *model.Proxy, push *model.PushContext) []*hcm.HttpFilter {
+	policies := push.AuthzPolicies.ListAuthorizationPolicies(model.PolicyMatcherForProxy(node))
+	deny := policies.Deny
+	if len(policies.Custom) > 0 {
+		names := make([]string, 0, len(policies.Custom))
+		for _, p := range policies.Custom {
+			names = append(names, p.Namespace+"/"+p.Name)
+		}
+		if features.ProxylessGRPCIgnoreCustomAuthz {
+			log.Debugf("proxyless gRPC does not support CUSTOM authorization policies, ignoring them on %s: %v", node.ID, names)
+		} else {
+			log.Debugf("proxyless gRPC does not support CUSTOM authorization policies, denying requests they match on %s: %v",
+				node.ID, names)
+			// The builder skips dry-run policies, so a dry-run CUSTOM policy is not enforced.
+			deny = slices.Clone(policies.Deny)
+			deny = append(deny, policies.Custom...)
 		}
 	}
+	tdBundle := trustdomain.NewBundle(push.Mesh.GetTrustDomain(), push.Mesh.GetTrustDomainAliases())
+	b := builder.New(tdBundle, push, model.AuthorizationPoliciesResult{Deny: deny, Allow: policies.Allow}, builder.Option{})
+	if b == nil {
+		return nil
+	}
+	rules := b.BuildEnforcedRBAC()
 
-	return rules
+	var out []*hcm.HttpFilter
+	// DENY must come before ALLOW.
+	for _, f := range []struct {
+		name   string
+		action rbacpb.RBAC_Action
+	}{
+		{RBACHTTPFilterNameDeny, rbacpb.RBAC_DENY},
+		{RBACHTTPFilterName, rbacpb.RBAC_ALLOW},
+	} {
+		r := rules[f.action]
+		if r == nil {
+			continue
+		}
+		out = append(out, &hcm.HttpFilter{
+			Name:       f.name,
+			ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: protoconv.MessageToAny(&rbachttp.RBAC{Rules: r})},
+		})
+	}
+	return out
 }
 
 // nolint: unparam
