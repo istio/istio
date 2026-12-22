@@ -286,7 +286,7 @@ func affectedGatewayRouteNames(node *model.Proxy, cfgs sets.Set[model.ConfigKey]
 		if !ok {
 			// The gateway(s) that used to serve this route may have just been removed or
 			// retargeted; we have no history to bound the impact (PrevMergedGateway does not
-			// track ServersByRouteName), so conservatively rebuild it. The route generator skips
+			// track ServersByRouteName), so conservatively process it. The route generator skips
 			// stale route names, preserving Envoy's last valid routes while the listener drains.
 			affected.Insert(routeName)
 			continue
