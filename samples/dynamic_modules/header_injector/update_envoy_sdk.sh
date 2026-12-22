@@ -48,7 +48,7 @@ if [[ ! "${ENVOY_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-dev)?$ ]]; then
 fi
 MAJOR="${BASH_REMATCH[1]}"
 MINOR="${BASH_REMATCH[2]}"
-if [[ -n "${BASH_REMATCH[3]}" ]]; then
+if [[ "${ENVOY_VERSION}" == *.0-dev ]]; then
   MINOR=$((MINOR - 1))
 fi
 ENVOY_TAG="$(git ls-remote --tags --refs "${ENVOY_REPO}" "v${MAJOR}.${MINOR}.*" |
