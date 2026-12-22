@@ -972,28 +972,18 @@ func TestSleepWatchInstallStaleKubeconfig(t *testing.T) {
 	assert.Equal(t, isReady.Load(), false)
 }
 
-func TestThrottleDoesNotAccumulateDebt(t *testing.T) {
-	th := newInstallationThrottle(&Installer{})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	for range 5 {
-		th.Throttle(ctx)
-	}
-	if d := th.limiter.Reserve().Delay(); d > 5*time.Second {
-		t.Fatalf("throttle accumulated debt: next delay %v", d)
-	}
-}
-
-func TestThrottleDetectsSustainedStorm(t *testing.T) {
+func TestThrottle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		th := newInstallationThrottle(&Installer{})
 		for range 20 {
 			th.Throttle(t.Context())
 		}
-		assert.Equal(t, th.hits > 5, true)
+		assert.Equal(t, th.hits, 19)
 
 		time.Sleep(time.Minute)
+		start := time.Now()
 		th.Throttle(t.Context())
+		assert.Equal(t, time.Since(start), 0)
 		assert.Equal(t, th.hits, 0)
 	})
 }

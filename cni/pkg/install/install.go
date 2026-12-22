@@ -25,8 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/time/rate"
-
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/constants"
 	"istio.io/istio/cni/pkg/scopes"
@@ -667,46 +665,32 @@ func setNotReady(isReady *atomic.Value) {
 	isReady.Store(false)
 }
 
-// installationThrottle is a small wrapper around a rate limiter. It aims to avoid excessive writes to CNI configuration,
-// and detect if there is a loop of requests, typically caused by another component constantly reverting our work.
-// Where possible, the remediate steps are logged.
+// installationThrottle slows down repeated writes to the CNI configuration and warns about reinstall loops,
+// typically caused by another component constantly reverting our work.
 type installationThrottle struct {
-	limiter       *rate.Limiter
-	hits          int
-	lastThrottled time.Time
-	in            *Installer
+	hits    int
+	lastRun time.Time
+	in      *Installer
 }
 
+// Runs closer together than this are considered part of the same burst.
+const throttleQuietPeriod = 10 * time.Second
+
 func newInstallationThrottle(in *Installer) *installationThrottle {
-	return &installationThrottle{
-		// Setup the limiter to once every 5s. We don't actually limit to only 1/5, this is just to use it to keep track
-		// of whether we got a lot of requests
-		limiter: rate.NewLimiter(rate.Limit(0.2), 1),
-		hits:    0,
-		in:      in,
-	}
+	return &installationThrottle{in: in}
 }
 
 func (i *installationThrottle) Throttle(ctx context.Context) {
-	res := i.limiter.Reserve()
-	// Slightly weird usage of the limiter, as we are not strictly using it for limiting
-	// First, we get a reservation. This will use up the limit for 5s
-	if res.Delay() == 0 {
-		// A storm also lands here every 5s, so only reset our hits after a longer quiet period
-		if time.Since(i.lastThrottled) > 10*time.Second {
-			i.hits = 0
-		}
+	if time.Since(i.lastRun) > throttleQuietPeriod {
+		i.hits = 0
+		i.lastRun = time.Now()
 		return
 	}
-	// Otherwise, wait. We only wait up to 1s, so return the reservation rather than build up debt we never pay.
-	delay := res.Delay()
-	res.Cancel()
-	sleep.UntilContext(ctx, min(delay, time.Second))
-	i.lastThrottled = time.Now()
-	// Increment our hits. If we are spamming this loop, we will hit this many times as we continually are sending >1 RPS
+	sleep.UntilContext(ctx, time.Second)
+	i.lastRun = time.Now()
 	i.hits++
-	// Log every 5 times to not spam too much (and not log on initial startup where some reconciling is expected
-	if i.hits > 5 {
+	// Only log every 5 times to not spam, some reconciling is expected on startup
+	if i.hits%5 == 0 {
 		detectedCNI := ""
 		if strings.Contains(i.in.cniConfigFilepath, "cilium") {
 			detectedCNI = "cilium"
