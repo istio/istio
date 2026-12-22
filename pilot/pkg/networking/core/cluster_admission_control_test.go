@@ -244,7 +244,7 @@ func buildWaypointAdmissionControlCluster(
 		subsetName,
 		cg.PushContext().Mesh,
 		policy,
-		&config.Config{},
+		model.ConvertConsolidatedDestRule(&config.Config{}, nil),
 	)
 }
 
