@@ -389,6 +389,14 @@ func (c *Cluster) Run(mesh meshwatcher.WatcherCollection, handlers []handler, ac
 	filter := filter.NewDiscoveryNamespacesFilter(namespaces, mesh, c.stop)
 	kube.SetObjectFilter(c.Client, filter)
 
+	// The wait above also ends when this cluster is stopped, for example because a newer client replaced
+	// it. Building components now would overwrite the ones that belong to the newer client.
+	if c.Closed() {
+		log.Warnf("remote cluster %s was stopped before its components were built", c.ID)
+		c.closeSyncedCh()
+		return
+	}
+
 	meshConfig := c.buildMeshConfigCollection(mesh, meshFactory, opts)
 	c.remoteClusterCollections.Store(buildClusterCollections(c.Client, ClusterCollections{cluster: c}, false, meshConfig, opts))
 

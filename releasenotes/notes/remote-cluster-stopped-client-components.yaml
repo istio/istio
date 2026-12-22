@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where a remote cluster client that never connected could, after being replaced by a remote secret update, overwrite the components of the working client that replaced it.
