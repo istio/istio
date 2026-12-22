@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: telemetry
+issue:
+  - 62811
+releaseNotes:
+  - |
+    **Fixed** repeated application metrics scrape failure logs in pilot-agent.
+    Each application target now logs at warning or error level for the first
+    failure and at most once every five minutes while failures persist.
