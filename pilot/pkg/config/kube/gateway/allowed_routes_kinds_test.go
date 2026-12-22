@@ -159,10 +159,10 @@ func (e *allowedRoutesKindsEnv) supportedKinds(listener string) string {
 	return "<none>"
 }
 
-// virtualServiceHTTPRoutes counts the HTTP/gRPC rules in generated VirtualServices in ns.
-func (e *allowedRoutesKindsEnv) virtualServiceHTTPRoutes(ns string) int {
+// virtualServiceHTTPRoutes counts the HTTP/gRPC rules in generated VirtualServices in the test namespace.
+func (e *allowedRoutesKindsEnv) virtualServiceHTTPRoutes() int {
 	total := 0
-	for _, c := range e.ctrl.List(gvk.VirtualService, ns) {
+	for _, c := range e.ctrl.List(gvk.VirtualService, "gw-test") {
 		total += len(c.Spec.(*networking.VirtualService).Http)
 	}
 	return total
@@ -194,7 +194,7 @@ func TestGatewayAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("http") }, "GRPCRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "False/NotAllowedByListeners")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("GRPCRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 1)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 1)
 
 	// Allow HTTPRoute as well: the HTTPRoute must be accepted and programmed without a restart.
 	updated := gw.DeepCopy()
@@ -202,7 +202,7 @@ func TestGatewayAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	e.gateways.Update(updated)
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("http") }, "HTTPRoute,GRPCRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 2)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 2)
 
 	// Disallow GRPCRoute: the GRPCRoute must be rejected and removed from the VirtualService.
 	updated = updated.DeepCopy()
@@ -211,7 +211,7 @@ func TestGatewayAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("http") }, "HTTPRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("GRPCRoute") }, "False/NotAllowedByListeners")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 1)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 1)
 }
 
 func createAttachedRoutes(t *testing.T, e *allowedRoutesKindsEnv, parent k8s.ParentReference) {
@@ -279,7 +279,7 @@ func TestListenerSetAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("ls-http") }, "GRPCRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "False/NotAllowedByListeners")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("GRPCRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 1)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 1)
 
 	// Allow HTTPRoute as well on the ListenerSet listener.
 	updated := ls.DeepCopy()
@@ -287,7 +287,7 @@ func TestListenerSetAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	e.listenerSets.Update(updated)
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("ls-http") }, "HTTPRoute,GRPCRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 2)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 2)
 
 	// Disallow GRPCRoute again.
 	updated = updated.DeepCopy()
@@ -296,5 +296,5 @@ func TestListenerSetAllowedRoutesKindsUpdateReconcilesRoutes(t *testing.T) {
 	assert.EventuallyEqual(t, func() string { return e.supportedKinds("ls-http") }, "HTTPRoute,")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("GRPCRoute") }, "False/NotAllowedByListeners")
 	assert.EventuallyEqual(t, func() string { return e.routeStatus("HTTPRoute") }, "True/Accepted")
-	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes("gw-test") }, 1)
+	assert.EventuallyEqual(t, func() int { return e.virtualServiceHTTPRoutes() }, 1)
 }
