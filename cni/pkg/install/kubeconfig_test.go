@@ -21,6 +21,7 @@ import (
 
 	"istio.io/istio/cni/pkg/config"
 	testutils "istio.io/istio/pilot/test/util"
+	"istio.io/istio/pkg/test/util/assert"
 )
 
 const (
@@ -135,4 +136,26 @@ func TestReplaceInvalidKubeconfigFile(t *testing.T) {
 	}
 	goldenNewFilepath := "testdata/kubeconfig-newhost"
 	testutils.CompareContent(t, []byte(result.Full), goldenNewFilepath)
+}
+
+func TestCheckValidKubeconfig(t *testing.T) {
+	saDir := t.TempDir()
+	runDir := t.TempDir()
+	cfg := &config.InstallConfig{
+		K8sServiceHost:        k8sServiceHost,
+		K8sServicePort:        k8sServicePort,
+		K8sServiceAccountPath: saDir,
+		CNIAgentRunDir:        runDir,
+		SkipTLSVerify:         true,
+		KubeconfigMode:        0o600,
+	}
+	assert.NoError(t, checkValidKubeConfig(cfg))
+
+	assert.NoError(t, os.WriteFile(filepath.Join(saDir, "token"), []byte(saToken), 0o644))
+	assert.Error(t, checkValidKubeConfig(cfg))
+	assert.NoError(t, writeKubeConfigFile(cfg))
+	assert.NoError(t, checkValidKubeConfig(cfg))
+
+	assert.NoError(t, os.WriteFile(filepath.Join(saDir, "token"), []byte(saToken+"-rotated"), 0o644))
+	assert.Error(t, checkValidKubeConfig(cfg))
 }
