@@ -671,9 +671,10 @@ func setNotReady(isReady *atomic.Value) {
 // and detect if there is a loop of requests, typically caused by another component constantly reverting our work.
 // Where possible, the remediate steps are logged.
 type installationThrottle struct {
-	limiter *rate.Limiter
-	hits    int
-	in      *Installer
+	limiter       *rate.Limiter
+	hits          int
+	lastThrottled time.Time
+	in            *Installer
 }
 
 func newInstallationThrottle(in *Installer) *installationThrottle {
@@ -691,14 +692,17 @@ func (i *installationThrottle) Throttle(ctx context.Context) {
 	// Slightly weird usage of the limiter, as we are not strictly using it for limiting
 	// First, we get a reservation. This will use up the limit for 5s
 	if res.Delay() == 0 {
-		// If its available, we haven't tried to install in over 5s, reset our hits and return
-		i.hits = 0
+		// A storm also lands here every 5s, so only reset our hits after a longer quiet period
+		if time.Since(i.lastThrottled) > 10*time.Second {
+			i.hits = 0
+		}
 		return
 	}
 	// Otherwise, wait. We only wait up to 1s, so return the reservation rather than build up debt we never pay.
 	delay := res.Delay()
 	res.Cancel()
 	sleep.UntilContext(ctx, min(delay, time.Second))
+	i.lastThrottled = time.Now()
 	// Increment our hits. If we are spamming this loop, we will hit this many times as we continually are sending >1 RPS
 	i.hits++
 	// Log every 5 times to not spam too much (and not log on initial startup where some reconciling is expected

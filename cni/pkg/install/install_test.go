@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"istio.io/istio/cni/pkg/config"
@@ -981,4 +982,18 @@ func TestThrottleDoesNotAccumulateDebt(t *testing.T) {
 	if d := th.limiter.Reserve().Delay(); d > 5*time.Second {
 		t.Fatalf("throttle accumulated debt: next delay %v", d)
 	}
+}
+
+func TestThrottleDetectsSustainedStorm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		th := newInstallationThrottle(&Installer{})
+		for range 20 {
+			th.Throttle(t.Context())
+		}
+		assert.Equal(t, th.hits > 5, true)
+
+		time.Sleep(time.Minute)
+		th.Throttle(t.Context())
+		assert.Equal(t, th.hits, 0)
+	})
 }
