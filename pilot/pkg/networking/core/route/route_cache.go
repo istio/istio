@@ -49,11 +49,12 @@ type Cache struct {
 	// AllowAny indicates if the proxy should allow all outbound traffic or only known registries
 	AllowAny bool
 
-	ListenerPort     int
-	Services         []*model.Service
-	VirtualServices  []*config.Config
-	DestinationRules []*model.ConsolidatedDestRule
-	EnvoyFilterKeys  []string
+	ListenerPort       int
+	Services           []*model.Service
+	DestinationAliases []*model.Service
+	VirtualServices    []*config.Config
+	DestinationRules   []*model.ConsolidatedDestRule
+	EnvoyFilterKeys    []string
 }
 
 func (r *Cache) Type() string {
@@ -84,7 +85,7 @@ func (r *Cache) Cacheable() bool {
 }
 
 func (r *Cache) DependentConfigs() []model.ConfigHash {
-	size := len(r.Services) + len(r.VirtualServices) + len(r.EnvoyFilterKeys)
+	size := len(r.Services) + len(r.DestinationAliases) + len(r.VirtualServices) + len(r.EnvoyFilterKeys)
 	for _, mergedDR := range r.DestinationRules {
 		size += len(mergedDR.GetFrom())
 	}
@@ -98,6 +99,9 @@ func (r *Cache) DependentConfigs() []model.ConfigHash {
 		for _, alias := range svc.Attributes.Aliases {
 			configs = append(configs, model.ConfigKey{Kind: kind.ServiceEntry, Name: alias.Hostname.String(), Namespace: alias.Namespace}.HashCode())
 		}
+	}
+	for _, alias := range r.DestinationAliases {
+		configs = append(configs, model.ConfigKey{Kind: kind.ServiceEntry, Name: string(alias.Hostname), Namespace: alias.Attributes.Namespace}.HashCode())
 	}
 	// we don't need to add dependencies on delegate virtual services because they are handled by the virtual service controller
 	for _, vs := range r.VirtualServices {
@@ -151,6 +155,16 @@ func (r *Cache) Key() any {
 			h.WriteString(alias.Namespace)
 			h.Write(Separator)
 		}
+	}
+	h.Write(Separator)
+
+	for _, alias := range r.DestinationAliases {
+		h.WriteString(string(alias.Hostname))
+		h.Write(Slash)
+		h.WriteString(alias.Attributes.Namespace)
+		h.Write(Slash)
+		h.WriteString(alias.Attributes.K8sAttributes.ExternalName)
+		h.Write(Separator)
 	}
 	h.Write(Separator)
 
