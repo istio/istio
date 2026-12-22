@@ -76,4 +76,3 @@ messages. To add a new one, follow [.github/prompts/create_domain_knowledge.prom
 ## Further reading
 
 * [.github/copilot-instructions.md](.github/copilot-instructions.md)
-* [Istio developer wiki](https://github.com/istio/istio/wiki)
