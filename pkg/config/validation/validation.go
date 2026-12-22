@@ -560,6 +560,10 @@ func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 			v = AppendWarningf(v, "TLS version below TLSV1_2 require setting compatible ciphers as by default they no longer include compatible ciphers.")
 		}
 	}
+	if isLegacyTLSVersion(tls.MaxProtocolVersion) && tls.MinProtocolVersion == networking.ServerTLSSettings_TLS_AUTO {
+		v = AppendWarningf(v, "maxProtocolVersion %v is below Envoy's default minimum of TLSV1_2; set minProtocolVersion to %v or lower as well",
+			tls.MaxProtocolVersion, tls.MaxProtocolVersion)
+	}
 
 	if isSimpleOrMutualTLS(tls.Mode) && tls.MinProtocolVersion != networking.ServerTLSSettings_TLS_AUTO &&
 		tls.MaxProtocolVersion != networking.ServerTLSSettings_TLS_AUTO && tls.MinProtocolVersion > tls.MaxProtocolVersion {

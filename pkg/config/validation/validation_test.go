@@ -1193,6 +1193,16 @@ func TestValidateTlsOptions(t *testing.T) {
 			"minProtocolVersion TLSV1_3 must not be greater than maxProtocolVersion TLSV1_2", "",
 		},
 		{
+			"optional mutual min protocol version above max protocol version",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_OPTIONAL_MUTUAL,
+				CredentialName:     "sds-name",
+				MinProtocolVersion: networking.ServerTLSSettings_TLSV1_3,
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_2,
+			},
+			"minProtocolVersion TLSV1_3 must not be greater than maxProtocolVersion TLSV1_2", "",
+		},
+		{
 			"min protocol version equal to max protocol version",
 			&networking.ServerTLSSettings{
 				Mode:               networking.ServerTLSSettings_MUTUAL,
@@ -1228,6 +1238,16 @@ func TestValidateTlsOptions(t *testing.T) {
 				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_1,
 			},
 			"", "TLS version below TLSV1_2 require setting compatible ciphers",
+		},
+		{
+			"max protocol version below TLSV1_2 with min unset warns to lower min",
+			&networking.ServerTLSSettings{
+				Mode:               networking.ServerTLSSettings_SIMPLE,
+				CredentialName:     "sds-name",
+				MaxProtocolVersion: networking.ServerTLSSettings_TLSV1_1,
+				CipherSuites:       []string{"ECDHE-RSA-AES128-SHA"},
+			},
+			"", "maxProtocolVersion TLSV1_1 is below Envoy's default minimum of TLSV1_2; set minProtocolVersion to TLSV1_1 or lower as well",
 		},
 		{
 			"cipher suites with TLSV1_3 minimum",
