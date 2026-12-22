@@ -523,6 +523,10 @@ func (cb *ClusterBuilder) buildForwardInnerConnect() *cluster.Cluster {
 		},
 	}
 
+	// This cluster owns the TCP connection that carries the inner tunnel to the destination, so mesh wide
+	// TCP keepalive applies here as it does on the originate clusters.
+	setKeepAliveSettings(c, cb.req.Push.Mesh.TcpKeepalive)
+
 	c.AltStatName = util.DelimitedStatsPrefix(ForwardInnerConnect)
 
 	return c

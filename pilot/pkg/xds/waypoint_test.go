@@ -1809,6 +1809,18 @@ func TestConnectOriginateTCPKeepalive(t *testing.T) {
 			Metadata:        &model.NodeMetadata{Labels: labels},
 		}
 	}
+	eastWest := func() *model.Proxy {
+		return &model.Proxy{
+			Type:            model.Waypoint,
+			ConfigNamespace: "istio-system",
+			Labels: map[string]string{
+				label.IoK8sNetworkingGatewayGatewayName.Name: "eastwest",
+				label.GatewayManaged.Name:                    constants.ManagedGatewayEastWestControllerLabel,
+				label.TopologyNetwork.Name:                   "network-1",
+			},
+			IPAddresses: []string{"10.0.0.2"},
+		}
+	}
 	cases := []struct {
 		name         string
 		proxy        func() *model.Proxy
@@ -1844,6 +1856,19 @@ func TestConnectOriginateTCPKeepalive(t *testing.T) {
 			name:     "gateway without mesh keepalive",
 			proxy:    gateway,
 			clusters: []string{"connect_originate", "outer_connect_originate"},
+			want:     nil,
+		},
+		{
+			name:         "east-west gateway with mesh keepalive",
+			proxy:        eastWest,
+			tcpKeepalive: meshKeepalive,
+			clusters:     []string{"forward_inner_connect"},
+			want:         wantKeepalive,
+		},
+		{
+			name:     "east-west gateway without mesh keepalive",
+			proxy:    eastWest,
+			clusters: []string{"forward_inner_connect"},
 			want:     nil,
 		},
 	}
