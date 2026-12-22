@@ -17,31 +17,36 @@ package util
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
-	"istio.io/istio/pkg/test/util/retry"
+	"istio.io/istio/tests/util/leak"
 )
+
+func TestMain(m *testing.M) {
+	leak.CheckMain(m)
+}
 
 func TestWatcherCloseReleasesGoroutine(t *testing.T) {
 	dir := t.TempDir()
-	before := runtime.NumGoroutine()
-
 	w, err := CreateFileWatcher(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Nobody reads Events, so the watcher goroutine blocks sending the first event.
-	for _, name := range []string{"a", "b", "c"} {
+	write := func(name string) {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write("read")
+	select {
+	case <-w.Events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event delivered")
+	}
+	// Nobody reads any further, so the watcher goroutine blocks sending the next event.
+	write("unread")
 	time.Sleep(100 * time.Millisecond)
 	w.Close()
 	w.Close()
-
-	retry.UntilOrFail(t, func() bool { return runtime.NumGoroutine() <= before },
-		retry.Timeout(5*time.Second), retry.Message("watcher goroutine leaked"))
 }

@@ -63,8 +63,6 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 	}
 
 	fileModified, errChan := make(chan struct{}), make(chan error)
-	done := make(chan struct{})
-	go watchFiles(watcher, fileModified, errChan, done)
 
 	for _, path := range paths {
 		if !file.Exists(path) {
@@ -78,6 +76,9 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 			return nil, err
 		}
 	}
+	// Started only once nothing can fail, as no caller could stop it otherwise.
+	done := make(chan struct{})
+	go watchFiles(watcher, fileModified, errChan, done)
 
 	return &Watcher{
 		watcher: watcher,
