@@ -408,23 +408,11 @@ func (in *Installer) sleepWatchInstall(ctx context.Context, installedBinFiles se
 		return nil
 	}
 
-	// If a file we are watching has a change event, yield and let caller check validity
-	select {
-	case <-watcher.Events:
-		// Something changed, and we must yield
-		return nil
-	case err := <-watcher.Errors:
-		// We had a watch error - that's no good
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		// Valid configuration; set isReady to true and wait for modifications before checking again
-		setReady(in.isReady)
-		cniInstalls.With(resultLabel.Value(resultSuccess)).Increment()
-		// Pod set to "NotReady" before termination
-		return watcher.Wait(ctx)
-	}
+	// Valid configuration; set isReady to true and wait for modifications before checking again
+	setReady(in.isReady)
+	cniInstalls.With(resultLabel.Value(resultSuccess)).Increment()
+	// Pod set to "NotReady" before termination
+	return watcher.Wait(ctx)
 }
 
 // checkValidCNIConfig returns an error if an invalid CNI configuration is detected
