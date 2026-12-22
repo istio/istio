@@ -362,14 +362,19 @@ func gatewaySidecarScope(ps *PushContext, base *SidecarScope, gateways []string)
 
 // DefaultSidecarScopeForWaypoint extends the gateway scope with mesh VirtualServices for waypoint routing.
 func DefaultSidecarScopeForWaypoint(ps *PushContext, configNamespace string) *SidecarScope {
-	return waypointScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace))
+	return waypointScopeForServices(ps, configNamespace, ps.servicesExportedToNamespace(configNamespace), false)
 }
 
-func waypointScopeForServices(ps *PushContext, configNamespace string, services []*Service) *SidecarScope {
+// waypointScopeForServices builds the scope of a waypoint. With onlyServiceRoutes, the scope holds only the
+// VirtualServices of its services.
+func waypointScopeForServices(ps *PushContext, configNamespace string, services []*Service, onlyServiceRoutes bool) *SidecarScope {
 	out := sidecarScopeForServices(ps, configNamespace, services)
 
-	waypointEgressListener := &IstioEgressListenerWrapper{
-		virtualServices: ps.virtualServicesForGateway(configNamespace, constants.IstioMeshGateway),
+	waypointEgressListener := &IstioEgressListenerWrapper{}
+	if onlyServiceRoutes {
+		waypointEgressListener.virtualServices = ps.meshVirtualServicesForServices(configNamespace, services)
+	} else {
+		waypointEgressListener.virtualServices = ps.virtualServicesForGateway(configNamespace, constants.IstioMeshGateway)
 	}
 	waypointEgressListener.configDependencies = buildEgressListenerConfigDependencies(waypointEgressListener.virtualServices)
 	out.EgressListeners = []*IstioEgressListenerWrapper{waypointEgressListener}
@@ -785,6 +790,26 @@ func (ilw *IstioEgressListenerWrapper) MostSpecificWildcardVirtualServiceIndex()
 // than scanning VirtualServices().
 func (ilw *IstioEgressListenerWrapper) DependsOnConfig(key ConfigKey) bool {
 	return ilw.configDependencies.Contains(key.HashCode())
+}
+
+// MayUseHosts reports whether a host could match a service in the scope. A nil scope matches everything.
+func (sc *SidecarScope) MayUseHosts(hosts []host.Name) bool {
+	if sc == nil {
+		return true
+	}
+	for _, h := range hosts {
+		if !h.IsWildCarded() {
+			if _, f := sc.servicesByHostname[h]; f {
+				return true
+			}
+		}
+		for name := range sc.servicesByHostname {
+			if h.Matches(name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DependsOnConfig determines if the proxy depends on the given config.

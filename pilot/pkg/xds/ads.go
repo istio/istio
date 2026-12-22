@@ -449,8 +449,15 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 		for conf := range request.ConfigsUpdated {
 			switch conf.Kind {
 			// we intentionally skip kind.Endpoints here, as endpoints do not trigger sidecar scope computation.
-			case kind.ServiceEntry, kind.DestinationRule, kind.VirtualService, kind.PeerAuthentication:
+			case kind.ServiceEntry, kind.PeerAuthentication:
 				shouldResetSidecarScope = true
+			case kind.DestinationRule, kind.VirtualService:
+				if features.FilterWaypointConfig && proxy.Type == model.Waypoint && !proxy.IsAmbientEastWestGateway() {
+					// A waypoint scope only holds its own services, so skip rebuilding it for other services' rules.
+					shouldResetSidecarScope = shouldResetSidecarScope || waypointMayUseRule(push, proxy, conf)
+				} else {
+					shouldResetSidecarScope = true
+				}
 			case kind.Sidecar:
 				// Reset if the Sidecar may now apply to the proxy, or if the proxy's current scope was built
 				// from it. Checking the scope rather than earlier push contexts handles a root default Sidecar
@@ -502,6 +509,16 @@ func (s *DiscoveryServer) computeProxyState(proxy *model.Proxy, request *model.P
 	if request != nil {
 		proxy.LastPushTime = request.Start
 	}
+}
+
+// waypointMayUseRule reports whether a DestinationRule or VirtualService change can affect a waypoint's scope.
+// A rule the push does not hold, such as a deleted one, is assumed to.
+func waypointMayUseRule(push *model.PushContext, proxy *model.Proxy, conf model.ConfigKey) bool {
+	if proxy.SidecarScope.DependsOnConfig(conf, push.Mesh.GetRootNamespace()) {
+		return true
+	}
+	hosts, found := push.RuleHosts(conf.Kind, conf.Name, conf.Namespace)
+	return !found || len(hosts) == 0 || proxy.SidecarScope.MayUseHosts(hosts)
 }
 
 // handleWorkloadHealthcheck processes HealthInformation type Url.

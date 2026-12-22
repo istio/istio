@@ -40,6 +40,7 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
+	pilotxds "istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
@@ -1326,6 +1327,10 @@ spec:
 }
 
 func setupWaypointTest(t *testing.T, configs ...string) (*xds.FakeDiscoveryServer, *model.Proxy) {
+	return setupWaypointTestWithOptions(t, xds.FakeOptions{}, configs...)
+}
+
+func setupWaypointTestWithOptions(t *testing.T, opts xds.FakeOptions, configs ...string) (*xds.FakeDiscoveryServer, *model.Proxy) {
 	test.SetForTest(t, &features.EnableDualStack, true)
 	test.SetForTest(t, &features.EnableIngressWaypointRouting, true)
 	c := joinYaml(configs...)
@@ -1338,11 +1343,10 @@ func setupWaypointTest(t *testing.T, configs ...string) (*xds.FakeDiscoveryServe
 		},
 	})
 	// Ambient controller needs objects as kube, so apply to both
-	d := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
-		ConfigString:           c,
-		KubernetesObjectString: c,
-		MeshConfig:             mc,
-	})
+	opts.ConfigString = c
+	opts.KubernetesObjectString = c
+	opts.MeshConfig = mc
+	d := xds.NewFakeDiscoveryServer(t, opts)
 	proxy := d.SetupProxy(&model.Proxy{
 		Type:            model.Waypoint,
 		ConfigNamespace: "default",
@@ -1507,6 +1511,113 @@ func TestWaypointScopedAddressPush(t *testing.T) {
 	})
 	ads.ExpectResponse(t)
 }
+
+// TestWaypointScopedRulePush verifies that a DestinationRule or VirtualService edit only pushes to the waypoints
+// that route the rule's host.
+func TestWaypointScopedRulePush(t *testing.T) {
+	inNamespace := func(config, ns, ip string) string {
+		r := strings.NewReplacer("namespace: default", "namespace: "+ns, "3.0.0.", ip, "app.com", "app."+ns+".com",
+			"1.2.3.4", "1.2.3.5", "waypoint.default.svc", "waypoint."+ns+".svc")
+		return r.Replace(config)
+	}
+	other := func(config string) string { return inNamespace(config, "other", "3.0.1.") }
+	setup := func(t *testing.T) (*xds.FakeDiscoveryServer, *xdsAdsPair) {
+		// The debounce merges the several events of one change into a single push.
+		d, _ := setupWaypointTestWithOptions(t, xds.FakeOptions{DebounceTime: 20 * time.Millisecond},
+			waypointGateway, waypointSvc, waypointInstance, appServiceEntry,
+			other(waypointGateway), other(waypointSvc), other(waypointInstance), other(appServiceEntry))
+		connect := func(id string) *xdsAds {
+			ads := d.ConnectADS().WithType(v3.ClusterType).WithID(id)
+			ads.RequestResponseAck(t, nil)
+			return ads
+		}
+		return d, &xdsAdsPair{
+			local: connect("waypoint~3.0.0.1~waypoint-pod.default~default.svc.cluster.local"),
+			other: connect("waypoint~3.0.1.1~waypoint-pod.other~other.svc.cluster.local"),
+		}
+	}
+	rule := func(kind config.GroupVersionKind, ns string) config.Config {
+		host := "app." + ns + ".com"
+		if ns == "default" {
+			host = "app.com"
+		}
+		meta := config.Meta{GroupVersionKind: kind, Name: "rule", Namespace: ns}
+		if kind == gvk.DestinationRule {
+			return config.Config{Meta: meta, Spec: &networking.DestinationRule{
+				Host: host, Subsets: []*networking.Subset{{Name: "v1", Labels: map[string]string{"version": "v1"}}},
+			}}
+		}
+		return config.Config{Meta: meta, Spec: &networking.VirtualService{
+			Hosts: []string{host},
+			Http:  []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{Destination: &networking.Destination{Host: host}}}}},
+		}}
+	}
+
+	for _, kind := range []config.GroupVersionKind{gvk.DestinationRule, gvk.VirtualService} {
+		t.Run(kind.Kind, func(t *testing.T) {
+			t.Run("filtered", func(t *testing.T) {
+				d, ads := setup(t)
+				create := func(ns string) func() {
+					return func() {
+						if _, err := d.Store().Create(rule(kind, ns)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				edit := func() {
+					edited := d.Store().Get(kind, "rule", "default").DeepCopy()
+					if kind == gvk.DestinationRule {
+						spec := edited.Spec.(*networking.DestinationRule)
+						spec.Subsets = append(spec.Subsets, &networking.Subset{Name: "v2", Labels: map[string]string{"version": "v2"}})
+					} else {
+						edited.Spec.(*networking.VirtualService).Http[0].Retries = &networking.HTTPRetry{Attempts: 3}
+					}
+					if _, err := d.Store().Update(edited); err != nil {
+						t.Fatal(err)
+					}
+				}
+				remove := func() {
+					if err := d.Store().Delete(kind, "rule", "default", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				steps := []struct {
+					name     string
+					change   func()
+					pushed   func(*xdsAdsPair) *xdsAds
+					unpushed func(*xdsAdsPair) *xdsAds
+				}{
+					{"create", create("default"), func(p *xdsAdsPair) *xdsAds { return p.local }, func(p *xdsAdsPair) *xdsAds { return p.other }},
+					{"create other", create("other"), func(p *xdsAdsPair) *xdsAds { return p.other }, func(p *xdsAdsPair) *xdsAds { return p.local }},
+					{"edit", edit, func(p *xdsAdsPair) *xdsAds { return p.local }, func(p *xdsAdsPair) *xdsAds { return p.other }},
+					// The deleted rule's hosts are unknown, so other waypoints may be pushed.
+					{"delete", remove, func(p *xdsAdsPair) *xdsAds { return p.local }, nil},
+				}
+				for _, step := range steps {
+					step.change()
+					step.pushed(ads).ExpectResponse(t)
+					if step.unpushed != nil {
+						step.unpushed(ads).ExpectNoResponse(t)
+					}
+				}
+			})
+			t.Run("unfiltered", func(t *testing.T) {
+				test.SetForTest(t, &features.FilterWaypointConfig, false)
+				d, ads := setup(t)
+				if _, err := d.Store().Create(rule(kind, "default")); err != nil {
+					t.Fatal(err)
+				}
+				ads.local.ExpectResponse(t)
+				ads.other.ExpectResponse(t)
+			})
+		})
+	}
+}
+
+type (
+	xdsAds     = pilotxds.AdsTest
+	xdsAdsPair struct{ local, other *xdsAds }
+)
 
 // TestWaypointDeltaClustersRouteToNonWaypointService verifies that a VirtualService-only delta push
 // adds the waypoint's outbound cluster for a backend that a new route references, and removes it

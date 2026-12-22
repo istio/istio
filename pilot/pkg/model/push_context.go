@@ -115,6 +115,9 @@ type virtualServiceIndex struct {
 	referencedDestinations map[string]sets.String
 	// Wildcard keys of referencedDestinations, which match more than their own name.
 	referencedWildcards []string
+
+	// hosts holds the hosts of every virtual service.
+	hosts map[types.NamespacedName][]host.Name
 }
 
 func newVirtualServiceIndex() virtualServiceIndex {
@@ -139,6 +142,8 @@ type destinationRuleIndex struct {
 	rootNamespaceLocal  *consolidatedDestRules
 	// passthroughHosts are the hosts of dest rules whose traffic policy, or a subset's, uses a PASSTHROUGH load balancer.
 	passthroughHosts []host.Name
+	// hosts holds the resolved host of every dest rule.
+	hosts map[types.NamespacedName]host.Name
 }
 
 func newDestinationRuleIndex() destinationRuleIndex {
@@ -225,6 +230,8 @@ type PushContext struct {
 
 	// virtualServiceIndex is the index of virtual services by various fields.
 	virtualServiceIndex virtualServiceIndex
+
+	waypointIdx waypointIndex
 
 	// destinationRuleIndex is the index of destination rules by various fields.
 	destinationRuleIndex destinationRuleIndex
@@ -1094,6 +1101,21 @@ func (ps *PushContext) servicesExportedToNamespace(ns string) []*Service {
 	return out
 }
 
+// RuleHosts returns the resolved hosts of a DestinationRule or VirtualService as of this push. It reports false for
+// a rule this push does not hold, such as a deleted one.
+func (ps *PushContext) RuleHosts(k kind.Kind, name, namespace string) ([]host.Name, bool) {
+	key := types.NamespacedName{Name: name, Namespace: namespace}
+	switch k {
+	case kind.DestinationRule:
+		h, f := ps.destinationRuleIndex.hosts[key]
+		return []host.Name{h}, f
+	case kind.VirtualService:
+		h, f := ps.virtualServiceIndex.hosts[key]
+		return h, f
+	}
+	return nil, false
+}
+
 // ServicesExportedToNamespace returns all services visible to the given namespace. Unlike
 // SidecarScope.Services, services that share a hostname (for example a ServiceEntry with
 // multiple addresses) are not merged.
@@ -1281,7 +1303,7 @@ func (ps *PushContext) gatewayScope(proxy *Proxy) *SidecarScope {
 	base, found := scopes[baseKey]
 	if !found {
 		if baseKey.Waypoint != "" {
-			base = waypointScopeForServices(ps, proxy.ConfigNamespace, attached)
+			base = waypointScopeForServices(ps, proxy.ConfigNamespace, attached, true)
 		} else if proxy.Type == Waypoint {
 			base = DefaultSidecarScopeForWaypoint(ps, proxy.ConfigNamespace)
 		} else {
@@ -1330,13 +1352,7 @@ func (ps *PushContext) waypointScopeServices(proxy *Proxy) (string, []*Service) 
 	wantedNamespaced, hosts := ps.extraServicesForProxy(proxy, ps.EnvoyFilters(proxy), attached)
 	wanted.Merge(hosts)
 
-	var out []*Service
-	for _, s := range ps.servicesExportedToNamespace(proxy.ConfigNamespace) {
-		if wanted.Contains(s.Hostname.String()) ||
-			wantedNamespaced.Contains(NamespacedHostname{Hostname: s.Hostname, Namespace: s.Attributes.Namespace}) {
-			out = append(out, s)
-		}
-	}
+	out := ps.servicesExportedToNamespaceByHostname(proxy.ConfigNamespace, wanted, wantedNamespaced)
 	return waypointScopeID(out), out
 }
 
@@ -1893,6 +1909,7 @@ func (ps *PushContext) initVirtualServices(env *Environment) {
 	ps.virtualServiceIndex.publicByGateway = map[string][]*config.Config{}
 	ps.virtualServiceIndex.referencedDestinations = map[string]sets.String{}
 	ps.virtualServiceIndex.referencedWildcards = nil
+	ps.virtualServiceIndex.hosts = map[types.NamespacedName][]host.Name{}
 
 	if features.FilterGatewayClusterConfig {
 		ps.virtualServiceIndex.destinationsByGateway = make(map[string]sets.String)
@@ -1905,6 +1922,7 @@ func (ps *PushContext) initVirtualServices(env *Environment) {
 	for _, virtualService := range vservices {
 		ns := virtualService.Namespace
 		rule := virtualService.Spec.(*networking.VirtualService)
+		ps.virtualServiceIndex.hosts[virtualService.NamespacedName()] = slices.Map(rule.Hosts, func(h string) host.Name { return host.Name(h) })
 		gwNames := getGatewayNames(rule)
 		exportToSet := ps.exportToDefaults.virtualService
 		if len(virtualService.ExportTo) > 0 {
@@ -2287,11 +2305,13 @@ func (ps *PushContext) setDestinationRules(configs []config.Config) {
 	exportedDestRulesByNamespace := make(map[string]*consolidatedDestRules)
 	rootNamespaceLocalDestRules := newConsolidatedDestRules()
 	var passthroughHosts []host.Name
+	hosts := make(map[types.NamespacedName]host.Name, len(configs))
 
 	for i := range configs {
 		rule := configs[i].Spec.(*networking.DestinationRule)
 
 		rule.Host = string(ResolveShortnameToFQDN(rule.Host, configs[i].Meta))
+		hosts[configs[i].NamespacedName()] = host.Name(rule.Host)
 		if hasPassthroughLoadBalancer(rule) {
 			passthroughHosts = append(passthroughHosts, host.Name(rule.Host))
 		}
@@ -2348,6 +2368,7 @@ func (ps *PushContext) setDestinationRules(configs []config.Config) {
 	ps.destinationRuleIndex.exportedByNamespace = exportedDestRulesByNamespace
 	ps.destinationRuleIndex.rootNamespaceLocal = rootNamespaceLocalDestRules
 	ps.destinationRuleIndex.passthroughHosts = passthroughHosts
+	ps.destinationRuleIndex.hosts = hosts
 }
 
 // hasPassthroughLoadBalancer mirrors the traffic policies cluster building passes to BestEffortInferServiceMTLSMode.
