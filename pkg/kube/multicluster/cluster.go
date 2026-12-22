@@ -296,7 +296,7 @@ func (c *Cluster) GetStop() <-chan struct{} {
 	return c.stop
 }
 
-type SyncStatusCallback func(cluster.ID, string)
+type SyncStatusCallback func(*Cluster, string)
 
 type ACTION int
 
@@ -601,7 +601,7 @@ func (c *Cluster) SyncStatus() string {
 
 func (c *Cluster) reportStatus(status string) {
 	if c.syncStatusCallback != nil {
-		c.syncStatusCallback(c.ID, status)
+		c.syncStatusCallback(c, status)
 	}
 }
 

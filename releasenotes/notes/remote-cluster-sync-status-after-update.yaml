@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: telemetry
+releaseNotes:
+  - |
+    **Fixed** `istiod_remote_cluster_sync_status` reporting `closed` or `timeout` for a synced remote cluster after its remote secret's kubeconfig was updated.
