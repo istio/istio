@@ -2908,8 +2908,8 @@ func TestBuildDeltaHTTPRoutesGateway(t *testing.T) {
 		for _, r := range routes {
 			got.Insert(r.Name)
 		}
-		if !got.Equals(sets.New("http.80", "http.9090")) {
-			t.Fatalf("got routes %v, want [http.80 http.9090]", got)
+		if !got.Equals(sets.New("http.80")) {
+			t.Fatalf("got routes %v, want [http.80]", got)
 		}
 	})
 

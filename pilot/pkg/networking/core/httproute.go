@@ -104,6 +104,23 @@ func (configgen *ConfigGeneratorImpl) BuildHTTPRoutes(
 				routeConfigurations = append(routeConfigurations, resource)
 			}
 		}
+		// A config push may request RDS resources for a listener that is draining. In this case,
+		// omit the stale resource and leave Envoy's last valid configuration in place. However,
+		// a fresh request after reconnect must receive a response; otherwise Envoy has no nonce to
+		// acknowledge and can get stuck waiting forever. There is no old configuration to preserve
+		// in that case, so explicitly respond with empty routes.
+		if len(routeConfigurations) == 0 && req.IsRequest() {
+			for _, routeName := range routeNames {
+				routeConfigurations = append(routeConfigurations, &discovery.Resource{
+					Name: routeName,
+					Resource: protoconv.MessageToAny(&route.RouteConfiguration{
+						Name:             routeName,
+						VirtualHosts:     []*route.VirtualHost{},
+						ValidateClusters: proto.BoolFalse,
+					}),
+				})
+			}
+		}
 	}
 	if !features.EnableRDSCaching {
 		return routeConfigurations, model.DefaultXdsLogDetails
@@ -269,8 +286,8 @@ func affectedGatewayRouteNames(node *model.Proxy, cfgs sets.Set[model.ConfigKey]
 		if !ok {
 			// The gateway(s) that used to serve this route may have just been removed or
 			// retargeted; we have no history to bound the impact (PrevMergedGateway does not
-			// track ServersByRouteName), so conservatively rebuild it. This matches
-			// buildGatewayHTTPRouteConfig's own fallback to an empty route in this situation.
+			// track ServersByRouteName), so conservatively rebuild it. The route generator skips
+			// stale route names, preserving Envoy's last valid routes while the listener drains.
 			affected.Insert(routeName)
 			continue
 		}

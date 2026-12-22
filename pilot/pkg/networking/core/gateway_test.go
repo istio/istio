@@ -3014,6 +3014,78 @@ func TestGatewayHTTPRouteConfig(t *testing.T) {
 	}
 }
 
+func TestGatewayMissingRDSHandlesDrainAndReconnect(t *testing.T) {
+	const (
+		oldRouteName = "https.443.https.old-gateway.default"
+		newRouteName = "https.443.https.new-gateway.default"
+	)
+
+	newGateway := config.Config{
+		Meta: config.Meta{Name: "new-gateway", Namespace: "default", GroupVersionKind: gvk.Gateway},
+		Spec: &networking.Gateway{
+			Selector: map[string]string{"istio": "ingressgateway"},
+			Servers: []*networking.Server{{
+				Hosts: []string{"example.org"},
+				Port:  &networking.Port{Name: "https", Number: 443, Protocol: "HTTPS"},
+				Tls:   &networking.ServerTLSSettings{Mode: networking.ServerTLSSettings_SIMPLE},
+			}},
+		},
+	}
+	virtualService := config.Config{
+		Meta: config.Meta{Name: "route", Namespace: "default", GroupVersionKind: gvk.VirtualService},
+		Spec: &networking.VirtualService{
+			Hosts:    []string{"example.org"},
+			Gateways: []string{"old-gateway", "new-gateway"},
+			Http: []*networking.HTTPRoute{{
+				Route: []*networking.HTTPRouteDestination{{
+					Destination: &networking.Destination{Host: "example.org", Port: &networking.PortSelector{Number: 80}},
+				}},
+			}},
+		},
+	}
+	cg := NewConfigGenTest(t, TestOptions{
+		Configs: []config.Config{newGateway, virtualService},
+		Services: []*pilot_model.Service{{
+			Hostname:   "example.org",
+			Attributes: pilot_model.ServiceAttributes{Namespace: "default"},
+			Ports:      []*pilot_model.Port{{Name: "http", Protocol: "HTTP", Port: 80}},
+		}},
+	})
+
+	// The old filter chain still subscribes to oldRouteName while it drains. The new server
+	// owns the SNI and has a distinct RDS name because the VirtualService binds both Gateways.
+	routes, _ := cg.ConfigGen.BuildHTTPRoutes(cg.SetupProxy(&proxyGateway), &pilot_model.PushRequest{
+		Push:   cg.PushContext(),
+		Reason: pilot_model.NewReasonStats(pilot_model.ConfigUpdate),
+	}, []string{oldRouteName, newRouteName})
+
+	got := sets.New[string]()
+	for _, route := range routes {
+		got.Insert(route.Name)
+	}
+	if !got.Equals(sets.New(newRouteName)) {
+		t.Fatalf("got RDS resources %v, want only %q; sending an empty old route causes draining connections to return 404", got, newRouteName)
+	}
+
+	// If Envoy reconnects after the Gateway was removed, it has no prior RDS response or nonce.
+	// Respond with an explicit empty resource rather than skipping the request and leaving Envoy
+	// stuck waiting forever.
+	routes, _ = cg.ConfigGen.BuildHTTPRoutes(cg.SetupProxy(&proxyGateway), &pilot_model.PushRequest{
+		Push:   cg.PushContext(),
+		Reason: pilot_model.NewReasonStats(pilot_model.ProxyRequest),
+	}, []string{oldRouteName})
+	if len(routes) != 1 || routes[0].Name != oldRouteName {
+		t.Fatalf("got RDS resources %v, want an empty response for %q after reconnect", routes, oldRouteName)
+	}
+	emptyRoute := &route.RouteConfiguration{}
+	if err := routes[0].Resource.UnmarshalTo(emptyRoute); err != nil {
+		t.Fatalf("unmarshal reconnect route: %v", err)
+	}
+	if len(emptyRoute.VirtualHosts) != 0 {
+		t.Fatalf("got %d virtual hosts after reconnect, want an empty route configuration", len(emptyRoute.VirtualHosts))
+	}
+}
+
 func TestBuildGatewayListeners(t *testing.T) {
 	cases := []struct {
 		name              string
