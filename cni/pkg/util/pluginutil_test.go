@@ -15,11 +15,14 @@
 package util
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"istio.io/istio/pkg/test/util/assert"
+	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/tests/util/leak"
 )
 
@@ -27,26 +30,24 @@ func TestMain(m *testing.M) {
 	leak.CheckMain(m)
 }
 
-func TestWatcherCloseReleasesGoroutine(t *testing.T) {
+func TestWatcher(t *testing.T) {
 	dir := t.TempDir()
 	w, err := CreateFileWatcher(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	assert.NoError(t, err)
+	t.Cleanup(w.Close)
 	write := func(name string) {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
 	}
-	write("read")
-	select {
-	case <-w.Events:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no event delivered")
-	}
-	// Nobody reads any further, so the watcher goroutine blocks sending the next event.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	write("waited")
+	assert.NoError(t, w.Wait(ctx))
+
+	// Close with an event nobody reads
 	write("unread")
-	time.Sleep(100 * time.Millisecond)
 	w.Close()
 	w.Close()
+	// A queued event may still be delivered before the closed channel is seen
+	retry.UntilOrFail(t, func() bool { return w.Wait(ctx) == errWatcherClosed }, retry.Timeout(5*time.Second))
 }

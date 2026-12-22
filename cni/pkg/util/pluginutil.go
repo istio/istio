@@ -17,9 +17,9 @@ package util
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"sync"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -27,32 +27,37 @@ import (
 	"istio.io/istio/pkg/log"
 )
 
+var errWatcherClosed = errors.New("file watcher closed")
+
 type Watcher struct {
 	watcher *fsnotify.Watcher
-	Events  chan struct{}
-	Errors  chan error
-
-	done      chan struct{}
-	closeOnce sync.Once
 }
 
 // Waits until a file is modified (returns nil), the context is cancelled (returns context error), or returns error
 func (w *Watcher) Wait(ctx context.Context) error {
-	select {
-	case <-w.Events:
-		return nil
-	case err := <-w.Errors:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		select {
+		case event, ok := <-w.watcher.Events:
+			if !ok {
+				return errWatcherClosed
+			}
+			if event.Has(fsnotify.Create | fsnotify.Write | fsnotify.Remove) {
+				log.Infof("file modified: %v", event.Name)
+				return nil
+			}
+		case err, ok := <-w.watcher.Errors:
+			if !ok {
+				return errWatcherClosed
+			}
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
 func (w *Watcher) Close() {
-	w.closeOnce.Do(func() {
-		close(w.done)
-		_ = w.watcher.Close()
-	})
+	_ = w.watcher.Close()
 }
 
 // Creates a file watcher that watches for any changes to the directory
@@ -61,8 +66,6 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("watcher create: %v", err)
 	}
-
-	fileModified, errChan := make(chan struct{}), make(chan error)
 
 	for _, path := range paths {
 		if !file.Exists(path) {
@@ -76,44 +79,8 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 			return nil, err
 		}
 	}
-	// Started only once nothing can fail, as no caller could stop it otherwise.
-	done := make(chan struct{})
-	go watchFiles(watcher, fileModified, errChan, done)
 
-	return &Watcher{
-		watcher: watcher,
-		Events:  fileModified,
-		Errors:  errChan,
-		done:    done,
-	}, nil
-}
-
-func watchFiles(watcher *fsnotify.Watcher, fileModified chan struct{}, errChan chan error, done <-chan struct{}) {
-	for {
-		select {
-		case event, ok := <-watcher.Events:
-			if !ok {
-				return
-			}
-			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove) != 0 {
-				log.Infof("file modified: %v", event.Name)
-				select {
-				case fileModified <- struct{}{}:
-				case <-done:
-					return
-				}
-			}
-		case err, ok := <-watcher.Errors:
-			if !ok {
-				return
-			}
-			select {
-			case errChan <- err:
-			case <-done:
-				return
-			}
-		}
-	}
+	return &Watcher{watcher: watcher}, nil
 }
 
 // Read CNI config from file and return the unmarshalled JSON as a map
