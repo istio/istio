@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: extensibility
+issue:
+- 63373
+releaseNotes:
+- |
+  **Fixed** the validation webhook and `istioctl validate` silently dropping all but one filter when a `TrafficExtension` sets multiple of `wasm`, `lua` or `dynamicModule`. Such specs are now rejected.
