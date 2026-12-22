@@ -185,17 +185,17 @@
 <path fill="none" stroke="#000000" d="M764.0123,-401.6221C808.1344,-396.691 864.6277,-390.3772 901.4417,-386.2628"/>
 <polygon fill="#000000" stroke="#000000" points="902.1882,-389.7012 911.7375,-385.1121 901.4106,-382.7445 902.1882,-389.7012"/>
 </g>
-<!-- istiod18 -->
+<!-- istiod131 -->
 <g id="node9" class="node">
-<title>istiod18</title>
+<title>istiod131</title>
 <ellipse fill="#ffffff" stroke="#ffffff" cx="1163.9275" cy="-571" rx="92.1378" ry="18"/>
-<text text-anchor="middle" x="1163.9275" y="-566.8" font-family="Arial" font-size="14.00" fill="#000000">Istio 1.18.5 Control</text>
+<text text-anchor="middle" x="1163.9275" y="-566.8" font-family="Arial" font-size="14.00" fill="#000000">Istio 1.31.6 Control</text>
 </g>
-<!-- istiod19 -->
+<!-- istiod132 -->
 <g id="node10" class="node">
-<title>istiod19</title>
+<title>istiod132</title>
 <ellipse fill="#ffffff" stroke="#ffffff" cx="1163.9275" cy="-625" rx="92.1378" ry="18"/>
-<text text-anchor="middle" x="1163.9275" y="-620.8" font-family="Arial" font-size="14.00" fill="#000000">Istio 1.19.3 Control</text>
+<text text-anchor="middle" x="1163.9275" y="-620.8" font-family="Arial" font-size="14.00" fill="#000000">Istio 1.32.2 Control</text>
 </g>
 <!-- ztunnelds -->
 <g id="node11" class="node">
@@ -219,19 +219,19 @@
 <g id="node14" class="node">
 <title>tagdef</title>
 <ellipse fill="#ffffff" stroke="#ffffff" cx="1163.9275" cy="-301" rx="91.636" ry="18"/>
-<text text-anchor="middle" x="1163.9275" y="-296.8" font-family="Arial" font-size="14.00" fill="#000000">tag default-&gt;1.18.5</text>
+<text text-anchor="middle" x="1163.9275" y="-296.8" font-family="Arial" font-size="14.00" fill="#000000">tag default-&gt;1.31.6</text>
 </g>
 <!-- tagrap -->
 <g id="node15" class="node">
 <title>tagrap</title>
 <ellipse fill="#ffffff" stroke="#ffffff" cx="1163.9275" cy="-409" rx="84.0945" ry="18"/>
-<text text-anchor="middle" x="1163.9275" y="-404.8" font-family="Arial" font-size="14.00" fill="#000000">tag rapid-&gt;1.19.3</text>
+<text text-anchor="middle" x="1163.9275" y="-404.8" font-family="Arial" font-size="14.00" fill="#000000">tag rapid-&gt;1.32.2</text>
 </g>
 <!-- tagsta -->
 <g id="node16" class="node">
 <title>tagsta</title>
 <ellipse fill="#ffffff" stroke="#ffffff" cx="1163.9275" cy="-355" rx="88.6888" ry="18"/>
-<text text-anchor="middle" x="1163.9275" y="-350.8" font-family="Arial" font-size="14.00" fill="#000000">tag stable-&gt;1.18.5</text>
+<text text-anchor="middle" x="1163.9275" y="-350.8" font-family="Arial" font-size="14.00" fill="#000000">tag stable-&gt;1.31.6</text>
 </g>
 <!-- appcontents -->
 <g id="node17" class="node">
@@ -287,15 +287,15 @@
 <path fill="none" stroke="#000000" d="M981.7805,-517C1018.483,-517 1071.8266,-517 1111.3079,-517"/>
 <polygon fill="#000000" stroke="#000000" points="1111.5385,-520.5001 1121.5384,-517 1111.5384,-513.5001 1111.5385,-520.5001"/>
 </g>
-<!-- istiodchart&#45;&gt;istiod18 -->
+<!-- istiodchart&#45;&gt;istiod131 -->
 <g id="edge16" class="edge">
-<title>istiodchart-&gt;istiod18</title>
+<title>istiodchart-&gt;istiod131</title>
 <path fill="none" stroke="#000000" d="M973.1697,-571C996.6632,-571 1029.3994,-571 1061.1283,-571"/>
 <polygon fill="#000000" stroke="#000000" points="1061.3815,-574.5001 1071.3815,-571 1061.3815,-567.5001 1061.3815,-574.5001"/>
 </g>
-<!-- istiodchart&#45;&gt;istiod19 -->
+<!-- istiodchart&#45;&gt;istiod132 -->
 <g id="edge17" class="edge">
-<title>istiodchart-&gt;istiod19</title>
+<title>istiodchart-&gt;istiod132</title>
 <path fill="none" stroke="#000000" d="M967.5888,-580.9932C983.7127,-586.5063 1004.4405,-593.1889 1023.2093,-598 1042.6896,-602.9935 1063.8993,-607.5258 1083.8036,-611.3901"/>
 <polygon fill="#000000" stroke="#000000" points="1083.2869,-614.8545 1093.7656,-613.2905 1084.5987,-607.9785 1083.2869,-614.8545"/>
 </g>

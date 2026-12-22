@@ -18,17 +18,10 @@ spec:
       - CreateNamespace=true
   sources:
     - repoURL: 'https://istio-release.storage.googleapis.com/charts'
-      targetRevision: 1.18.5
+      targetRevision: 1.31.6
       helm:
         valuesObject:
-          revision: rapid
-          # Charts older than 1.21 do not support "profile: ambient", so set the ambient values here.
-          cni:
-            cniBinDir: "/home/kubernetes/bin"
-            logLevel: info
-            privileged: true
-            ambient:
-              enabled: true
-            excludeNamespaces:
-              - kube-system
+          profile: ambient
+          revision: 1-31-6
+          cniBinDir: "/home/kubernetes/bin"
       chart: cni

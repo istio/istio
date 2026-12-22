@@ -9,11 +9,15 @@ spec:
   project: default
   source:
     repoURL: 'https://istio-release.storage.googleapis.com/charts'
-    targetRevision: 1.18.5
+    targetRevision: 1.31.6
     chart: ztunnel
     helm:
       valuesObject:
-        revision: rapid
+        # ztunnel connects to istiod-<revision>, so this must be a real revision and not a tag.
+        revision: 1-31-6
+        # GKE only allows the system-node-critical priority class in namespaces with a matching quota.
+        resourceQuotas:
+          enabled: true
   destination:
     name: ambient-cluster
     namespace: istio-system

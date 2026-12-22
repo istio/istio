@@ -6,10 +6,10 @@ spec:
   generators:
   - list:
       elements:
-      - version: 1.18.5
-        revision: 1-18-5
-      - version: 1.19.3
-        revision: 1-19-3
+      - version: 1.31.6
+        revision: 1-31-6
+      - version: 1.32.2
+        revision: 1-32-2
   template:
     metadata:
       name: 'istio-control-{{revision}}'
@@ -20,22 +20,8 @@ spec:
         targetRevision: '{{version}}'
         helm:
           valuesObject:
+            profile: ambient
             revision: '{{revision}}'
-            # Charts older than 1.21 do not support "profile: ambient", so set the ambient values here.
-            pilot:
-              env:
-                VERIFY_CERTIFICATE_AT_CLIENT: "true"
-                ENABLE_AUTO_SNI: "true"
-                PILOT_ENABLE_HBONE: "true"
-                CA_TRUSTED_NODE_ACCOUNTS: "istio-system/ztunnel,kube-system/ztunnel"
-                PILOT_ENABLE_AMBIENT_CONTROLLERS: "true"
-            meshConfig:
-              defaultConfig:
-                proxyMetadata:
-                  ISTIO_META_ENABLE_HBONE: "true"
-            istio_cni:
-              enabled: true
-              chained: true
         chart: istiod
       destination:
         name: ambient-cluster
