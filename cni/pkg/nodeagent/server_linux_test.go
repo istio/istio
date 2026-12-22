@@ -876,10 +876,15 @@ func getFakeDP(fs *fakeServer, fakeClient kubernetes.Interface) *meshDataplane {
 }
 
 type statefulAddrSet struct {
-	entries map[netip.Addr]string
+	entries  map[netip.Addr]string
+	failAdds int
 }
 
 func (s *statefulAddrSet) AddIP(ip netip.Addr, _ uint8, comment string, _ bool) error {
+	if s.failAdds > 0 {
+		s.failAdds--
+		return errors.New("add failed")
+	}
 	s.entries[ip] = comment
 	return nil
 }
@@ -1021,5 +1026,31 @@ func TestMeshDataplaneRemovePodWithThreeHoldersOfOneIP(t *testing.T) {
 				assert.Equal(t, addrs.entries[ip], want)
 			}
 		})
+	}
+}
+
+func TestMeshDataplaneRemovePodRetriesRestoringSharedIPs(t *testing.T) {
+	test.SetForTest(t, &pconstants.HostNetNSPath, pconstants.SelfNetNSPath)
+
+	older := buildConvincingPod(false)
+	older.Name, older.UID = "older", "older-uid"
+	newer := buildConvincingPod(false)
+	newer.Name, newer.UID = "newer", "newer-uid"
+
+	addrs := &statefulAddrSet{entries: map[netip.Addr]string{}}
+	dp := getFakeDPWithAddressSet(&fakeServer{}, fake.NewClientset(), addrs)
+
+	sharedIPs := []netip.Addr{netip.MustParseAddr("2.2.2.2"), netip.MustParseAddr("3.3.3.3")}
+	_, err := dp.addPodToHostAddrSet(older, sharedIPs)
+	assert.NoError(t, err)
+	_, err = dp.addPodToHostAddrSet(newer, sharedIPs)
+	assert.NoError(t, err)
+
+	addrs.failAdds = 1
+	assert.Error(t, dp.removePodFromHostAddrSet(newer))
+	assert.NoError(t, dp.removePodFromHostAddrSet(newer))
+
+	for _, ip := range sharedIPs {
+		assert.Equal(t, addrs.entries[ip], "older-uid")
 	}
 }

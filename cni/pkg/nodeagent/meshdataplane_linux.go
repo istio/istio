@@ -40,6 +40,7 @@ type meshDataplane struct {
 
 	// hostAddrOwners tracks, per IP, the UIDs of enrolled pods that hold it (oldest first). Normally
 	// one, but a faulty IPAM can give two live pods the same IP; removing one must not drop the other's entry.
+	// Assumes every pod's removal is processed: a missed one lingers here until the agent restarts.
 	hostAddrOwnersMu sync.Mutex
 	hostAddrOwners   map[netip.Addr][]string
 
@@ -402,20 +403,20 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 		}
 		log.Debugf("removed pod from host addressSet by pod UID %s", podUID)
 
-		stillHeld := s.releaseHostAddrOwner(podUID)
-		for ip, owner := range stillHeld {
+		stillHeld, restoreErr := s.releaseHostAddrOwner(podUID, func(ip netip.Addr, owner string) error {
 			if err := s.hostAddrSet.AddIP(ip, uint8(unix.IPPROTO_TCP), owner, true); err != nil {
 				return err
 			}
 			log.Warnf("ip %s is still held by pod UID %s, kept in host addressSet", ip, owner)
-		}
+			return nil
+		})
 
 		// Clean up branch ENI rules if we added any. Use the cached info from
 		// the add path instead of re-detecting, since aws-vpc-cni may have
 		// already torn down its iif rules.
 		if EnableAWSBranchENIProbe {
 			for _, pip := range podIPs {
-				if _, held := stillHeld[pip]; held {
+				if stillHeld.Contains(pip) {
 					continue
 				}
 				if info := s.forgetBranchENIRoute(pip); info != nil {
@@ -423,7 +424,7 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 				}
 			}
 		}
-		return nil
+		return restoreErr
 	})
 }
 
@@ -444,11 +445,13 @@ func (s *meshDataplane) trackHostAddrOwner(ip netip.Addr, podUID string) bool {
 	return shared
 }
 
-// releaseHostAddrOwner drops podUID as a holder of every IP and returns, for IPs other pods still hold, the UID that should own the entry.
-func (s *meshDataplane) releaseHostAddrOwner(podUID string) map[netip.Addr]string {
+// releaseHostAddrOwner drops podUID as a holder of every IP, restoring the entry of IPs other pods still hold, and returns those IPs.
+// A failed restore keeps podUID as a holder of that IP so that a retry attempts it again.
+func (s *meshDataplane) releaseHostAddrOwner(podUID string, restore func(netip.Addr, string) error) (sets.Set[netip.Addr], error) {
 	s.hostAddrOwnersMu.Lock()
 	defer s.hostAddrOwnersMu.Unlock()
-	var stillHeld map[netip.Addr]string
+	stillHeld := sets.New[netip.Addr]()
+	var errs []error
 	for ip, uids := range s.hostAddrOwners {
 		i := slices.Index(uids, podUID)
 		if i < 0 {
@@ -458,14 +461,15 @@ func (s *meshDataplane) releaseHostAddrOwner(podUID string) map[netip.Addr]strin
 			delete(s.hostAddrOwners, ip)
 			continue
 		}
-		remaining := slices.Delete(uids, i)
-		s.hostAddrOwners[ip] = remaining
-		if stillHeld == nil {
-			stillHeld = map[netip.Addr]string{}
+		stillHeld.Insert(ip)
+		remaining := slices.Delete(slices.Clone(uids), i)
+		if err := restore(ip, remaining[len(remaining)-1]); err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		stillHeld[ip] = remaining[len(remaining)-1]
+		s.hostAddrOwners[ip] = remaining
 	}
-	return stillHeld
+	return stillHeld, errors.Join(errs...)
 }
 
 func pruneHostAddrSet(expected sets.Set[netip.Addr], hostsideProbeSet set.AddressSetManager) error {
