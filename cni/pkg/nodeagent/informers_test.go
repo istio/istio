@@ -1631,6 +1631,55 @@ func TestInformerEnrolledPodEnrollmentReconciledWhenContainerIDRemoved(t *testin
 	fs.AssertExpectations(t)
 }
 
+// The second half of a two-update recreate: the kubelet already reported the container
+// with no ID (the check run then found no namespace to compare against, see the previous
+// test), and now reports the replacement. With a restart on record this is a recreate,
+// not a first start, and the check must run again - this time against the new namespace.
+func TestInformerEnrolledPodEnrollmentReconciledWhenContainerIDReturnsAfterRestart(t *testing.T) {
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test",
+			Namespace:   "test",
+			Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+		},
+		Spec: corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{
+			PodIP: "11.1.1.12",
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", ContainerID: "cri-o://replacement", RestartCount: 1},
+			},
+		},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "test",
+			Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+	}
+
+	client := kube.NewFakeClient(ns, pod)
+	fs := &fakeServer{}
+	fs.On("ReconcileEnrollment", mock.Anything, mock.IsType([]*corev1.Pod{})).Once().Return(nil)
+
+	handlers := setupHandlersWithFakeDataplane(ctx, client, fs)
+
+	waitingOldPod := pod.DeepCopy()
+	waitingOldPod.Status.ContainerStatuses[0].ContainerID = ""
+
+	assert.NoError(t, handlers.reconcile(controllers.Event{
+		Event: controllers.EventUpdate,
+		Old:   waitingOldPod,
+		New:   pod,
+	}))
+
+	fs.AssertExpectations(t)
+}
+
 // The periodic enrollment check covers every enrolled pod on the node that should stay enrolled:
 // a pod opted out of the mesh may still carry the annotation right after its removal. A failed
 // check is left to the next one rather than retried by the queue.
