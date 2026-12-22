@@ -287,7 +287,7 @@ func TestDebounce(t *testing.T) {
 			name: "Should push synchronously after debounce",
 			test: func(updateCh chan *model.PushRequest, expect func(partial, full int32)) {
 				updateCh <- &model.PushRequest{Forced: true}
-				time.Sleep(opts.DebounceAfter + 10*time.Millisecond)
+				expect(0, 1)
 				updateCh <- &model.PushRequest{Forced: true}
 				expect(0, 2)
 			},
