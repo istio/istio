@@ -66,7 +66,7 @@ type LBSettings interface {
 	// ApplyToCluster configures the cluster's locality LB config (CommonLbConfig) and applies the
 	// locality/zone-aware priorities and weights to its load assignment for the calling proxy.
 	// isWaypoint indicates the proxy is a waypoint, where zone-aware LB is unsupported and falls
-	// back to locality LB. proxyID and enableSelfDiscovery are only used to warn when zone-aware
+	// back to locality LB. proxyID and enableSelfDiscovery are only used to log when zone-aware
 	// LB is configured without proxy self-discovery.
 	ApplyToCluster(
 		c *cluster.Cluster,
@@ -211,7 +211,8 @@ func (z ZoneAwareLBSettings) ApplyToCluster(
 		return
 	}
 	if !enableSelfDiscovery {
-		log.Warnf("Zone-aware load balancing is enabled for cluster %s, but proxy self-discovery is not enabled on %s", c.Name, proxyID)
+		// Debug level: this is reached each time such a cluster is built for such a proxy.
+		log.Debugf("Zone-aware load balancing is enabled for cluster %s, but proxy self-discovery is not enabled on %s", c.Name, proxyID)
 	}
 	c.CommonLbConfig.LocalityConfigSpecifier = &cluster.Cluster_CommonLbConfig_ZoneAwareLbConfig_{
 		ZoneAwareLbConfig: &cluster.Cluster_CommonLbConfig_ZoneAwareLbConfig{
