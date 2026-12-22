@@ -398,25 +398,27 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 
 	podIPs := util.GetPodIPsIfPresent(pod)
 	return util.RunAsHost(func() error {
-		if err := s.hostAddrSet.ClearEntriesWithComment(podUID); err != nil {
-			return err
-		}
-		log.Debugf("removed pod from host addressSet by pod UID %s", podUID)
-
-		stillHeld, restoreErr := s.releaseHostAddrOwner(podUID, func(ip netip.Addr, owner string) error {
+		// Hand shared entries to a surviving pod before clearing, so that it is never without one.
+		stillHeld := s.sharedHostAddrs(podUID)
+		for ip, owner := range stillHeld {
 			if err := s.hostAddrSet.AddIP(ip, uint8(unix.IPPROTO_TCP), owner, true); err != nil {
 				return err
 			}
 			log.Warnf("ip %s is still held by pod UID %s, kept in host addressSet", ip, owner)
-			return nil
-		})
+		}
+		if err := s.hostAddrSet.ClearEntriesWithComment(podUID); err != nil {
+			return err
+		}
+		log.Debugf("removed pod from host addressSet by pod UID %s", podUID)
+		// Only forget the pod once everything succeeded, so that a retry redoes it all.
+		s.forgetHostAddrOwner(podUID)
 
 		// Clean up branch ENI rules if we added any. Use the cached info from
 		// the add path instead of re-detecting, since aws-vpc-cni may have
 		// already torn down its iif rules.
 		if EnableAWSBranchENIProbe {
 			for _, pip := range podIPs {
-				if stillHeld.Contains(pip) {
+				if _, held := stillHeld[pip]; held {
 					continue
 				}
 				if info := s.forgetBranchENIRoute(pip); info != nil {
@@ -424,7 +426,7 @@ func (s *meshDataplane) removePodFromHostAddrSet(pod *corev1.Pod) error {
 				}
 			}
 		}
-		return restoreErr
+		return nil
 	})
 }
 
@@ -445,13 +447,28 @@ func (s *meshDataplane) trackHostAddrOwner(ip netip.Addr, podUID string) bool {
 	return shared
 }
 
-// releaseHostAddrOwner drops podUID as a holder of every IP, restoring the entry of IPs other pods still hold, and returns those IPs.
-// A failed restore keeps podUID as a holder of that IP so that a retry attempts it again.
-func (s *meshDataplane) releaseHostAddrOwner(podUID string, restore func(netip.Addr, string) error) (sets.Set[netip.Addr], error) {
+// sharedHostAddrs returns the IPs podUID shares with other pods, each with the UID that should own the entry next.
+func (s *meshDataplane) sharedHostAddrs(podUID string) map[netip.Addr]string {
 	s.hostAddrOwnersMu.Lock()
 	defer s.hostAddrOwnersMu.Unlock()
-	stillHeld := sets.New[netip.Addr]()
-	var errs []error
+	shared := map[netip.Addr]string{}
+	for ip, uids := range s.hostAddrOwners {
+		if len(uids) < 2 || !slices.Contains(uids, podUID) {
+			continue
+		}
+		for _, uid := range uids {
+			if uid != podUID {
+				shared[ip] = uid
+			}
+		}
+	}
+	return shared
+}
+
+// forgetHostAddrOwner drops podUID as a holder of every IP.
+func (s *meshDataplane) forgetHostAddrOwner(podUID string) {
+	s.hostAddrOwnersMu.Lock()
+	defer s.hostAddrOwnersMu.Unlock()
 	for ip, uids := range s.hostAddrOwners {
 		i := slices.Index(uids, podUID)
 		if i < 0 {
@@ -461,15 +478,8 @@ func (s *meshDataplane) releaseHostAddrOwner(podUID string, restore func(netip.A
 			delete(s.hostAddrOwners, ip)
 			continue
 		}
-		stillHeld.Insert(ip)
-		remaining := slices.Delete(slices.Clone(uids), i)
-		if err := restore(ip, remaining[len(remaining)-1]); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		s.hostAddrOwners[ip] = remaining
+		s.hostAddrOwners[ip] = slices.Delete(uids, i)
 	}
-	return stillHeld, errors.Join(errs...)
 }
 
 func pruneHostAddrSet(expected sets.Set[netip.Addr], hostsideProbeSet set.AddressSetManager) error {

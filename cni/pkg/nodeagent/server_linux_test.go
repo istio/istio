@@ -878,6 +878,7 @@ func getFakeDP(fs *fakeServer, fakeClient kubernetes.Interface) *meshDataplane {
 type statefulAddrSet struct {
 	entries  map[netip.Addr]string
 	failAdds int
+	cleared  []netip.Addr
 }
 
 func (s *statefulAddrSet) AddIP(ip netip.Addr, _ uint8, comment string, _ bool) error {
@@ -904,6 +905,7 @@ func (s *statefulAddrSet) DestroySet() error { return nil }
 func (s *statefulAddrSet) ClearEntriesWithComment(comment string) error {
 	for ip, c := range s.entries {
 		if c == comment {
+			s.cleared = append(s.cleared, ip)
 			delete(s.entries, ip)
 		}
 	}
@@ -1050,6 +1052,8 @@ func TestMeshDataplaneRemovePodRetriesRestoringSharedIPs(t *testing.T) {
 	assert.Error(t, dp.removePodFromHostAddrSet(newer))
 	assert.NoError(t, dp.removePodFromHostAddrSet(newer))
 
+	// the surviving pod's entries are never removed, even briefly
+	assert.Equal(t, len(addrs.cleared), 0)
 	for _, ip := range sharedIPs {
 		assert.Equal(t, addrs.entries[ip], "older-uid")
 	}
