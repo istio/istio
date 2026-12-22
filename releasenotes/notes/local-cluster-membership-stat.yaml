@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: networking
+releaseNotes:
+  - |
+    **Fixed** `local_cluster_rate_limit` on proxies that enable self-discovery (`ISTIO_META_ENABLE_SELF_DISCOVERY`)
+    silently keeping the limit per replica. Envoy divides the token bucket by the `local_cluster` membership gauge, but
+    the default stats matcher dropped it, so the gauge read 0 and the share stayed at 1. The stat
+    `cluster.local_cluster;.membership_total` is now always included when self-discovery is enabled.
