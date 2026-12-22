@@ -22,12 +22,13 @@ spec:
       helm:
         valuesObject:
           revision: rapid
+          # Charts older than 1.21 do not support "profile: ambient", so set the ambient values here.
           cni:
             cniBinDir: "/home/kubernetes/bin"
-        valueFiles:
-          - >-
-            $values/manifests/charts/istio-cni/ambient-values.yaml
+            logLevel: info
+            privileged: true
+            ambient:
+              enabled: true
+            excludeNamespaces:
+              - kube-system
       chart: cni
-    - repoURL: 'https://github.com/istio/istio.git'
-      targetRevision: HEAD
-      ref: values
