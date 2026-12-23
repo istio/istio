@@ -355,6 +355,10 @@ func NewFakeDiscoveryServer(t test.Failer, opts FakeOptions) *FakeDiscoveryServe
 			continue
 		}
 
+		if schema.GroupVersionKind() == gvk.InboundTrafficPolicy {
+			continue // The derived policy controller emits updates after namespace candidates are ready.
+		}
+
 		cg.Store().RegisterEventHandler(schema.GroupVersionKind(), configHandler)
 	}
 	for _, registry := range registries {

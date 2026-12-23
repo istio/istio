@@ -283,8 +283,13 @@ type ForwardEchoRequest struct {
 	TlsMinVersion string `protobuf:"bytes,28,opt,name=tls_min_version,json=tlsMinVersion,proto3" json:"tls_min_version,omitempty"`
 	// TLS curve preferences. Valid values: "P-256", "P-384", "P-521", "X25519", "X25519MLKEM768"
 	TlsCurvePreferences []string `protobuf:"bytes,29,rep,name=tls_curve_preferences,json=tlsCurvePreferences,proto3" json:"tls_curve_preferences,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Return the complete HTTP response body as a base64 field instead of text lines.
+	ResponseBodyBase64 bool `protobuf:"varint,30,opt,name=response_body_base64,json=responseBodyBase64,proto3" json:"response_body_base64,omitempty"`
+	// Disable automatic Accept-Encoding negotiation and response decompression.
+	// Explicit Accept-Encoding headers are still sent unchanged.
+	DisableCompression bool `protobuf:"varint,31,opt,name=disable_compression,json=disableCompression,proto3" json:"disable_compression,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ForwardEchoRequest) Reset() {
@@ -520,6 +525,20 @@ func (x *ForwardEchoRequest) GetTlsCurvePreferences() []string {
 	return nil
 }
 
+func (x *ForwardEchoRequest) GetResponseBodyBase64() bool {
+	if x != nil {
+		return x.ResponseBodyBase64
+	}
+	return false
+}
+
+func (x *ForwardEchoRequest) GetDisableCompression() bool {
+	if x != nil {
+		return x.DisableCompression
+	}
+	return false
+}
+
 type HBONE struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Address string                 `protobuf:"bytes,9,opt,name=address,proto3" json:"address,omitempty"`
@@ -732,7 +751,7 @@ const file_test_echo_proto_echo_proto_rawDesc = "" +
 	"\amessage\x18\x01 \x01(\tR\amessage\"0\n" +
 	"\x06Header\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\xa0\b\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\x83\t\n" +
 	"\x12ForwardEchoRequest\x12\x14\n" +
 	"\x05count\x18\x01 \x01(\x05R\x05count\x12\x10\n" +
 	"\x03qps\x18\x02 \x01(\x05R\x03qps\x12%\n" +
@@ -767,7 +786,9 @@ const file_test_echo_proto_echo_proto_rawDesc = "" +
 	"\fdouble_hbone\x18\x1b \x01(\v2\f.proto.HBONER\vdoubleHbone\x12L\n" +
 	"\x14proxyProtocolVersion\x18\x19 \x01(\x0e2\x18.proto.ProxyProtoVersionR\x14proxyProtocolVersion\x12&\n" +
 	"\x0ftls_min_version\x18\x1c \x01(\tR\rtlsMinVersion\x122\n" +
-	"\x15tls_curve_preferences\x18\x1d \x03(\tR\x13tlsCurvePreferences\"\x8e\x02\n" +
+	"\x15tls_curve_preferences\x18\x1d \x03(\tR\x13tlsCurvePreferences\x120\n" +
+	"\x14response_body_base64\x18\x1e \x01(\bR\x12responseBodyBase64\x12/\n" +
+	"\x13disable_compression\x18\x1f \x01(\bR\x12disableCompression\"\x8e\x02\n" +
 	"\x05HBONE\x12\x18\n" +
 	"\aaddress\x18\t \x01(\tR\aaddress\x12'\n" +
 	"\aheaders\x18\x01 \x03(\v2\r.proto.HeaderR\aheaders\x12\x12\n" +

@@ -258,6 +258,9 @@ type PushContext struct {
 	// are no authorization policies in the cluster.
 	AuthzPolicies *AuthorizationPolicies `json:"-"`
 
+	// InboundTrafficPolicies stores the existing InboundTrafficPolicy resources for the cluster.
+	InboundTrafficPolicies *InboundTrafficPolicies `json:"-"`
+
 	// Telemetry stores the existing Telemetry resources for the cluster.
 	Telemetry *Telemetries `json:"-"`
 
@@ -1516,6 +1519,7 @@ func (ps *PushContext) createNewContext(env *Environment) {
 
 	ps.initAuthorizationPolicies(env)
 	ps.initTelemetry(env)
+	ps.initInboundTrafficPolicies(env)
 	ps.initProxyConfigs(env)
 	ps.initTrafficExtensions(env)
 	ps.initEnvoyFilters(env, nil, nil)
@@ -1623,6 +1627,8 @@ func (ps *PushContext) updateContext(
 	} else {
 		ps.Telemetry = oldPushContext.Telemetry
 	}
+
+	ps.initInboundTrafficPolicies(env)
 
 	if proxyConfigsChanged {
 		ps.initProxyConfigs(env)
@@ -2392,6 +2398,10 @@ func (ps *PushContext) HasPassthroughDestinationRule(hostname host.Name) bool {
 // pre computes all AuthorizationPolicies per namespace
 func (ps *PushContext) initAuthorizationPolicies(env *Environment) {
 	ps.AuthzPolicies = GetAuthorizationPolicies(env)
+}
+
+func (ps *PushContext) initInboundTrafficPolicies(env *Environment) {
+	ps.InboundTrafficPolicies = env.InboundTrafficPolicyController.Snapshot(ps.Mesh.GetRootNamespace())
 }
 
 func (ps *PushContext) initTelemetry(env *Environment) {

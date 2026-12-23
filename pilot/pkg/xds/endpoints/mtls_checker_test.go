@@ -62,8 +62,11 @@ func newMtlsTestPush(t testing.TB, policies int) *model.PushContext {
 		KrtDebugger: krt.GlobalDebugHandler,
 		XDSUpdater:  model.NewEndpointIndexUpdater(env.EndpointIndex),
 	}, env.Watcher)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(store, model.InboundTrafficPolicyControllerOptions{})
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("vs", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("itp", stop, env.InboundTrafficPolicyController.HasSynced)
 	env.Init()
 	push := model.NewPushContext()
 	push.InitContext(env, nil, &model.PushRequest{Forced: true})

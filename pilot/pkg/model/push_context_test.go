@@ -1547,6 +1547,9 @@ func TestServiceIndex(t *testing.T) {
 	)
 	go configController.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(configController, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, configController.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
 	env.Init()
@@ -1633,6 +1636,9 @@ func TestServiceIndexDefaultServiceExportTo(t *testing.T) {
 	)
 	go configController.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(configController, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, configController.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
 	env.Init()
@@ -2294,6 +2300,9 @@ func TestInitPushContext(t *testing.T) {
 	stop := test.NewStop(t)
 	go controller.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(controller, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, controller.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
 
@@ -2368,7 +2377,7 @@ func TestInitPushContext(t *testing.T) {
 		cmp.AllowUnexported(PushContext{}, exportToDefaults{}, serviceIndex{}, virtualServiceIndex{},
 			destinationRuleIndex{}, gatewayIndex{}, consolidatedDestRules{}, IstioEgressListenerWrapper{}, SidecarScope{},
 			AuthenticationPolicies{}, AuthorizationPolicies{}, NetworkManager{}, sidecarIndex{}, Telemetries{}, ProxyConfigs{}, ConsolidatedDestRule{},
-			ClusterLocalHosts{}),
+			ClusterLocalHosts{}, InboundTrafficPolicies{}),
 		// These are not feasible/worth comparing
 		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}),
 		cmpopts.IgnoreUnexported(IstioEndpoint{}),
@@ -2550,8 +2559,12 @@ func TestGatewaySpecificSidecarScopeReuse(t *testing.T) {
 			current := NewPushContext()
 			current.Mesh = old.Mesh
 			store := NewFakeStore()
-			go store.Run(test.NewStop(t))
-			current.updateContext(&Environment{ConfigStore: store}, old, &PushRequest{
+			stop := test.NewStop(t)
+			controller := NewInboundTrafficPolicyController(store, InboundTrafficPolicyControllerOptions{})
+			go store.Run(stop)
+			go controller.Run(stop)
+			kube.WaitForCacheSync("test", stop, store.HasSynced, controller.HasSynced)
+			current.updateContext(&Environment{ConfigStore: store, InboundTrafficPolicyController: controller}, old, &PushRequest{
 				ConfigsUpdated: sets.New(ConfigKey{Kind: tt.changedKind, Name: "a", Namespace: "gateways"}),
 			})
 			assert.Equal(t, current.sidecarIndex.sidecarsForGatewaysByGatewayScope[routerBaseKey] == routerBase, !tt.rebuilt)
@@ -2583,6 +2596,9 @@ func TestIncrementalSidecarScopeUpdate(t *testing.T) {
 	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
 	go store.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(store, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
 
 	sc := func(ns, name string, selector map[string]string, hosts ...string) config.Config {
@@ -2724,6 +2740,9 @@ func BenchmarkInitContextSidecarUpdate(b *testing.B) {
 			env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
 			go store.Run(stop)
 			go env.VirtualServiceController.Run(stop)
+			env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(store, InboundTrafficPolicyControllerOptions{})
+			go env.InboundTrafficPolicyController.Run(stop)
+			kube.WaitForCacheSync("bench", stop, env.InboundTrafficPolicyController.HasSynced)
 			kube.WaitForCacheSync("bench", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
 
 			basePush := NewPushContext()
@@ -2945,6 +2964,9 @@ func TestRootSidecarScopePropagation(t *testing.T) {
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go virtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(configStore, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, virtualServiceController.HasSynced)
 
@@ -5067,6 +5089,9 @@ func TestIncrementalSidecarScopeUpdateReleasesOldPushContexts(t *testing.T) {
 	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
 	go store.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(store, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
 	sc := func(name string, hosts ...string) config.Config {
 		return config.Config{
@@ -5118,6 +5143,9 @@ func TestIncrementalSidecarScopeUpdateStaleUnchangedSidecar(t *testing.T) {
 	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
 	go store.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	env.InboundTrafficPolicyController = NewInboundTrafficPolicyController(store, InboundTrafficPolicyControllerOptions{})
+	go env.InboundTrafficPolicyController.Run(stop)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
 
 	now := time.Now()

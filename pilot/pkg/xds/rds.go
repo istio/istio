@@ -41,6 +41,7 @@ var skippedRdsConfigs = func() sets.Set[kind.Kind] {
 		kind.WasmPlugin,
 		kind.TrafficExtension,
 		kind.Telemetry,
+		kind.InboundTrafficPolicy,
 		kind.ProxyConfig,
 		kind.DNSName,
 		kind.Endpoints,

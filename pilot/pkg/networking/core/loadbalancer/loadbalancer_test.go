@@ -1546,11 +1546,14 @@ func buildEnvForClustersWithDistribute(t *testing.T, distribute []*networking.Lo
 		model.VSControllerOptions{KrtDebugger: krt.GlobalDebugHandler},
 		env.Watcher,
 	)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	env.Init()
@@ -1613,11 +1616,14 @@ func buildEnvForClustersWithFailover(t *testing.T) *model.Environment {
 		model.VSControllerOptions{KrtDebugger: krt.GlobalDebugHandler},
 		env.Watcher,
 	)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	env.Init()
@@ -1675,11 +1681,14 @@ func buildEnvForClustersWithFailoverPriority(t *testing.T, failoverPriority []st
 		model.VSControllerOptions{KrtDebugger: krt.GlobalDebugHandler},
 		env.Watcher,
 	)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	env.Init()
@@ -1743,11 +1752,14 @@ func buildEnvForClustersWithMixedFailoverPriorityAndLocalityFailover(t *testing.
 		model.VSControllerOptions{KrtDebugger: krt.GlobalDebugHandler},
 		env.Watcher,
 	)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	env.Init()

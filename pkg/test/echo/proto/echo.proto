@@ -104,6 +104,13 @@ message ForwardEchoRequest {
 
   // TLS curve preferences. Valid values: "P-256", "P-384", "P-521", "X25519", "X25519MLKEM768"
   repeated string tls_curve_preferences = 29;
+
+  // Return the complete HTTP response body as a base64 field instead of text lines.
+  bool response_body_base64 = 30;
+
+  // Disable automatic Accept-Encoding negotiation and response decompression.
+  // Explicit Accept-Encoding headers are still sent unchanged.
+  bool disable_compression = 31;
 }
 
 message HBONE {

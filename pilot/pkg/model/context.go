@@ -158,7 +158,8 @@ type Environment struct {
 	// Cache for XDS resources.
 	Cache XdsCache
 
-	VirtualServiceController *VirtualServiceController
+	VirtualServiceController       *VirtualServiceController
+	InboundTrafficPolicyController *InboundTrafficPolicyController
 }
 
 func (e *Environment) Mesh() *meshconfig.MeshConfig {

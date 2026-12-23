@@ -134,11 +134,14 @@ func newTestEnvironment(t *testing.T, serviceDiscovery model.ServiceDiscovery, m
 		meshwatcher.NewTestWatcher(meshConfig),
 	)
 
+	e.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go e.VirtualServiceController.Run(stop)
+	go e.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, e.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, e.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	e.Init()

@@ -1107,9 +1107,10 @@ type httpListenerOpts struct {
 	// is HTTP/3 over QUIC transport (uses UDP)
 	http3Only bool
 
-	class istionetworking.ListenerClass
-	port  int
-	hbone bool
+	class               istionetworking.ListenerClass
+	port                int
+	gatewayListenerPort uint32
+	hbone               bool
 
 	// Waypoint-specific modifications in HCM
 	isWaypoint bool

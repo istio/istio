@@ -108,17 +108,18 @@ func (to TestOptions) FuzzValidate() bool {
 }
 
 type ConfigGenTest struct {
-	t                        test.Failer
-	store                    model.ConfigStoreController
-	virtualServiceController *model.VirtualServiceController
-	env                      *model.Environment
-	ConfigGen                *ConfigGeneratorImpl
-	MemRegistry              *memregistry.ServiceDiscovery
-	ServiceEntryRegistry     *serviceentry.Controller
-	Registry                 model.Controller
-	initialConfigs           []config.Config
-	stop                     chan struct{}
-	MemServiceRegistry       serviceregistry.Simple
+	t                              test.Failer
+	store                          model.ConfigStoreController
+	virtualServiceController       *model.VirtualServiceController
+	inboundTrafficPolicyController *model.InboundTrafficPolicyController
+	env                            *model.Environment
+	ConfigGen                      *ConfigGeneratorImpl
+	MemRegistry                    *memregistry.ServiceDiscovery
+	ServiceEntryRegistry           *serviceentry.Controller
+	Registry                       model.Controller
+	initialConfigs                 []config.Config
+	stop                           chan struct{}
+	MemServiceRegistry             serviceregistry.Simple
 }
 
 func NewConfigGenTest(t test.Failer, opts TestOptions) *ConfigGenTest {
@@ -158,6 +159,11 @@ func NewConfigGenTest(t test.Failer, opts TestOptions) *ConfigGenTest {
 		},
 		env.Watcher,
 	)
+
+	inboundTrafficPolicyController := model.NewInboundTrafficPolicyController(configController, model.InboundTrafficPolicyControllerOptions{
+		KrtDebugger: krt.GlobalDebugHandler,
+		XDSUpdater:  xdsUpdater,
+	})
 
 	client := kube.NewFakeClient()
 	mc := multicluster.NewController(multicluster.ControllerOptions{
@@ -205,21 +211,23 @@ func NewConfigGenTest(t test.Failer, opts TestOptions) *ConfigGenTest {
 	env.ServiceDiscovery = serviceDiscovery
 	env.ConfigStore = configController
 	env.VirtualServiceController = virtualServiceController
+	env.InboundTrafficPolicyController = inboundTrafficPolicyController
 	env.NetworksWatcher = opts.NetworksWatcher
 	env.Init()
 
 	fake := &ConfigGenTest{
-		t:                        t,
-		store:                    configController,
-		virtualServiceController: virtualServiceController,
-		env:                      env,
-		initialConfigs:           configs,
-		stop:                     stop,
-		ConfigGen:                NewConfigGenerator(&model.DisabledCache{}),
-		MemRegistry:              msd,
-		MemServiceRegistry:       memserviceRegistry,
-		Registry:                 serviceDiscovery,
-		ServiceEntryRegistry:     se,
+		t:                              t,
+		store:                          configController,
+		virtualServiceController:       virtualServiceController,
+		inboundTrafficPolicyController: inboundTrafficPolicyController,
+		env:                            env,
+		initialConfigs:                 configs,
+		stop:                           stop,
+		ConfigGen:                      NewConfigGenerator(&model.DisabledCache{}),
+		MemRegistry:                    msd,
+		MemServiceRegistry:             memserviceRegistry,
+		Registry:                       serviceDiscovery,
+		ServiceEntryRegistry:           se,
 	}
 	if !opts.SkipRun {
 		fake.Run()
@@ -242,12 +250,14 @@ func (f *ConfigGenTest) Run() {
 	go f.Registry.Run(f.stop)
 	go f.store.Run(f.stop)
 	go f.virtualServiceController.Run(f.stop)
+	go f.inboundTrafficPolicyController.Run(f.stop)
 
 	// TODO allow passing event handlers for controller
 
 	retry.UntilOrFail(f.t, f.store.HasSynced, retry.Delay(time.Millisecond))
 	retry.UntilOrFail(f.t, f.Registry.HasSynced, retry.Delay(time.Millisecond))
 	retry.UntilOrFail(f.t, f.virtualServiceController.HasSynced, retry.Delay(time.Millisecond))
+	retry.UntilOrFail(f.t, f.inboundTrafficPolicyController.HasSynced, retry.Delay(time.Millisecond))
 }
 
 // SetupProxy initializes a proxy for the current environment. This should generally be used when creating

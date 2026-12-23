@@ -160,6 +160,16 @@ func (s *Server) initConfigController(args *PilotArgs) error {
 		return nil
 	})
 
+	s.inboundTrafficPolicyController = model.NewInboundTrafficPolicyController(s.configController, model.InboundTrafficPolicyControllerOptions{
+		KrtDebugger: args.RegistryOptions.KubeOptions.KrtDebugger,
+		XDSUpdater:  s.XDSServer,
+	})
+	s.environment.InboundTrafficPolicyController = s.inboundTrafficPolicyController
+	s.addStartFunc("inbound traffic policy controller", func(stop <-chan struct{}) error {
+		go s.inboundTrafficPolicyController.Run(stop)
+		return nil
+	})
+
 	return nil
 }
 

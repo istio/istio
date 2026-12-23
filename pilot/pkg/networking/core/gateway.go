@@ -275,6 +275,9 @@ func (configgen *ConfigGeneratorImpl) buildGatewayTCPBasedFilterChains(
 		port := &networking.Port{Number: port.Number, Protocol: port.Protocol}
 		httpFilterChainOpts := configgen.createGatewayHTTPFilterChainOpts(builder.node, port, nil, serversForPort.RouteName,
 			proxyConfig, istionetworking.ListenerProtocolTCP, builder.push)
+		if len(serversForPort.Servers) > 0 {
+			httpFilterChainOpts.httpOpts.gatewayListenerPort = serversForPort.Servers[0].Port.Number
+		}
 		// In HTTP, we need to have RBAC, etc. upfront so that they can enforce policies immediately
 		httpFilterChainOpts.networkFilters = extension.PopAppendNetworkTrafficExtension(
 			httpFilterChainOpts.networkFilters, trafficExtensions, extensions.TrafficExtension_AUTHN)
@@ -691,6 +694,7 @@ func (configgen *ConfigGeneratorImpl) createGatewayHTTPFilterChainOpts(node *mod
 			tlsContext: nil,
 			httpOpts: &httpListenerOpts{
 				rds:                       routeName,
+				gatewayListenerPort:       port.Number,
 				useRemoteAddress:          true,
 				connectionManager:         buildGatewayConnectionManager(proxyConfig, node, false /* http3SupportEnabled */, push),
 				suppressEnvoyDebugHeaders: ph.SuppressDebugHeaders,
@@ -713,6 +717,7 @@ func (configgen *ConfigGeneratorImpl) createGatewayHTTPFilterChainOpts(node *mod
 		tlsContext: buildGatewayListenerTLSContext(push, server, node, transportProtocol),
 		httpOpts: &httpListenerOpts{
 			rds:                       routeName,
+			gatewayListenerPort:       port.Number,
 			useRemoteAddress:          true,
 			connectionManager:         buildGatewayConnectionManager(proxyConfig, node, http3Enabled, push),
 			suppressEnvoyDebugHeaders: ph.SuppressDebugHeaders,

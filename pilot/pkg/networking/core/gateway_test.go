@@ -2404,8 +2404,9 @@ func TestCreateGatewayHTTPFilterChainOpts(t *testing.T) {
 					},
 				},
 				httpOpts: &httpListenerOpts{
-					rds:       "some-route",
-					http3Only: true,
+					rds:                 "some-route",
+					gatewayListenerPort: 443,
+					http3Only:           true,
 					connectionManager: &hcm.HttpConnectionManager{
 						XffNumTrustedHops:        3,
 						ForwardClientCertDetails: hcm.HttpConnectionManager_FORWARD_ONLY,

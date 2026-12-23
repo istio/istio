@@ -339,12 +339,15 @@ func newTestEnvironment(t *testing.T) *model.Environment {
 		model.VSControllerOptions{KrtDebugger: krt.GlobalDebugHandler},
 		env.Watcher,
 	)
+	env.InboundTrafficPolicyController = model.NewInboundTrafficPolicyController(configStore, model.InboundTrafficPolicyControllerOptions{})
 
 	stop := test.NewStop(t)
 	go configStore.Run(stop)
 	go env.VirtualServiceController.Run(stop)
+	go env.InboundTrafficPolicyController.Run(stop)
 	kube.WaitForCacheSync("test", stop, configStore.HasSynced)
 	kube.WaitForCacheSync("test", stop, env.VirtualServiceController.HasSynced)
+	kube.WaitForCacheSync("test", stop, env.InboundTrafficPolicyController.HasSynced)
 
 	pushContext := model.NewPushContext()
 	env.Init()
