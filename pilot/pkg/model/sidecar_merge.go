@@ -15,8 +15,6 @@
 package model
 
 import (
-	"slices"
-
 	"google.golang.org/protobuf/proto"
 
 	networking "istio.io/api/networking/v1alpha3"
@@ -24,6 +22,7 @@ import (
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/proto/merge"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -61,7 +60,8 @@ func (ps *PushContext) scopeForSidecar(cfg, namespaceDefault *config.Config) *Si
 func mergeSidecars(matches []*config.Config) *networking.Sidecar {
 	out := &networking.Sidecar{}
 	// Overlay policies from lowest to highest priority.
-	for _, cfg := range slices.Backward(matches) {
+	for i := len(matches) - 1; i >= 0; i-- {
+		cfg := matches[i]
 		sc := cfg.Spec.(*networking.Sidecar)
 		if sc.InboundConnectionPool != nil {
 			if out.InboundConnectionPool == nil {
@@ -133,7 +133,9 @@ func mergeSidecars(matches []*config.Config) *networking.Sidecar {
 	for _, listener := range out.Egress {
 		if len(listener.Hosts) > 1 {
 			seen := sets.New[string]()
-			listener.Hosts = slices.DeleteFunc(listener.Hosts, seen.InsertContains)
+			listener.Hosts = slices.FilterInPlace(listener.Hosts, func(host string) bool {
+				return !seen.InsertContains(host)
+			})
 		}
 	}
 	return out

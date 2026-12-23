@@ -24,7 +24,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/testing/protocmp"
 	"sigs.k8s.io/yaml"
 
@@ -173,7 +172,7 @@ func TestMergeSidecars(t *testing.T) {
 			parseSidecarFunc := func(raw json.RawMessage) *networking.Sidecar {
 				t.Helper()
 				sc := &networking.Sidecar{}
-				require.NoError(t, protojson.Unmarshal(raw, sc))
+				require.NoError(t, protomarshal.Unmarshal(raw, sc))
 				return sc
 			}
 
