@@ -293,13 +293,14 @@ func (c *Controller) Run(stopCh <-chan struct{}) error {
 	return nil
 }
 
-func (c *Controller) onClusterSyncStatusChange(clusterID cluster.ID, status string) {
-	// Only record metrics for clusters we still manage.
-	// This avoids resurrecting metrics for clusters that have been deleted.
-	if !c.cs.Contains(clusterID) {
+func (c *Controller) onClusterSyncStatusChange(cluster *Cluster, status string) {
+	// Only record metrics for the cluster instance we currently manage.
+	// This avoids resurrecting metrics for clusters that have been deleted, and stops a client that
+	// was replaced after a kubeconfig update from overwriting the status of its replacement.
+	if c.cs.GetByID(cluster.ID) != cluster {
 		return
 	}
-	c.recordClusterSyncState(clusterID, status)
+	c.recordClusterSyncState(cluster.ID, status)
 }
 
 func (c *Controller) recordClusterSyncState(clusterID cluster.ID, status string) {

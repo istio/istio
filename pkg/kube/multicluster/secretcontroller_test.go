@@ -44,6 +44,7 @@ import (
 	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/namespace"
+	"istio.io/istio/pkg/monitoring/monitortest"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -1332,6 +1333,62 @@ func TestKRTClustersCollectionSyncTimeoutEviction(t *testing.T) {
 	cl := c.cs.GetByID("c0")
 	assert.Equal(t, cl != nil, true)
 	assert.Equal(t, cl.SyncDidTimeout(), true)
+}
+
+// TestSyncStatusMetricAfterClusterUpdate verifies that a replaced cluster does not overwrite the sync status
+// reported by the cluster that took over from it.
+func TestSyncStatusMetricAfterClusterUpdate(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		oldSynced bool
+		oldStatus string
+	}{
+		// The old cluster reports "closed" when it is stopped.
+		{"old cluster synced", true, SyncStatusSynced},
+		// The old cluster also reports "timeout", as its timer fires after it is stopped.
+		{"old cluster still syncing", false, SyncStatusSyncing},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.RemoteClusterTimeout, 500*time.Millisecond)
+			mt := monitortest.New(t)
+			stop := test.NewStop(t)
+			client := kube.NewFakeClient()
+			secrets := clienttest.NewWriter[*v1.Secret](t, client)
+
+			c := NewController(ControllerOptions{
+				Client:          client,
+				SystemNamespace: secretNamespace,
+				ClusterID:       "config",
+				MeshConfig:      meshwatcher.NewTestWatcher(nil),
+			})
+			c.ClientBuilder = TestingBuildClientsFromConfig
+			BuildMultiClusterComponent(c, func(cluster *Cluster) testHandler {
+				synced := cluster.ID != "c0" || cluster.Action == Update || tt.oldSynced
+				return testHandler{ID: cluster.ID, Closed: uberatomic.NewBool(false), Synced: uberatomic.NewBool(synced)}
+			})
+			client.RunAndWait(stop)
+			assert.NoError(t, c.Run(stop))
+			retry.UntilOrFail(t, c.HasSynced, retry.Timeout(2*time.Second))
+
+			assertStatus := func(status string) {
+				t.Helper()
+				mt.Assert(remoteClusterSyncState.Name(), map[string]string{"cluster": "c0", "status": status}, monitortest.Exactly(1))
+			}
+
+			secrets.Create(makeSecret(secretNamespace, "s0", clusterCredential{"c0", []byte("kubeconfig-initial")}))
+			assert.EventuallyEqual(t, func() bool { return c.cs.GetByID("c0") != nil }, true)
+			old := c.cs.GetByID("c0")
+			assertStatus(tt.oldStatus)
+
+			secrets.Update(makeSecret(secretNamespace, "s0", clusterCredential{"c0", []byte("kubeconfig-rotated")}))
+			retry.UntilOrFail(t, old.Closed, retry.Timeout(2*time.Second))
+			// Wait for the old cluster's timer to fire.
+			time.Sleep(features.RemoteClusterTimeout + 100*time.Millisecond)
+
+			assert.Equal(t, c.cs.GetByID("c0").SyncStatus(), SyncStatusSynced)
+			assertStatus(SyncStatusSynced)
+		})
+	}
 }
 
 // Optional mesh configuration must not gate either the client informer sync or
