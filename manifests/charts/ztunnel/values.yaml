@@ -80,6 +80,9 @@ _internal_defaults_do_not_set:
   # When enabled, ztunnel will check certificates against the CRL
   peerCaCrl:
     enabled: true
+    # Must match `pilot.crlConfigMapName` of the istiod that ztunnel connects to.
+    # `istioctl install` sets this from that value; Helm installs must set both.
+    configMapName: istio-ca-crl
 
   # List of secret names to add to the service account as image pull secrets
   imagePullSecrets: []

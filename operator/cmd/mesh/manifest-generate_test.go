@@ -31,6 +31,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	klabels "k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
@@ -846,6 +847,44 @@ func TestManifestGenerateZtunnel(t *testing.T) {
 			diffSelect: "DaemonSet:*:ztunnel",
 		},
 	})
+}
+
+func TestManifestGenerateZtunnelCRLConfigMapName(t *testing.T) {
+	const pilot = "values.pilot.crlConfigMapName=mesh-ca-crl"
+	const ztunnel = "values.ztunnel.peerCaCrl.configMapName=other-ca-crl"
+	cases := []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{name: "default", want: "istio-ca-crl"},
+		{name: "follows pilot", flags: []string{pilot}, want: "mesh-ca-crl"},
+		{name: "explicit ztunnel value wins", flags: []string{pilot, ztunnel}, want: "other-ca-crl"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := append([]string{"profile=ambient", "installPackagePath=" + string(liveCharts)}, tc.flags...)
+			sets, _, err := render.GenerateManifest(nil, flags, false, nil, nil)
+			assert.NoError(t, err)
+
+			got := ""
+			for _, set := range sets {
+				for _, m := range set.Manifests {
+					if m.GetKind() != "DaemonSet" || m.GetName() != "ztunnel" {
+						continue
+					}
+					ds := &appsv1.DaemonSet{}
+					assert.NoError(t, yaml.Unmarshal([]byte(m.Content), ds))
+					for _, v := range ds.Spec.Template.Spec.Volumes {
+						if v.Name == "crl-volume" {
+							got = v.ConfigMap.Name
+						}
+					}
+				}
+			}
+			assert.Equal(t, got, tc.want)
+		})
+	}
 }
 
 // TestManifestGenerateHelmValues tests whether enabling components through the values passthrough interface works as

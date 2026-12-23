@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+releaseNotes:
+- |
+  **Fixed** `pilot.crlConfigMapName` not reaching sidecars, gateways and waypoints, which kept mounting `istio-ca-crl` and
+  so did not enforce new revocations.
+- |
+  **Added** `peerCaCrl.configMapName` to the ztunnel Helm chart. If you have changed
+  `pilot.crlConfigMapName`, Helm installs must set it to the same value; `istioctl install` does so automatically.
