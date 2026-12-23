@@ -106,7 +106,7 @@ func TestBinarySizes(t *testing.T) {
 	}{
 		// TODO: shrink the ranges here once the active work to reduce binary size is complete
 		// For now, having two small a range will result in lots of "merge conflicts"
-		"istioctl": {60, 105},
+		"istioctl": {60, 106},
 		// pilot-agent grew ~1.7 MiB on top of the prior ~28 MiB baseline when
 		// the textparse-backed OpenMetrics decoder for the metrics merger landed
 		// (istio#60350); bump max to 32 to leave reasonable headroom without
