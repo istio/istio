@@ -66,6 +66,9 @@ import (
 	"istio.io/istio/pkg/util/sets"
 )
 
+// The key is a constant, so it always parses.
+var managedSelector, _ = klabels.Parse(label.GatewayManaged.Name)
+
 // DeploymentController implements a controller that materializes a Gateway into an in cluster gateway proxy
 // to serve requests from. This is implemented with a Deployment and Service today.
 // The implementation makes a few non-obvious choices - namely using Server Side Apply from go templates
@@ -475,6 +478,7 @@ func (d *DeploymentController) configureIstioGateway(log *istiolog.Scope, gw gat
 }
 
 // pruneUnrendered deletes the objects we generated for this Gateway that are no longer rendered.
+// Do not call it when reconcile skips a Gateway: a transiently unknown class would delete a live gateway.
 func (d *DeploymentController) pruneUnrendered(log *istiolog.Scope, gw gateway.Gateway, rendered []string) error {
 	keep := sets.New[string]()
 	for _, t := range rendered {
@@ -488,13 +492,9 @@ func (d *DeploymentController) pruneUnrendered(log *istiolog.Scope, gw gateway.G
 		}
 		keep.Insert(gvr.Resource + "/" + us.GetName())
 	}
-	managed, err := klabels.Parse(label.GatewayManaged.Name)
-	if err != nil {
-		return err
-	}
 	var errs []error
 	for gvr, client := range d.clients {
-		for _, o := range client.List(gw.Namespace, managed) {
+		for _, o := range client.List(gw.Namespace, managedSelector) {
 			owned := slices.ContainsFunc(o.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
 				return ref.UID == gw.UID
 			})
