@@ -251,7 +251,7 @@ spec:
       # Optional CRL volume - mounts istio-ca-crl ConfigMap if it exists
       - name: crl-volume
         configMap:
-          name: istio-ca-crl
+          name: {{ .Values.peerCaCrl.configMapName | default "istio-ca-crl" }}
           optional: true
       {{- end }}
       {{- with .Values.volumes }}

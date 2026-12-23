@@ -229,6 +229,14 @@ func applyComponentValuesToHelmValues(comp component.Component, spec apis.Gatewa
 			_ = merged.SetPath(fmt.Sprintf("spec.values.%s.resources.requests.cpu", root), cpu.String())
 		}
 	}
+	// ztunnel must mount the ConfigMap istiod writes the CRL to, unless explicitly told otherwise.
+	if comp.UserFacingName == component.ZtunnelComponentName {
+		path := fmt.Sprintf("spec.values.%s.peerCaCrl.configMapName", root)
+		if name := merged.GetPathString("spec.values.pilot.crlConfigMapName"); name != "" && merged.GetPathString(path) == "" {
+			merged = merged.DeepClone()
+			_ = merged.SetPath(path, name)
+		}
+	}
 	// No changes needed, skip early to avoid copy
 	if !comp.FlattenValues && spec.Hub == "" && spec.Tag == nil && spec.Label == nil {
 		return merged
