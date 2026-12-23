@@ -49,8 +49,14 @@ func (g Gateway) ResourceName() string {
 }
 
 func (g Gateway) Equals(other Gateway) bool {
+	// ParentInfo carries the listener's AllowedKinds, which is derived from
+	// listeners[].allowedRoutes.kinds and is not reflected in the generated Istio Gateway.
+	// It must be compared so that routes attached to the listener are recomputed when the
+	// allowed kinds change. See https://github.com/istio/istio/issues/63514.
 	return g.Config.Equals(other.Config) &&
-		g.Valid == other.Valid // TODO: ok to ignore parent/parentInfo?
+		g.Parent == other.Parent &&
+		g.Valid == other.Valid &&
+		g.ParentInfo.Equals(other.ParentInfo)
 }
 
 type BackendTLSSettings struct {
@@ -76,9 +82,12 @@ func (g ListenerSet) ResourceName() string {
 }
 
 func (g ListenerSet) Equals(other ListenerSet) bool {
+	// See the comment on Gateway.Equals: ParentInfo holds the allowed route kinds.
 	return g.Config.Equals(other.Config) &&
+		g.Parent == other.Parent &&
 		g.GatewayParent == other.GatewayParent &&
-		g.Valid == other.Valid // TODO: ok to ignore parent/parentInfo?
+		g.Valid == other.Valid &&
+		g.ParentInfo.Equals(other.ParentInfo)
 }
 
 func ListenerSetCollection(
