@@ -20,11 +20,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"istio.io/istio/pkg/slices"
 	echoclient "istio.io/istio/pkg/test/echo"
 	"istio.io/istio/pkg/test/echo/proto"
 	"istio.io/istio/pkg/test/framework"

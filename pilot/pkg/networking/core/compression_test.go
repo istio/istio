@@ -71,9 +71,13 @@ func TestHTTPCompressionDefaults(t *testing.T) {
 
 func TestHTTPCompressionSettings(t *testing.T) {
 	response := &api.CompressionSettings_Response{DisableOnEtag: wrapperspb.Bool(true), Compressors: []*api.Compressor{
-		{MinContentLength: wrapperspb.UInt32(1024), ContentType: []string{"application/json", "text/plain"}, CompressorConfig: &api.Compressor_Gzip{Gzip: &api.GzipCompressor{
-			CompressionLevel: wrapperspb.UInt32(7), WindowBits: wrapperspb.UInt32(15), MemoryLevel: wrapperspb.UInt32(9), ChunkSize: wrapperspb.UInt32(8192),
-		}}},
+		{
+			MinContentLength: wrapperspb.UInt32(1024),
+			ContentType:      []string{"application/json", "text/plain"},
+			CompressorConfig: &api.Compressor_Gzip{Gzip: &api.GzipCompressor{
+				CompressionLevel: wrapperspb.UInt32(7), WindowBits: wrapperspb.UInt32(15), MemoryLevel: wrapperspb.UInt32(9), ChunkSize: wrapperspb.UInt32(8192),
+			}},
+		},
 		{MinContentLength: wrapperspb.UInt32(0), CompressorConfig: &api.Compressor_Brotli{Brotli: &api.BrotliCompressor{
 			Quality: wrapperspb.UInt32(0), WindowBits: wrapperspb.UInt32(24), InputBlockBits: wrapperspb.UInt32(16), ChunkSize: wrapperspb.UInt32(16384),
 		}}},
