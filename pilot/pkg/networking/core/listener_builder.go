@@ -43,6 +43,7 @@ import (
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	xdsfilters "istio.io/istio/pilot/pkg/xds/filters"
 	"istio.io/istio/pilot/pkg/xds/requestidextension"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/proto"
@@ -75,6 +76,10 @@ type ListenerBuilder struct {
 	// connectionSettings caches the resolved ProxyConfig ConnectionSettings for this proxy,
 	// with EDGE profile defaults applied for Router proxies. Computed once in NewListenerBuilder.
 	connectionSettings *meshconfig.ProxyConfig_ConnectionSettings
+
+	// waypointSvcs are the services attached to this waypoint, keyed by hostname.
+	// Populated once by buildWaypointInbound, which runs before anything that reads it.
+	waypointSvcs map[host.Name]*model.Service
 
 	// authnBuilder provides access to authn (mTLS) configuration for the given proxy.
 	authnBuilder *authn.Builder
