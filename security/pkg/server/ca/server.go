@@ -186,6 +186,8 @@ func RecordCertsExpiry(keyCertBundle *util.KeyCertBundle) {
 		rootCertExpirySeconds.ValueFrom(func() float64 { return time.Until(rootCertExpiry).Seconds() })
 	}
 
+	recordCRLNextUpdate(keyCertBundle.GetCRLPem())
+
 	if len(keyCertBundle.GetCertChainPem()) == 0 {
 		return
 	}
@@ -196,6 +198,23 @@ func RecordCertsExpiry(keyCertBundle *util.KeyCertBundle) {
 	} else {
 		certChainExpiryTimestamp.Record(float64(certChainExpiry.Unix()))
 		certChainExpirySeconds.ValueFrom(func() float64 { return time.Until(certChainExpiry).Seconds() })
+	}
+}
+
+func recordCRLNextUpdate(crlPem []byte) {
+	nextUpdate, err := util.EarliestCRLNextUpdate(crlPem)
+	if err != nil {
+		serverCaLog.Errorf("failed to extract CRL nextUpdate (error %v)", err)
+		return
+	}
+	if nextUpdate.IsZero() {
+		crlNextUpdateTimestamp.Record(0)
+		return
+	}
+	crlNextUpdateTimestamp.Record(float64(nextUpdate.Unix()))
+	if time.Now().After(nextUpdate) {
+		serverCaLog.Warnf("CA CRL expired at %s: proxies that enforce CRL expiry will reject mTLS peers until a new CRL is published",
+			nextUpdate.UTC().Format(time.RFC3339))
 	}
 }
 

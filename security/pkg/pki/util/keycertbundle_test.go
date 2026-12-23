@@ -15,7 +15,14 @@
 package util
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -671,6 +678,54 @@ func TestTimeBeforeCertExpires(t *testing.T) {
 			tol := time.Second
 			if (expiryDuration - tc.expectedTime).Abs() > tol {
 				t.Fatalf("expected time %v to be close to %v", tc.expectedTime, expiryDuration)
+			}
+		})
+	}
+}
+
+func TestEarliestCRLNextUpdate(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "ca"},
+		SubjectKeyId: []byte{1},
+		KeyUsage:     x509.KeyUsageCRLSign,
+	}
+	crl := func(nextUpdate time.Time) []byte {
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			Number:     big.NewInt(1),
+			ThisUpdate: nextUpdate.Add(-time.Hour),
+			NextUpdate: nextUpdate,
+		}, issuer, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})
+	}
+	early := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := early.AddDate(20, 0, 0)
+
+	cases := map[string]struct {
+		crl       []byte
+		want      time.Time
+		expectErr bool
+	}{
+		"no crl":         {},
+		"single":         {crl: crl(late), want: late},
+		"earliest first": {crl: append(crl(early), crl(late)...), want: early},
+		"earliest last":  {crl: append(crl(late), crl(early)...), want: early},
+		"invalid":        {crl: pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: []byte("bad")}), expectErr: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := EarliestCRLNextUpdate(tc.crl)
+			if (err != nil) != tc.expectErr {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !got.Equal(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
 	}

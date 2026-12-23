@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -705,6 +706,24 @@ func TestRecordCertsExipryMetrics(t *testing.T) {
 		mt.Assert(rootCertExpirySeconds.Name(), nil, monitortest.AlmostEquals(rootTTL.Seconds(), eps))
 		mt.Assert(certChainExpirySeconds.Name(), nil, monitortest.AlmostEquals(certTTL.Seconds(), eps))
 	})
+}
+
+func TestRecordCRLNextUpdate(t *testing.T) {
+	mt := monitortest.New(t)
+	crl, err := os.ReadFile("../../pki/testdata/crl/ca-crl.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := util.EarliestCRLNextUpdate(crl)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	RecordCertsExpiry(util.NewKeyCertBundleFromPem(nil, nil, nil, []byte(testRootCert), crl))
+	mt.Assert(crlNextUpdateTimestamp.Name(), nil, monitortest.Exactly(float64(want.Unix())))
+
+	RecordCertsExpiry(util.NewKeyCertBundleFromPem(nil, nil, nil, []byte(testRootCert), []byte{}))
+	mt.Assert(crlNextUpdateTimestamp.Name(), nil, monitortest.Exactly(0))
 }
 
 func TestServerInitializesCountersAtZero(t *testing.T) {

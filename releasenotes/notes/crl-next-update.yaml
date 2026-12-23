@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+releaseNotes:
+  - |
+    **Added** a warning in istiod when it loads an expired CA CRL, which causes mTLS peers to be rejected, and the
+    `citadel_server_crl_next_update_timestamp` metric to alert before the CRL expires.
