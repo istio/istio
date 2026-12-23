@@ -367,13 +367,13 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 		}
 	})
 
-	t.Run("self-discovery off still sets ZoneAwareLbConfig", func(t *testing.T) {
+	t.Run("self-discovery off still sets ZoneAwareLbConfig and emits warning", func(t *testing.T) {
 		c := newCluster()
 		za := &networking.ZoneAwareLoadBalancerSetting{
 			Enabled:        wrappers.Bool(true),
 			MinClusterSize: &wrappers.UInt32Value{Value: 7},
 		}
-		// ZoneAwareLbConfig is always set; enableSelfDiscovery=false only triggers a debug log.
+		// ZoneAwareLbConfig is always set; enableSelfDiscovery=false only triggers a warning.
 		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", false)
 		if c.CommonLbConfig.GetZoneAwareLbConfig() == nil {
 			t.Error("expected ZoneAwareLbConfig to be set even when self-discovery is off")
