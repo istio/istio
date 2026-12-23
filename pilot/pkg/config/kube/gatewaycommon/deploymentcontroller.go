@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -99,7 +100,7 @@ type DeploymentController struct {
 	listenerSets        kclient.Informer[*gateway.ListenerSet]
 	listenerSetByParent kclient.Index[types.NamespacedName, *gateway.ListenerSet]
 
-	clients         map[schema.GroupVersionResource]Getter
+	clients         map[schema.GroupVersionResource]ResourceClient
 	injectConfig    func() inject.WebhookConfig
 	deployments     kclient.Client[*appsv1.Deployment]
 	services        kclient.Client[*corev1.Service]
@@ -134,7 +135,7 @@ func NewDeploymentController(
 	dc := &DeploymentController{
 		client:    client,
 		clusterID: clusterID,
-		clients:   map[schema.GroupVersionResource]Getter{},
+		clients:   map[schema.GroupVersionResource]ResourceClient{},
 		env:       env,
 		patcher: func(gvr schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
 			c := client.Dynamic().Resource(gvr).Namespace(namespace)
@@ -465,9 +466,48 @@ func (d *DeploymentController) configureIstioGateway(log *istiolog.Scope, gw gat
 			return fmt.Errorf("apply failed: %v", err)
 		}
 	}
+	if err := d.pruneUnrendered(log, gw, rendered); err != nil {
+		return fmt.Errorf("prune failed: %v", err)
+	}
 
 	log.Info("gateway updated")
 	return nil
+}
+
+// pruneUnrendered deletes the objects we generated for this Gateway that are no longer rendered.
+func (d *DeploymentController) pruneUnrendered(log *istiolog.Scope, gw gateway.Gateway, rendered []string) error {
+	keep := sets.New[string]()
+	for _, t := range rendered {
+		var us unstructured.Unstructured
+		if err := yaml.Unmarshal([]byte(t), &us.Object); err != nil {
+			return err
+		}
+		gvr, err := controllers.UnstructuredToGVR(us)
+		if err != nil {
+			return err
+		}
+		keep.Insert(gvr.Resource + "/" + us.GetName())
+	}
+	managed, err := klabels.Parse(label.GatewayManaged.Name)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for gvr, client := range d.clients {
+		for _, o := range client.List(gw.Namespace, managed) {
+			owned := slices.ContainsFunc(o.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+				return ref.UID == gw.UID
+			})
+			if !owned || keep.Contains(gvr.Resource+"/"+o.GetName()) {
+				continue
+			}
+			log.Infof("deleting %s %s/%s, no longer rendered", gvr.Resource, o.GetNamespace(), o.GetName())
+			if err := controllers.IgnoreNotFound(client.Delete(o.GetName(), o.GetNamespace())); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (d *DeploymentController) setLabelOverrides(gw gateway.Gateway, input TemplateInput) {
@@ -988,26 +1028,36 @@ func sanitizeListenerNameForPort(s string) string {
 
 // UntypedWrapper wraps a typed reader to an untyped one, since Go cannot do it automatically.
 type UntypedWrapper[T controllers.ComparableObject] struct {
-	reader kclient.Reader[T]
+	client kclient.Client[T]
 }
-type Getter interface {
+type ResourceClient interface {
 	Get(name, namespace string) controllers.Object
+	List(namespace string, selector klabels.Selector) []controllers.Object
+	Delete(name, namespace string) error
 }
 
-func NewUntypedWrapper[T controllers.ComparableObject](c kclient.Client[T]) Getter {
+func NewUntypedWrapper[T controllers.ComparableObject](c kclient.Client[T]) ResourceClient {
 	return UntypedWrapper[T]{c}
 }
 
 func (u UntypedWrapper[T]) Get(name, namespace string) controllers.Object {
-	// DO NOT return u.reader.Get directly, or we run into issues with https://go.dev/tour/methods/12
-	res := u.reader.Get(name, namespace)
+	// DO NOT return u.client.Get directly, or we run into issues with https://go.dev/tour/methods/12
+	res := u.client.Get(name, namespace)
 	if controllers.IsNil(res) {
 		return nil
 	}
 	return res
 }
 
-var _ Getter = UntypedWrapper[*corev1.Service]{}
+func (u UntypedWrapper[T]) List(namespace string, selector klabels.Selector) []controllers.Object {
+	return slices.Map(u.client.List(namespace, selector), func(o T) controllers.Object { return o })
+}
+
+func (u UntypedWrapper[T]) Delete(name, namespace string) error {
+	return u.client.Delete(name, namespace)
+}
+
+var _ ResourceClient = UntypedWrapper[*corev1.Service]{}
 
 // strategicMergePatchYAML is a small fork of strategicpatch.StrategicMergePatch to allow YAML patches
 // This avoids expensive conversion from YAML to JSON
