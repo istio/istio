@@ -16,7 +16,7 @@ spec:
     spec:
       project: default
       sources:
-      - repoURL: 'https://istio-release.storage.googleapis.com/charts'
+      - repoURL: 'https://blob.istio.io/istio-release/charts'
         targetRevision: '{{version}}'
         helm:
           valuesObject:
