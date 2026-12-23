@@ -19,9 +19,8 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
+	"sync/atomic"
 
-	"github.com/cespare/xxhash/v2"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -68,8 +67,10 @@ type LBSettings interface {
 	// ApplyToCluster configures the cluster's locality LB config (CommonLbConfig) and applies the
 	// locality/zone-aware priorities and weights to its load assignment for the calling proxy.
 	// isWaypoint indicates the proxy is a waypoint, where zone-aware LB is unsupported and falls
-	// back to locality LB. proxyID and enableSelfDiscovery are only used to warn when zone-aware
-	// LB is configured without proxy self-discovery.
+	// back to locality LB. proxyID, enableSelfDiscovery and selfDiscoveryWarned are only used to log
+	// when zone-aware LB is configured without proxy self-discovery. The first such log is a warning
+	// and sets selfDiscoveryWarned (see model.Proxy), and the repeats are at debug level. If
+	// selfDiscoveryWarned is nil, each log is a warning.
 	ApplyToCluster(
 		c *cluster.Cluster,
 		wrappedLocalityLbEndpoints []*WrappedLocalityLbEndpoints,
@@ -78,6 +79,7 @@ type LBSettings interface {
 		isWaypoint bool,
 		proxyID string,
 		enableSelfDiscovery bool,
+		selfDiscoveryWarned *atomic.Bool,
 	)
 }
 
@@ -122,6 +124,7 @@ func (l LocalityLBSettings) ApplyToCluster(
 	_ bool,
 	_ string,
 	_ bool,
+	_ *atomic.Bool,
 ) {
 	// Failover should only be applied with outlier detection, or traffic will never failover.
 	// Conversely, because the default mesh config enables LocalityLbSetting (Enabled:true),
@@ -147,43 +150,6 @@ type ZoneAwareLBSettings struct {
 }
 
 var _ LBSettings = ZoneAwareLBSettings{}
-
-// maxSelfDiscoveryWarned is the most proxies that selfDiscoveryWarned remembers.
-const maxSelfDiscoveryWarned = 100000
-
-// selfDiscoveryWarned remembers the proxies that were already warned that zone-aware load balancing
-// is enabled without proxy self-discovery.
-var selfDiscoveryWarned = newProxySet(maxSelfDiscoveryWarned)
-
-// proxySet is a set of proxy IDs with a size limit. It is safe for concurrent use, because clusters
-// for different proxies are built in parallel. A proxy sends its own ID, so the ID can have any
-// length and the set keeps only a hash of it.
-type proxySet struct {
-	mu    sync.Mutex
-	limit int
-	ids   sets.Set[uint64]
-}
-
-func newProxySet(limit int) *proxySet {
-	return &proxySet{limit: limit, ids: sets.New[uint64]()}
-}
-
-// insert adds proxyID and reports whether it was not in the set. A full set is emptied first, so
-// that it does not grow as proxies come and go. A proxy that is still connected is then reported
-// as new one more time.
-func (p *proxySet) insert(proxyID string) bool {
-	id := xxhash.Sum64String(proxyID)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.ids.Contains(id) {
-		return false
-	}
-	if p.ids.Len() >= p.limit {
-		p.ids = sets.New[uint64]()
-	}
-	p.ids.Insert(id)
-	return true
-}
 
 // routingEnabled reports whether ZAR is enabled. When `enabled` is unset, ZAR is on
 // by default (consistent with localityLbSetting). When false, ApplyToCluster emits
@@ -230,13 +196,14 @@ func (z ZoneAwareLBSettings) ApplyToCluster(
 	isWaypoint bool,
 	proxyID string,
 	enableSelfDiscovery bool,
+	selfDiscoveryWarned *atomic.Bool,
 ) {
 	// Zone-aware LB is not supported for Waypoints; fall back to locality LB. Zone-aware always
 	// forces failover, so preserve that in the fallback (there is no locality setting configured,
 	// as the two are mutually exclusive).
 	if isWaypoint {
 		LocalityLBSettings{Force: true}.ApplyToCluster(
-			c, wrappedLocalityLbEndpoints, locality, proxyLabels, isWaypoint, proxyID, enableSelfDiscovery,
+			c, wrappedLocalityLbEndpoints, locality, proxyLabels, isWaypoint, proxyID, enableSelfDiscovery, selfDiscoveryWarned,
 		)
 		return
 	}
@@ -251,10 +218,10 @@ func (z ZoneAwareLBSettings) ApplyToCluster(
 	}
 	if !enableSelfDiscovery {
 		// This is reached each time such a cluster is built for such a proxy, so warn only the first
-		// time for a proxy and log the repeats at debug level.
-		logf := log.Debugf
-		if selfDiscoveryWarned.insert(proxyID) {
-			logf = log.Warnf
+		// time for a proxy connection and log the repeats at debug level.
+		logf := log.Warnf
+		if selfDiscoveryWarned != nil && selfDiscoveryWarned.Swap(true) {
+			logf = log.Debugf
 		}
 		logf("Zone-aware load balancing is enabled for cluster %s, but proxy self-discovery is not enabled on %s", c.Name, proxyID)
 	}

@@ -15,12 +15,10 @@
 package loadbalancer
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -1519,78 +1517,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 	})
 }
 
-func TestProxySet(t *testing.T) {
-	t.Run("new only the first time", func(t *testing.T) {
-		s := newProxySet(10)
-		if !s.insert("a") {
-			t.Error("first insert of a: got false, want true")
-		}
-		for i := range 3 {
-			if s.insert("a") {
-				t.Errorf("repeat %d of a: got true, want false", i)
-			}
-		}
-		if !s.insert("b") {
-			t.Error("first insert of b: got false, want true")
-		}
-	})
-
-	t.Run("concurrent", func(t *testing.T) {
-		s := newProxySet(10)
-		var first atomic.Int32
-		var wg sync.WaitGroup
-		for range 64 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if s.insert("a") {
-					first.Add(1)
-				}
-			}()
-		}
-		wg.Wait()
-		if got := first.Load(); got != 1 {
-			t.Errorf("got %d new inserts for one proxy, want 1", got)
-		}
-	})
-
-	t.Run("size limit", func(t *testing.T) {
-		const limit = 3
-		s := newProxySet(limit)
-		for i := range 10 * limit {
-			proxyID := fmt.Sprintf("proxy-%d", i)
-			if !s.insert(proxyID) {
-				t.Errorf("first insert of %s: got false, want true", proxyID)
-			}
-			if got := s.ids.Len(); got > limit {
-				t.Fatalf("got %d proxies in the set after %s, want at most %d", got, proxyID, limit)
-			}
-		}
-	})
-
-	t.Run("full set starts again", func(t *testing.T) {
-		s := newProxySet(2)
-		s.insert("a")
-		s.insert("b")
-		if s.insert("a") {
-			t.Error("a in a full set: got true, want false")
-		}
-		// The set is full, so a new proxy empties it and a is forgotten.
-		if !s.insert("c") {
-			t.Error("first insert of c: got false, want true")
-		}
-		if !s.insert("a") {
-			t.Error("a after the set was emptied: got false, want true")
-		}
-	})
-}
-
 func TestZoneAwareSelfDiscoveryWarning(t *testing.T) {
-	// Start from an empty set, so that proxies warned by other tests or by an earlier run do not count.
-	warned := selfDiscoveryWarned
-	selfDiscoveryWarned = newProxySet(maxSelfDiscoveryWarned)
-	t.Cleanup(func() { selfDiscoveryWarned = warned })
-
 	// Send the log to a file, with debug lines, to count the lines of each level.
 	logFile := filepath.Join(t.TempDir(), "log")
 	opts := log.DefaultOptions()
@@ -1608,10 +1535,16 @@ func TestZoneAwareSelfDiscoveryWarning(t *testing.T) {
 		setting             *networking.ZoneAwareLoadBalancerSetting
 		isWaypoint          bool
 		enableSelfDiscovery bool
-		wantWarn            int
-		wantDebug           int
+		// reconnect builds the clusters for a second connection of the proxy, which has its own flag.
+		reconnect bool
+		// noFlag passes a nil flag, as for a proxy that was not created for a connection.
+		noFlag    bool
+		wantWarn  int
+		wantDebug int
 	}{
 		{name: "self-discovery off", setting: enabled, wantWarn: 1, wantDebug: 2},
+		{name: "self-discovery off, reconnect", setting: enabled, reconnect: true, wantWarn: 2, wantDebug: 4},
+		{name: "self-discovery off, no flag", setting: enabled, noFlag: true, wantWarn: 3},
 		{name: "self-discovery on", setting: enabled, enableSelfDiscovery: true},
 		{name: "waypoint", setting: enabled, isWaypoint: true},
 		{name: "routing disabled", setting: disabled},
@@ -1619,10 +1552,24 @@ func TestZoneAwareSelfDiscoveryWarning(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			proxyID := t.Name()
-			// A proxy gets many clusters, and each of them reaches the log line.
-			for _, name := range []string{"outbound|80||a.example.org", "outbound|80||b.example.org", "outbound|80||c.example.org"} {
-				c := &cluster.Cluster{Name: name, CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
-				ZoneAwareLBSettings{Setting: tt.setting}.ApplyToCluster(c, nil, nil, nil, tt.isWaypoint, proxyID, tt.enableSelfDiscovery)
+			connections := 1
+			if tt.reconnect {
+				connections = 2
+			}
+			for range connections {
+				var warned *atomic.Bool
+				if !tt.noFlag {
+					warned = new(atomic.Bool)
+				}
+				// A proxy gets many clusters, and each of them reaches the log line.
+				for _, name := range []string{"outbound|80||a.example.org", "outbound|80||b.example.org", "outbound|80||c.example.org"} {
+					c := &cluster.Cluster{Name: name, CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
+					ZoneAwareLBSettings{Setting: tt.setting}.ApplyToCluster(c, nil, nil, nil, tt.isWaypoint, proxyID, tt.enableSelfDiscovery, warned)
+				}
+				// Only the log sets the flag. A cluster that logs nothing must leave it for a later warning.
+				if warned != nil && warned.Load() != (tt.wantWarn > 0) {
+					t.Errorf("got flag %v, want %v", warned.Load(), tt.wantWarn > 0)
+				}
 			}
 			out, err := os.ReadFile(logFile)
 			if err != nil {

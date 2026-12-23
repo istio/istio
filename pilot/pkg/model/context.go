@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -434,6 +435,14 @@ type Proxy struct {
 	// LastPushContext; the XDS cache depends on knowing the time of the PushContext to determine if a
 	// key is stale or not.
 	LastPushTime time.Time
+
+	// SelfDiscoveryWarned is set when the warning about zone-aware load balancing without proxy
+	// self-discovery is logged for this proxy. A Proxy lives as long as its XDS connection, so the
+	// warning is logged once per connection, and the repeats are logged at debug level. It is a
+	// pointer because the debug endpoints copy the Proxy while clusters are built for it, and a copy
+	// must share the flag. It is nil for a Proxy that was not created for a connection, and then
+	// each of these logs is a warning.
+	SelfDiscoveryWarned *atomic.Bool
 }
 
 type WatchedResource = xds.WatchedResource

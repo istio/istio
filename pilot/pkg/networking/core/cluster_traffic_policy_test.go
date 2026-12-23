@@ -17,6 +17,7 @@ package core
 import (
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,7 +345,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 			Enabled:        wrappers.Bool(true),
 			MinClusterSize: &wrappers.UInt32Value{Value: 7},
 		}
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true, nil)
 		zaCfg := c.CommonLbConfig.GetZoneAwareLbConfig()
 		if zaCfg == nil {
 			t.Fatal("expected CommonLbConfig.ZoneAwareLbConfig to be set")
@@ -357,7 +358,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 	t.Run("sets ZoneAwareLbConfig with nil MinClusterSize", func(t *testing.T) {
 		c := newCluster()
 		za := &networking.ZoneAwareLoadBalancerSetting{Enabled: wrappers.Bool(true)}
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true, nil)
 		zaCfg := c.CommonLbConfig.GetZoneAwareLbConfig()
 		if zaCfg == nil {
 			t.Fatal("expected ZoneAwareLbConfig to be set even without MinClusterSize")
@@ -374,7 +375,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 			MinClusterSize: &wrappers.UInt32Value{Value: 7},
 		}
 		// ZoneAwareLbConfig is always set; enableSelfDiscovery=false only triggers a warning.
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", false)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", false, nil)
 		if c.CommonLbConfig.GetZoneAwareLbConfig() == nil {
 			t.Error("expected ZoneAwareLbConfig to be set even when self-discovery is off")
 		}
@@ -383,7 +384,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 	t.Run("region-buckets CLA priorities", func(t *testing.T) {
 		c := newCluster()
 		za := &networking.ZoneAwareLoadBalancerSetting{Enabled: wrappers.Bool(true)}
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true, nil)
 		// region1 endpoints (any zone) → 0, region2 → 1.
 		want := []uint32{0, 0, 1}
 		for i, ep := range c.LoadAssignment.Endpoints {
@@ -397,7 +398,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 	t.Run("nil LoadAssignment is safe", func(t *testing.T) {
 		c := &cluster.Cluster{CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
 		za := &networking.ZoneAwareLoadBalancerSetting{Enabled: wrappers.Bool(true)}
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true, nil)
 		// ZoneAwareLbConfig still gets set even without a LoadAssignment.
 		if c.CommonLbConfig.GetZoneAwareLbConfig() == nil {
 			t.Error("expected ZoneAwareLbConfig set even with nil LoadAssignment")
@@ -407,7 +408,7 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 	t.Run("disabled sets routing_enabled 0% and leaves priorities untouched", func(t *testing.T) {
 		c := newCluster()
 		za := &networking.ZoneAwareLoadBalancerSetting{Enabled: wrappers.Bool(false)}
-		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true)
+		loadbalancer.ZoneAwareLBSettings{Setting: za}.ApplyToCluster(c, nil, proxyLocality, nil, false, "test-proxy", true, nil)
 		zaCfg := c.CommonLbConfig.GetZoneAwareLbConfig()
 		if zaCfg == nil {
 			t.Fatal("expected ZoneAwareLbConfig to be set even when disabled")
@@ -422,6 +423,41 @@ func TestApplyZoneAwareLoadBalancer(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestClusterBuilderPassesSelfDiscoveryWarned checks that a ClusterBuilder gives the flag of its proxy
+// to the log about zone-aware load balancing without proxy self-discovery. A ClusterBuilder is
+// created for each CDS generation, so the flag of the proxy is what makes the warning one per connection.
+func TestClusterBuilderPassesSelfDiscoveryWarned(t *testing.T) {
+	mesh := &meshconfig.MeshConfig{ZoneAwareLbSetting: &networking.ZoneAwareLoadBalancerSetting{Enabled: wrappers.Bool(true)}}
+	push := model.NewPushContext()
+	push.Mesh = mesh
+	svc := &model.Service{Hostname: "svc.default.svc.cluster.local"}
+	for _, tt := range []struct {
+		name          string
+		selfDiscovery bool
+	}{
+		{name: "self-discovery off"},
+		{name: "self-discovery on", selfDiscovery: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := &model.Proxy{
+				Type:                model.Router,
+				Metadata:            &model.NodeMetadata{EnableSelfDiscovery: model.StringBool(tt.selfDiscovery)},
+				SelfDiscoveryWarned: new(atomic.Bool),
+			}
+			cb := NewClusterBuilder(proxy, &model.PushRequest{Push: push}, nil)
+			c := &cluster.Cluster{ClusterDiscoveryType: &cluster.Cluster_Type{Type: cluster.Cluster_EDS}}
+			cb.applyTrafficPolicy(svc, buildClusterOpts{
+				mutable: newClusterWrapper(c), mesh: mesh,
+				direction: model.TrafficDirectionOutbound, clusterMode: SniDnatClusterMode,
+			})
+			// The flag does not change the cluster.
+			assert.Equal(t, c.GetCommonLbConfig().GetZoneAwareLbConfig() != nil, true)
+			// Only the log sets the flag, so it is set only for the proxy without self-discovery.
+			assert.Equal(t, proxy.SelfDiscoveryWarned.Load(), !tt.selfDiscovery)
+		})
+	}
 }
 
 func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
@@ -559,7 +595,7 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 			},
 		}
 		applyLoadBalancer(nil, c, lb, &model.Port{Protocol: protocol.HTTP}, nil, nil, &meshconfig.MeshConfig{}, nil,
-			model.SidecarProxy, "", false)
+			model.SidecarProxy, "", false, nil)
 
 		assert.Equal(t, unmarshalPolicy(t, c).GetWeightUpdatePeriod(), durationpb.New(time.Second))
 	})

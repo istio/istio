@@ -17,6 +17,7 @@ package core
 import (
 	"fmt"
 	"math"
+	"sync/atomic"
 	"time"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
@@ -159,6 +160,10 @@ type ClusterBuilder struct {
 	credentialSocketExist     bool
 	fileCredentialSocketExist bool
 	connectionSettings        *meshconfig.ProxyConfig_ConnectionSettings
+
+	// selfDiscoveryWarned is the SelfDiscoveryWarned flag of the proxy. It only selects the level of
+	// a log line and does not change the clusters, so it is not a part of clusterCache.
+	selfDiscoveryWarned *atomic.Bool
 }
 
 // NewClusterBuilder builds an instance of ClusterBuilder.
@@ -181,6 +186,8 @@ func NewClusterBuilder(proxy *model.Proxy, req *model.PushRequest, cache model.X
 		configNamespace:    proxy.ConfigNamespace,
 		req:                req,
 		cache:              cache,
+
+		selfDiscoveryWarned: proxy.SelfDiscoveryWarned,
 	}
 	if proxy.Type == model.Router && proxy.MergedGateway != nil {
 		cb.gatewayClientCredential = proxy.MergedGateway.BackendClientCredential

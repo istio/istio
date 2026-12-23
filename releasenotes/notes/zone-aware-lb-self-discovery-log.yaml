@@ -5,4 +5,4 @@ area: traffic-management
 releaseNotes:
   - |
     **Fixed** istiod logging a warning each time it built a cluster with `zoneAwareLbSetting` for a proxy
-    that has not enabled self-discovery. The warning is now logged once per proxy.
+    that has not enabled self-discovery. The warning is now logged once per proxy connection.

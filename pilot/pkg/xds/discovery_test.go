@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	uatomic "go.uber.org/atomic"
 	"google.golang.org/grpc"
@@ -121,6 +122,25 @@ func wgDoneOrTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 	case <-time.After(timeout):
 		return false
 	}
+}
+
+// TestProxySelfDiscoveryWarned checks the flag that makes the warning about zone-aware load
+// balancing without proxy self-discovery a warning once per connection.
+func TestProxySelfDiscoveryWarned(t *testing.T) {
+	s := &DiscoveryServer{}
+	node := &core.Node{Id: "router~10.0.0.1~gateway.istio-system~istio-system.svc.cluster.local"}
+	proxy, err := s.initProxyMetadata(node)
+	assert.NoError(t, err)
+	// A proxy that connects again gets a new Proxy with its own flag, so it is warned again.
+	reconnected, err := s.initProxyMetadata(node)
+	assert.NoError(t, err)
+	assert.Equal(t, proxy.SelfDiscoveryWarned != nil, true)
+	assert.Equal(t, reconnected.SelfDiscoveryWarned != nil, true)
+	assert.Equal(t, proxy.SelfDiscoveryWarned != reconnected.SelfDiscoveryWarned, true)
+
+	// A debug endpoint builds clusters for a copy of the Proxy. The copy is for the same connection,
+	// so it must have the same flag, or each debug request would log the warning again.
+	assert.Equal(t, cloneProxy(proxy).SelfDiscoveryWarned == proxy.SelfDiscoveryWarned, true)
 }
 
 func TestSendPushesManyPushes(t *testing.T) {
