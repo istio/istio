@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 62498
+releaseNotes:
+  - |
+    **Fixed** an issue where resources generated for a Gateway were kept after Istio stopped rendering them, for example
+    after removing an HPA overlay or changing the `gatewayClassName`. Existing leftover resources are deleted on upgrade.

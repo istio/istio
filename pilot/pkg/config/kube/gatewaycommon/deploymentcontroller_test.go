@@ -27,7 +27,9 @@ import (
 
 	"go.uber.org/atomic"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1433,6 +1435,73 @@ func TestGatewayReconcileContinuesWhenVersionWriteFails(t *testing.T) {
 		retry.Message("gateway Deployment and Service were not applied after version annotation write failed"))
 }
 
+func TestPruneUnrenderedResources(t *testing.T) {
+	meta := func(name string, managed bool, owner types.UID) metav1.ObjectMeta {
+		m := metav1.ObjectMeta{
+			Name:            name,
+			Namespace:       "default",
+			OwnerReferences: []metav1.OwnerReference{{Name: "gw", UID: owner}},
+		}
+		if managed {
+			m.Labels = map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"}
+		}
+		return m
+	}
+	c := kube.NewFakeClient(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+		&appsv1.Deployment{ObjectMeta: meta("stale", true, "gw-uid")},
+		&corev1.Service{ObjectMeta: meta("stale", true, "gw-uid")},
+		&corev1.ServiceAccount{ObjectMeta: meta("stale", true, "gw-uid")},
+		&autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta("stale", true, "gw-uid")},
+		&policyv1.PodDisruptionBudget{ObjectMeta: meta("stale", true, "gw-uid")},
+		// Rendered name, but the HPA and PDB need an overlay to be rendered.
+		&appsv1.Deployment{ObjectMeta: meta("gw-istio", true, "gw-uid"), Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{}}},
+		&corev1.Service{ObjectMeta: meta("gw-istio", true, "gw-uid")},
+		&corev1.ServiceAccount{ObjectMeta: meta("gw-istio", true, "gw-uid")},
+		&autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta("gw-istio", true, "gw-uid")},
+		&policyv1.PodDisruptionBudget{ObjectMeta: meta("gw-istio", true, "gw-uid")},
+		&appsv1.Deployment{ObjectMeta: meta("user", false, "gw-uid")},
+		&corev1.Service{ObjectMeta: meta("other-owner", true, "other-uid")},
+	)
+	tw := revisions.NewTagWatcher(c, "default", "istio-system")
+	env := newTestEnv()
+	d := NewDeploymentController(c, "", env, testInjectionConfig(t, ""), func(fn func()) {}, tw, "", "")
+	d.patcher = func(schema.GroupVersionResource, string, string, []byte, ...string) error {
+		return nil
+	}
+	stop := test.NewStop(t)
+	gws := clienttest.Wrap(t, d.gateways)
+	env.PushContext().InitDone.Store(true)
+	go tw.Run(stop)
+	go d.Run(stop)
+	c.RunAndWait(stop)
+	kube.WaitForCacheSync("test", stop, d.queue.HasSynced)
+	gws.Create(&k8s.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: "gw-uid"},
+		Spec: k8s.GatewaySpec{
+			GatewayClassName: k8s.ObjectName(features.GatewayAPIDefaultGatewayClass),
+		},
+	})
+
+	exists := func(r schema.GroupVersionResource, name string) bool {
+		return d.clients[r].Get(name, "default") != nil
+	}
+	for _, r := range []schema.GroupVersionResource{
+		gvr.Deployment, gvr.Service, gvr.ServiceAccount, gvr.HorizontalPodAutoscaler, gvr.PodDisruptionBudget,
+	} {
+		assert.EventuallyEqual(t, func() bool { return exists(r, "stale") }, false,
+			retry.Timeout(time.Second*5), retry.Message(r.Resource))
+	}
+	assert.EventuallyEqual(t, func() bool {
+		return exists(gvr.HorizontalPodAutoscaler, "gw-istio") || exists(gvr.PodDisruptionBudget, "gw-istio")
+	}, false, retry.Timeout(time.Second*5))
+	assert.Equal(t, exists(gvr.Deployment, "gw-istio"), true)
+	assert.Equal(t, exists(gvr.Service, "gw-istio"), true)
+	assert.Equal(t, exists(gvr.ServiceAccount, "gw-istio"), true)
+	assert.Equal(t, exists(gvr.Deployment, "user"), true)
+	assert.Equal(t, exists(gvr.Service, "other-owner"), true)
+}
+
 func TestApplySafeguards(t *testing.T) {
 	// Create a minimal DeploymentController just to test the apply() method safeguards
 	// We mock out everything the apply() method needs beyond the safeguard checks
@@ -1440,7 +1509,7 @@ func TestApplySafeguards(t *testing.T) {
 	stop := test.NewStop(t)
 	c.RunAndWait(stop)
 	d := &DeploymentController{
-		clients:     map[schema.GroupVersionResource]Getter{},
+		clients:     map[schema.GroupVersionResource]ResourceClient{},
 		deployments: kclient.New[*appsv1.Deployment](c),
 		patcher: func(gvr schema.GroupVersionResource, name string, namespace string, data []byte, subresources ...string) error {
 			return nil // mock patcher
