@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: istioctl
+issue:
+  - 61155
+releaseNotes:
+  - |
+    **Fixed** an issue where `istioctl uninstall` left behind the Gateway deployment
+    and status controllers' leader election Leases when removing an istiod revision.
+    This also cleans up Leases created by older versions of istiod.
