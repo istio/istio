@@ -15,7 +15,7 @@ dynamicModule:
 ```
 
 The module uses Envoy's Rust dynamic modules SDK, which `header_injector/Cargo.toml`
-pins to an Envoy commit. The Docker build runs the unit tests with the SDK's mocks
+pins to an Envoy release. The Docker build runs the unit tests with the SDK's mocks
 and cross-compiles a Rust `cdylib`. OCI images contain `/plugin.so` in their final
 layer and include explicit Linux architecture metadata.
 
@@ -27,18 +27,26 @@ anything that has shipped in an Envoy release is never changed in place, and is
 deprecated for at least four releases before it is removed. Envoy also loads a
 module built against a different ABI version, logging a warning.
 
+That guarantee does not cover Envoy's main branch: anything added since the last
+release may be renamed or removed without notice. A module imports every callback
+its SDK declares, whether it uses it or not, so a module built against an SDK
+from Envoy's main branch can fail to load with an `undefined symbol` error after
+the next proxy update. This is why the SDK is pinned to a release, and not to the
+Envoy commit the proxy is built from.
+
 Rebuild and republish the images only when the module itself changes or when
-Envoy breaks a part of the ABI that the module uses. Such a break also makes the
+Envoy breaks a part of the ABI that the module imports. Such a break also makes the
 integration tests that load these images fail.
 
-Before rebuilding, update the pinned SDK to the newest Envoy commit, which is the
-one used by the proxy revision in `istio.deps`:
+Before rebuilding, update the pinned SDK to the newest Envoy release that the
+proxy revision in `istio.deps` includes. For a proxy built from Envoy `1.N.0-dev`
+that is the newest `v1.(N-1).x` release:
 
 ```sh
 samples/dynamic_modules/header_injector/update_envoy_sdk.sh
 ```
 
-The script updates `Cargo.toml` and `Cargo.lock`, and needs `cargo`. Commit both files.
+The script updates `Cargo.toml` and `Cargo.lock`, and needs `cargo` and `git`. Commit both files.
 
 To build amd64/arm64 OCI archives without publishing:
 

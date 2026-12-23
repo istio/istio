@@ -69,6 +69,15 @@ func (c *ConfigWriter) PrintConnectionsDump(filter ConnectionsFilter, outputForm
 		}
 		return true
 	})
+	for i := range workloads {
+		conns := &workloads[i].Connections
+		switch filter.Direction {
+		case "inbound":
+			conns.Outbound = conns.Outbound[:0]
+		case "outbound":
+			conns.Inbound = conns.Inbound[:0]
+		}
+	}
 	out, err := json.MarshalIndent(workloads, "", "    ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal workloads: %v", err)

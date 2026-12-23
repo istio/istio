@@ -22,6 +22,7 @@ import (
 
 	udpa "github.com/cncf/xds/go/udpa/type/v1"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
@@ -31,6 +32,8 @@ import (
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"istio.io/api/label"
@@ -40,6 +43,7 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
+	pilotxds "istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
@@ -1326,6 +1330,10 @@ spec:
 }
 
 func setupWaypointTest(t *testing.T, configs ...string) (*xds.FakeDiscoveryServer, *model.Proxy) {
+	return setupWaypointTestWithOptions(t, xds.FakeOptions{}, configs...)
+}
+
+func setupWaypointTestWithOptions(t *testing.T, opts xds.FakeOptions, configs ...string) (*xds.FakeDiscoveryServer, *model.Proxy) {
 	test.SetForTest(t, &features.EnableDualStack, true)
 	test.SetForTest(t, &features.EnableIngressWaypointRouting, true)
 	c := joinYaml(configs...)
@@ -1338,11 +1346,10 @@ func setupWaypointTest(t *testing.T, configs ...string) (*xds.FakeDiscoveryServe
 		},
 	})
 	// Ambient controller needs objects as kube, so apply to both
-	d := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
-		ConfigString:           c,
-		KubernetesObjectString: c,
-		MeshConfig:             mc,
-	})
+	opts.ConfigString = c
+	opts.KubernetesObjectString = c
+	opts.MeshConfig = mc
+	d := xds.NewFakeDiscoveryServer(t, opts)
 	proxy := d.SetupProxy(&model.Proxy{
 		Type:            model.Waypoint,
 		ConfigNamespace: "default",
@@ -1507,6 +1514,113 @@ func TestWaypointScopedAddressPush(t *testing.T) {
 	})
 	ads.ExpectResponse(t)
 }
+
+// TestWaypointScopedRulePush verifies that a DestinationRule or VirtualService edit only pushes to the waypoints
+// that route the rule's host.
+func TestWaypointScopedRulePush(t *testing.T) {
+	inNamespace := func(config, ns, ip string) string {
+		r := strings.NewReplacer("namespace: default", "namespace: "+ns, "3.0.0.", ip, "app.com", "app."+ns+".com",
+			"1.2.3.4", "1.2.3.5", "waypoint.default.svc", "waypoint."+ns+".svc")
+		return r.Replace(config)
+	}
+	other := func(config string) string { return inNamespace(config, "other", "3.0.1.") }
+	setup := func(t *testing.T) (*xds.FakeDiscoveryServer, *xdsAdsPair) {
+		// The debounce merges the several events of one change into a single push.
+		d, _ := setupWaypointTestWithOptions(t, xds.FakeOptions{DebounceTime: 20 * time.Millisecond},
+			waypointGateway, waypointSvc, waypointInstance, appServiceEntry,
+			other(waypointGateway), other(waypointSvc), other(waypointInstance), other(appServiceEntry))
+		connect := func(id string) *xdsAds {
+			ads := d.ConnectADS().WithType(v3.ClusterType).WithID(id)
+			ads.RequestResponseAck(t, nil)
+			return ads
+		}
+		return d, &xdsAdsPair{
+			local: connect("waypoint~3.0.0.1~waypoint-pod.default~default.svc.cluster.local"),
+			other: connect("waypoint~3.0.1.1~waypoint-pod.other~other.svc.cluster.local"),
+		}
+	}
+	rule := func(kind config.GroupVersionKind, ns string) config.Config {
+		host := "app." + ns + ".com"
+		if ns == "default" {
+			host = "app.com"
+		}
+		meta := config.Meta{GroupVersionKind: kind, Name: "rule", Namespace: ns}
+		if kind == gvk.DestinationRule {
+			return config.Config{Meta: meta, Spec: &networking.DestinationRule{
+				Host: host, Subsets: []*networking.Subset{{Name: "v1", Labels: map[string]string{"version": "v1"}}},
+			}}
+		}
+		return config.Config{Meta: meta, Spec: &networking.VirtualService{
+			Hosts: []string{host},
+			Http:  []*networking.HTTPRoute{{Route: []*networking.HTTPRouteDestination{{Destination: &networking.Destination{Host: host}}}}},
+		}}
+	}
+
+	for _, kind := range []config.GroupVersionKind{gvk.DestinationRule, gvk.VirtualService} {
+		t.Run(kind.Kind, func(t *testing.T) {
+			t.Run("filtered", func(t *testing.T) {
+				d, ads := setup(t)
+				create := func(ns string) func() {
+					return func() {
+						if _, err := d.Store().Create(rule(kind, ns)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				edit := func() {
+					edited := d.Store().Get(kind, "rule", "default").DeepCopy()
+					if kind == gvk.DestinationRule {
+						spec := edited.Spec.(*networking.DestinationRule)
+						spec.Subsets = append(spec.Subsets, &networking.Subset{Name: "v2", Labels: map[string]string{"version": "v2"}})
+					} else {
+						edited.Spec.(*networking.VirtualService).Http[0].Retries = &networking.HTTPRetry{Attempts: 3}
+					}
+					if _, err := d.Store().Update(edited); err != nil {
+						t.Fatal(err)
+					}
+				}
+				remove := func() {
+					if err := d.Store().Delete(kind, "rule", "default", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				steps := []struct {
+					name     string
+					change   func()
+					pushed   func(*xdsAdsPair) *xdsAds
+					unpushed func(*xdsAdsPair) *xdsAds
+				}{
+					{"create", create("default"), func(p *xdsAdsPair) *xdsAds { return p.local }, func(p *xdsAdsPair) *xdsAds { return p.other }},
+					{"create other", create("other"), func(p *xdsAdsPair) *xdsAds { return p.other }, func(p *xdsAdsPair) *xdsAds { return p.local }},
+					{"edit", edit, func(p *xdsAdsPair) *xdsAds { return p.local }, func(p *xdsAdsPair) *xdsAds { return p.other }},
+					// The deleted rule's hosts are unknown, so other waypoints may be pushed.
+					{"delete", remove, func(p *xdsAdsPair) *xdsAds { return p.local }, nil},
+				}
+				for _, step := range steps {
+					step.change()
+					step.pushed(ads).ExpectResponse(t)
+					if step.unpushed != nil {
+						step.unpushed(ads).ExpectNoResponse(t)
+					}
+				}
+			})
+			t.Run("unfiltered", func(t *testing.T) {
+				test.SetForTest(t, &features.FilterWaypointConfig, false)
+				d, ads := setup(t)
+				if _, err := d.Store().Create(rule(kind, "default")); err != nil {
+					t.Fatal(err)
+				}
+				ads.local.ExpectResponse(t)
+				ads.other.ExpectResponse(t)
+			})
+		})
+	}
+}
+
+type (
+	xdsAds     = pilotxds.AdsTest
+	xdsAdsPair struct{ local, other *xdsAds }
+)
 
 // TestWaypointDeltaClustersRouteToNonWaypointService verifies that a VirtualService-only delta push
 // adds the waypoint's outbound cluster for a backend that a new route references, and removes it
@@ -1769,4 +1883,135 @@ func TestWaypointConnectOriginateHasHTTP2Keepalive(t *testing.T) {
 	g.Expect(keepalive).NotTo(BeNil(), "connect_originate must send HTTP/2 PINGs to detect dead peers")
 	g.Expect(keepalive.GetInterval().AsDuration()).To(Equal(10 * time.Second))
 	g.Expect(keepalive.GetTimeout().AsDuration()).To(Equal(20 * time.Second))
+}
+
+func TestConnectOriginateTCPKeepalive(t *testing.T) {
+	meshKeepalive := &networking.ConnectionPoolSettings_TCPSettings_TcpKeepalive{
+		Probes:   3,
+		Time:     durationpb.New(30 * time.Second),
+		Interval: durationpb.New(5 * time.Second),
+	}
+	wantKeepalive := &core.TcpKeepalive{
+		KeepaliveProbes:   wrapperspb.UInt32(3),
+		KeepaliveTime:     wrapperspb.UInt32(30),
+		KeepaliveInterval: wrapperspb.UInt32(5),
+	}
+	waypoint := func() *model.Proxy {
+		return &model.Proxy{
+			Type:            model.Waypoint,
+			ConfigNamespace: "default",
+			Labels: map[string]string{
+				label.IoK8sNetworkingGatewayGatewayName.Name: "waypoint",
+				label.GatewayManaged.Name:                    constants.ManagedGatewayMeshControllerLabel,
+			},
+			IPAddresses: []string{"3.0.0.1"},
+		}
+	}
+	gateway := func() *model.Proxy {
+		labels := map[string]string{
+			"istio":                    "ingressgateway",
+			label.TopologyNetwork.Name: "network-1",
+		}
+		return &model.Proxy{
+			Type:            model.Router,
+			ConfigNamespace: "istio-system",
+			Labels:          labels,
+			IPAddresses:     []string{"10.0.0.1"},
+			Metadata:        &model.NodeMetadata{Labels: labels},
+		}
+	}
+	eastWest := func() *model.Proxy {
+		return &model.Proxy{
+			Type:            model.Waypoint,
+			ConfigNamespace: "istio-system",
+			Labels: map[string]string{
+				label.IoK8sNetworkingGatewayGatewayName.Name: "eastwest",
+				label.GatewayManaged.Name:                    constants.ManagedGatewayEastWestControllerLabel,
+				label.TopologyNetwork.Name:                   "network-1",
+			},
+			IPAddresses: []string{"10.0.0.2"},
+		}
+	}
+	cases := []struct {
+		name         string
+		proxy        func() *model.Proxy
+		configs      string
+		tcpKeepalive *networking.ConnectionPoolSettings_TCPSettings_TcpKeepalive
+		// clusters that own a TCP connection to the HBONE peer
+		clusters []string
+		want     *core.TcpKeepalive
+	}{
+		{
+			name:         "waypoint with mesh keepalive",
+			proxy:        waypoint,
+			configs:      joinYaml(waypointGateway, waypointSvc, waypointInstance),
+			tcpKeepalive: meshKeepalive,
+			clusters:     []string{"connect_originate"},
+			want:         wantKeepalive,
+		},
+		{
+			name:     "waypoint without mesh keepalive",
+			proxy:    waypoint,
+			configs:  joinYaml(waypointGateway, waypointSvc, waypointInstance),
+			clusters: []string{"connect_originate"},
+			want:     nil,
+		},
+		{
+			name:         "gateway with mesh keepalive",
+			proxy:        gateway,
+			tcpKeepalive: meshKeepalive,
+			clusters:     []string{"connect_originate", "outer_connect_originate"},
+			want:         wantKeepalive,
+		},
+		{
+			name:     "gateway without mesh keepalive",
+			proxy:    gateway,
+			clusters: []string{"connect_originate", "outer_connect_originate"},
+			want:     nil,
+		},
+		{
+			name:         "east-west gateway with mesh keepalive",
+			proxy:        eastWest,
+			tcpKeepalive: meshKeepalive,
+			clusters:     []string{"forward_inner_connect"},
+			want:         wantKeepalive,
+		},
+		{
+			name:     "east-west gateway without mesh keepalive",
+			proxy:    eastWest,
+			clusters: []string{"forward_inner_connect"},
+			want:     nil,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableDualStack, true)
+			test.SetForTest(t, &features.EnableIngressWaypointRouting, true)
+			test.SetForTest(t, &features.MultiNetworkGatewayAPI, true)
+			test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+			test.SetForTest(t, &features.EnableAmbientIngressMultiNetwork, true)
+			test.SetForTest(t, &features.EnableHBONESend, true)
+
+			mc := mesh.DefaultMeshConfig()
+			mc.TcpKeepalive = tt.tcpKeepalive
+			d := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+				ConfigString:           tt.configs,
+				KubernetesObjectString: tt.configs,
+				MeshConfig:             mc,
+			})
+			clusters := xdstest.ExtractClusters(d.Clusters(d.SetupProxy(tt.proxy())))
+
+			for _, name := range tt.clusters {
+				c := clusters[name]
+				if c == nil {
+					t.Fatalf("cluster %s not found", name)
+				}
+				assert.Equal(t, c.GetUpstreamConnectionOptions().GetTcpKeepalive(), tt.want)
+			}
+			// The inner tunnel of double HBONE connects to an internal listener, so it never gets TCP keepalive.
+			if c := clusters["inner_connect_originate"]; c != nil {
+				assert.Equal(t, c.GetUpstreamConnectionOptions().GetTcpKeepalive(), nil)
+			}
+		})
+	}
 }

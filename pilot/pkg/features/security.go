@@ -112,6 +112,13 @@ var (
 			"enabling different authentication schemes (OAuth, LDAP, API keys) for different API paths. "+
 			"Each provider gets its own filter chain with provider-specific metadata matching.").Get()
 
+	ProxylessGRPCIgnoreCustomAuthz = env.Register(
+		"PILOT_PROXYLESS_GRPC_IGNORE_CUSTOM_AUTHZ",
+		false,
+		"Proxyless gRPC cannot call an external authorizer, so by default a CUSTOM authorization policy "+
+			"that selects a proxyless gRPC server denies the requests it matches. If enabled, proxyless gRPC "+
+			"servers ignore CUSTOM policies and do not enforce them, which was the behavior before this setting existed.").Get()
+
 	EnableExtendedSpiffeIDs = env.Register(
 		"PILOT_ENABLE_EXTENDED_SPIFFE_IDS",
 		true,

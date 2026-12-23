@@ -168,6 +168,27 @@ func (b Builder) BuildHTTPRBACForRoute() map[rbacpb.RBAC_Action]*rbachttp.RBAC {
 	return out
 }
 
+// BuildEnforcedRBAC returns the enforced RBAC rules for the DENY and ALLOW actions, keyed by action.
+// It is for data planes that take bare RBAC rules with no shadow rules and no LOG action, such as
+// proxyless gRPC. AUDIT and dry-run policies never enforce, so they are left out. An action is
+// absent if no enforced policy for it applies.
+func (b Builder) BuildEnforcedRBAC() map[rbacpb.RBAC_Action]*rbacpb.RBAC {
+	if b.option.IsCustomBuilder {
+		return nil
+	}
+	logger := &AuthzLogger{}
+	defer logger.Report()
+
+	out := make(map[rbacpb.RBAC_Action]*rbacpb.RBAC, 2)
+	if rule := b.build(b.denyPolicies, rbacpb.RBAC_DENY, false, logger); rule != nil && rule.rules != nil {
+		out[rbacpb.RBAC_DENY] = rule.rules
+	}
+	if rule := b.build(b.allowPolicies, rbacpb.RBAC_ALLOW, false, logger); rule != nil && rule.rules != nil {
+		out[rbacpb.RBAC_ALLOW] = rule.rules
+	}
+	return out
+}
+
 // BuildTCP returns the TCP filters built from the authorization policy.
 func (b Builder) BuildTCP() []*listener.Filter {
 	return build(b, b.buildTCP, "TCP", true)

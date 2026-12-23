@@ -8,12 +8,13 @@ license = "Apache-2.0"
 [lib]
 crate-type = ["cdylib"]
 
-# The SDK is pinned to an Envoy commit: the one that the proxy revision in istio.deps
-# (PROXY_REPO_SHA) was built from when this was last updated. Before rebuilding the images,
-# run ./update_envoy_sdk.sh to move both entries below, and Cargo.lock, to the newest one.
+# The SDK is pinned to the newest Envoy release that the proxy revision in istio.deps (PROXY_REPO_SHA)
+# includes. Envoy keeps the dynamic modules ABI stable only once it has shipped in a release, so a
+# module built against Envoy's main branch can stop loading on the next proxy update. Before
+# rebuilding the images, run ./update_envoy_sdk.sh to move both entries below, and Cargo.lock.
 [dependencies]
-envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "7188ee1c44307366b060696b2308017bcda2c984" }
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", tag = "v1.40.2" }
 serde_json = "1"
 
 [dev-dependencies]
-envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "7188ee1c44307366b060696b2308017bcda2c984", features = ["mock"] }
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", tag = "v1.40.2", features = ["mock"] }

@@ -216,7 +216,8 @@ func filterUnaffectedUpdates(proxy *model.Proxy, req *model.PushRequest) (*model
 }
 
 // filterWaypointUpdates drops the updates a waypoint's scope does not depend on: services and their
-// endpoints outside the scope, and Address changes attached to other waypoints. Other kinds depend on
+// endpoints outside the scope, DestinationRules and VirtualServices for other services, and Address changes
+// attached to other waypoints. Other kinds depend on
 // more than the scope, such as policies, and are always kept.
 func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.PushRequest, bool) {
 	if len(req.ConfigsUpdated) == 0 {
@@ -241,6 +242,11 @@ func filterWaypointUpdates(proxy *model.Proxy, req *model.PushRequest) (*model.P
 				(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, rootNs)) ||
 				isWaypointService(proxy, config) ||
 				isAttachedService(req.Push, proxy, config, &attached) {
+				relevant.Insert(config)
+			}
+		case kind.DestinationRule, kind.VirtualService:
+			if proxy.SidecarScope.DependsOnConfig(config, rootNs) ||
+				(proxy.PrevSidecarScope != nil && proxy.PrevSidecarScope.DependsOnConfig(config, rootNs)) {
 				relevant.Insert(config)
 			}
 		default:

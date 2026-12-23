@@ -2887,7 +2887,7 @@ func TestBuildDeltaHTTPRoutesGateway(t *testing.T) {
 		})
 	}
 
-	t.Run("route no longer present in merged gateway falls back conservatively", func(t *testing.T) {
+	t.Run("route no longer present in merged gateway preserves draining RDS resource", func(t *testing.T) {
 		// http.9090 is watched but no current gateway server maps to it (e.g. the gateway
 		// that used to own it was deleted); PrevMergedGateway does not track ServersByRouteName,
 		// so it must be conservatively treated as affected whenever anything changes. Uses a
@@ -2900,16 +2900,21 @@ func TestBuildDeltaHTTPRoutesGateway(t *testing.T) {
 			}),
 		}
 		watchedWithDeletedRoute := &model.WatchedResource{ResourceNames: sets.New("http.80", "http.8080", "http.9090")}
-		routes, _, _, usedDelta := cg.ConfigGen.BuildDeltaHTTPRoutes(proxy, req, watchedWithDeletedRoute)
+		routes, removed, _, usedDelta := cg.ConfigGen.BuildDeltaHTTPRoutes(proxy, req, watchedWithDeletedRoute)
 		if !usedDelta {
 			t.Fatal("expected a delta response")
+		}
+		// The incremental generator leaves http.9090 unchanged while its listener
+		// drains. The full-response fallback computes removals separately in pushDeltaXds.
+		if len(removed) != 0 {
+			t.Fatalf("got removed routes %v, want none while the old listener drains", removed)
 		}
 		got := sets.New[string]()
 		for _, r := range routes {
 			got.Insert(r.Name)
 		}
-		if !got.Equals(sets.New("http.80", "http.9090")) {
-			t.Fatalf("got routes %v, want [http.80 http.9090]", got)
+		if !got.Equals(sets.New("http.80")) {
+			t.Fatalf("got routes %v, want [http.80]", got)
 		}
 	})
 

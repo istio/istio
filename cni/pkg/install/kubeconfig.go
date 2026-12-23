@@ -125,6 +125,23 @@ func createKubeConfig(cfg *config.InstallConfig) (kubeconfig, error) {
 	}, nil
 }
 
+// checkValidKubeConfig returns an error if the kubeconfig on disk does not match what we would write now.
+// If the current kubeconfig cannot be built, there is nothing to compare against and it returns nil.
+func checkValidKubeConfig(cfg *config.InstallConfig) error {
+	kc, err := createKubeConfig(cfg)
+	if err != nil {
+		return nil
+	}
+	existing, err := os.ReadFile(filepath.Join(cfg.CNIAgentRunDir, constants.CNIPluginKubeconfName))
+	if err != nil {
+		return err
+	}
+	if string(existing) != kc.Full {
+		return fmt.Errorf("kubeconfig is out of date")
+	}
+	return nil
+}
+
 // writeKubeConfigFile will rewrite/replace the kubeconfig used by the CNI plugin.
 // We are the only consumers of this file and it resides in our owned rundir on the host node,
 // so we are good to simply write it out if our watched svcacct token changes.

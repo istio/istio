@@ -234,6 +234,9 @@ func (w *webhookInfo) addHandler(fn func()) {
 
 // NewServer creates a new Server instance based on the provided arguments.
 func NewServer(args *PilotArgs, initFuncs ...func(*Server)) (*Server, error) {
+	if features.EnableKubeClientMetrics {
+		kubelib.RegisterClientMetrics()
+	}
 	e := model.NewEnvironment()
 	e.DomainSuffix = args.RegistryOptions.KubeOptions.DomainSuffix
 

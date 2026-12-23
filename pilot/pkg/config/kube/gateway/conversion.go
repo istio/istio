@@ -1845,6 +1845,17 @@ type parentInfo struct {
 	Protocol    k8s.ProtocolType
 }
 
+// Equals reports whether two parentInfo values are equivalent.
+func (p parentInfo) Equals(other parentInfo) bool {
+	return p.InternalName == other.InternalName &&
+		p.OriginalHostname == other.OriginalHostname &&
+		p.SectionName == other.SectionName &&
+		p.Port == other.Port &&
+		p.Protocol == other.Protocol &&
+		slices.Equal(p.Hostnames, other.Hostnames) &&
+		slices.EqualFunc(p.AllowedKinds, other.AllowedKinds, gatewaycommon.RouteGroupKindEqual)
+}
+
 // routeParentReference holds information about a route's parent reference
 type routeParentReference struct {
 	// InternalName refers to the internal name of the parent we can reference it by. For example, "mesh" or "my-ns/my-gateway"

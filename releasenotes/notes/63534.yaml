@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63534
+releaseNotes:
+  - |
+    **Fixed** an issue where istiod sent a sidecar an inbound filter chain for port 0, which Envoy rejects as a duplicate of the passthrough chain,
+    when the proxy was connected while its Pod was unknown to istiod and a Service selecting it had a named `targetPort` that the pod does not declare.

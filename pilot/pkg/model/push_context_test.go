@@ -2372,7 +2372,7 @@ func TestInitPushContext(t *testing.T) {
 		// These are not feasible/worth comparing
 		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}),
 		cmpopts.IgnoreUnexported(IstioEndpoint{}),
-		cmpopts.IgnoreFields(PushContext{}, "seq"),
+		cmpopts.IgnoreFields(PushContext{}, "seq", "waypointIdx"),
 		cmpopts.IgnoreInterfaces(struct{ mesh.Holder }{}),
 		protocmp.Transform(),
 	)

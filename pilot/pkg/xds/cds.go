@@ -50,12 +50,9 @@ var skippedCdsConfigs = sets.New(
 	kind.Address,
 )
 
-// Map all aditional configs that impact CDS for gateways.
-// Gateway resources can impact VirtualService selection and so should need a push.
+// Map all additional configs that impact CDS for gateways.
 var pushCdsGatewayConfig = func() sets.Set[kind.Kind] {
-	s := sets.New(
-		kind.Gateway,
-	)
+	s := sets.New[kind.Kind]()
 	if features.JwksFetchMode != jwt.Istiod {
 		s.Insert(kind.RequestAuthentication)
 	}
@@ -85,7 +82,7 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 
 	relevantUpdates := make(sets.Set[model.ConfigKey])
 	filtered := false
-	checkGateway := false
+	var gatewayConfigs []model.ConfigKey
 	for config := range req.ConfigsUpdated {
 		// Check if all updates are ServiceEntry (headless endpoint marker)
 		if config.Kind != kind.ServiceEntry {
@@ -96,8 +93,9 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 		// servers drive the SNI-DNAT clusters, so Gateway changes must be considered for them as well.
 		if proxy.Type == model.Router || proxy.IsAmbientEastWestGateway() {
 			if config.Kind == kind.Gateway {
-				// Do the check outside of the loop since its slow; just trigger we need it
-				checkGateway = true
+				// Defer the gateway diff check until after the loop.
+				gatewayConfigs = append(gatewayConfigs, config)
+				continue
 			}
 
 			if _, f := pushCdsGatewayConfig[config.Kind]; f {
@@ -120,12 +118,20 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 
 	needsPush := false
 
-	if checkGateway {
+	if len(gatewayConfigs) > 0 {
 		autoPassthroughModeChanged := proxy.MergedGateway.HasAutoPassthroughGateways() != proxy.PrevMergedGateway.HasAutoPassthroughGateway()
 		autoPassthroughHostsChanged := !proxy.MergedGateway.GetAutoPassthroughGatewaySNIHosts().Equals(proxy.PrevMergedGateway.GetAutoPassthroughSNIHosts())
+		// Gateway name changes can impact VirtualService selection and gateway-scoped clusters.
 		gatewayNamesChanged := !slices.Equal(proxy.MergedGateway.GetGatewayNames(), proxy.PrevMergedGateway.GetGatewayNames())
-		if autoPassthroughModeChanged || autoPassthroughHostsChanged || gatewayNamesChanged {
+		// Toggling an ISTIO_MUTUAL TLS server adds or removes the gateway wildcard TLS internal cluster.
+		istioMutualTLSChanged := features.EnableWildcardHostServiceEntriesForTLS &&
+			proxy.MergedGateway.HasIstioMutualTLSGatewayServer() != proxy.PrevMergedGateway.HasIstioMutualTLSGatewayServer()
+		if autoPassthroughModeChanged || autoPassthroughHostsChanged || gatewayNamesChanged || istioMutualTLSChanged ||
+			gatewayBackendClientCredentialChanged(req, proxy) {
 			needsPush = true
+			relevantUpdates.InsertAll(gatewayConfigs...)
+		} else {
+			filtered = true
 		}
 	}
 
