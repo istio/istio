@@ -874,8 +874,10 @@ func validateECDHCurves(curves []string) (v Validation) {
 	unrecognizedECDHCurves := sets.New[string]()
 	seenECDHCurves := sets.New[string]()
 	duplicateECDHCurves := sets.New[string]()
+	hasEmptyCurve := false
 	for _, curve := range curves {
 		if curve == "" {
+			hasEmptyCurve = true
 			continue
 		}
 		if !security.IsValidECDHCurve(curve) {
@@ -884,6 +886,10 @@ func validateECDHCurves(curves []string) (v Validation) {
 		if seenECDHCurves.InsertContains(curve) {
 			duplicateECDHCurves.Insert(curve)
 		}
+	}
+
+	if hasEmptyCurve {
+		v = AppendWarningf(v, "ecdhCurves contains an empty curve name; Envoy will reject the TLS configuration")
 	}
 
 	if len(unrecognizedECDHCurves) > 0 {

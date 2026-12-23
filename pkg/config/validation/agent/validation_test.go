@@ -1347,11 +1347,17 @@ func TestValidateMeshTLSConfig(t *testing.T) {
 		{
 			name: "empty curve",
 			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{""}},
+			warn: []string{"ecdhCurves contains an empty curve name"},
+		},
+		{
+			name: "empty curve after valid curve",
+			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"X25519", ""}},
+			warn: []string{"ecdhCurves contains an empty curve name"},
 		},
 		{
 			name: "duplicate curves",
 			tls:  &meshconfig.MeshConfig_TLSConfig{EcdhCurves: []string{"P-256", "", "P-256", ""}},
-			warn: []string{"detected duplicate ECDH curves: [P-256]"},
+			warn: []string{"ecdhCurves contains an empty curve name", "detected duplicate ECDH curves: [P-256]"},
 		},
 		{
 			name: "unknown and duplicate curves",
@@ -1480,6 +1486,7 @@ func TestValidateMeshConfig(t *testing.T) {
 		t.Errorf("expected a warning on invalid proxy mesh config: %v", invalid)
 	} else {
 		wantWarnings := []string{
+			"ecdhCurves contains an empty curve name",
 			"detected unrecognized ECDH curves",
 			"detected duplicate ECDH curves",
 			"meshMTLS ecdhCurves and signatureAlgorithms are only supported by Envoy proxies",
