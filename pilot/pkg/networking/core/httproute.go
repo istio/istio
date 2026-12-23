@@ -93,33 +93,34 @@ func (configgen *ConfigGeneratorImpl) BuildHTTPRoutes(
 			routeConfigurations = append(routeConfigurations, rc)
 		}
 	case model.Router:
+		var emptyResources model.Resources
 		for _, routeName := range routeNames {
 			rc := configgen.buildGatewayHTTPRouteConfig(node, req.Push, routeName)
-			if rc != nil {
-				rc = envoyfilter.ApplyRouteConfigurationPatches(networking.EnvoyFilter_GATEWAY, node, efw, rc)
-				resource := &discovery.Resource{
-					Name:     routeName,
-					Resource: protoconv.MessageToAny(rc),
+			missing := rc == nil
+			if missing {
+				rc = &route.RouteConfiguration{
+					Name:             routeName,
+					ValidateClusters: proto.BoolFalse,
 				}
-				routeConfigurations = append(routeConfigurations, resource)
 			}
-		}
-		// A config push may request RDS resources for a listener that is draining. In this case,
-		// omit the stale resource and leave Envoy's last valid configuration in place. However,
-		// a fresh request after reconnect must receive a response; otherwise Envoy has no nonce to
-		// acknowledge and can get stuck waiting forever. There is no old configuration to preserve
-		// in that case, so explicitly respond with empty routes.
-		if len(routeConfigurations) == 0 && req.IsRequest() {
-			for _, routeName := range routeNames {
+			// EnvoyFilters can supply virtual hosts for a custom listener's RDS name,
+			// even when no Gateway server owns that name.
+			rc = envoyfilter.ApplyRouteConfigurationPatches(networking.EnvoyFilter_GATEWAY, node, efw, rc)
+			if !missing || len(rc.VirtualHosts) > 0 {
 				routeConfigurations = append(routeConfigurations, &discovery.Resource{
-					Name: routeName,
-					Resource: protoconv.MessageToAny(&route.RouteConfiguration{
-						Name:             routeName,
-						VirtualHosts:     []*route.VirtualHost{},
-						ValidateClusters: proto.BoolFalse,
-					}),
+					Name: routeName, Resource: protoconv.MessageToAny(rc),
+				})
+			} else if req.IsRequest() {
+				emptyResources = append(emptyResources, &discovery.Resource{
+					Name: routeName, Resource: protoconv.MessageToAny(rc),
 				})
 			}
+		}
+		// Omit stale routes on pushes so draining listeners retain their last config.
+		// If a proxy request would otherwise get no response, send the empty resources
+		// so Istiod sends a nonce and Envoy can make progress after reconnect (#39916).
+		if len(routeConfigurations) == 0 {
+			routeConfigurations = emptyResources
 		}
 	}
 	if !features.EnableRDSCaching {

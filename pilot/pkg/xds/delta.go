@@ -535,6 +535,10 @@ func (s *DiscoveryServer) pushDeltaXds(con *Connection, w *model.WatchedResource
 		resp.RemovedResources = deletedRes
 	} else if !logdata.Incremental {
 		// similar to sotw
+		// For RDS, this can list an omitted route still used by a draining listener.
+		// Envoy's plain RDS subscription ignores being named in removed_resources and keeps
+		// its last published route configuration (see RdsRouteConfigSubscription::onConfigUpdate
+		// in envoy/source/common/rds/rds_route_config_subscription.cc).
 		removed := w.ResourceNames.Copy()
 		for _, r := range res {
 			removed.Delete(r.Name)

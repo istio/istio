@@ -405,11 +405,7 @@ func (configgen *ConfigGeneratorImpl) buildGatewayHTTPRouteConfig(node *model.Pr
 ) *route.RouteConfiguration {
 	if node.MergedGateway == nil {
 		log.Warnf("buildGatewayRoutes: no gateways for router %v", node.ID)
-		return &route.RouteConfiguration{
-			Name:             routeName,
-			VirtualHosts:     []*route.VirtualHost{},
-			ValidateClusters: proto.BoolFalse,
-		}
+		return nil
 	}
 
 	ph := util.GetProxyHeaders(node, push, istionetworking.ListenerClassGateway)
@@ -421,9 +417,8 @@ func (configgen *ConfigGeneratorImpl) buildGatewayHTTPRouteConfig(node *model.Pr
 		log.Warnf("Gateway missing for route %s. This is normal if gateway was recently deleted.", routeName)
 
 		// This can happen when a gateway has recently been deleted. Envoy will still request route
-		// information due to the draining of listeners. Do not respond for the stale route name:
-		// returning an empty route configuration would replace the draining listener's last valid
-		// routes and cause requests on existing connections to return 404.
+		// information while listeners drain. Let BuildHTTPRoutes decide whether to omit
+		// the stale resource, apply EnvoyFilter patches, or respond to a proxy request.
 		return nil
 	}
 

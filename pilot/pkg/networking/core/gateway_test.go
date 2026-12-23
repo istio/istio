@@ -3060,8 +3060,8 @@ func TestGatewayMissingRDSHandlesDrainAndReconnect(t *testing.T) {
 	}, []string{oldRouteName, newRouteName})
 
 	got := sets.New[string]()
-	for _, route := range routes {
-		got.Insert(route.Name)
+	for _, r := range routes {
+		got.Insert(r.Name)
 	}
 	if !got.Equals(sets.New(newRouteName)) {
 		t.Fatalf("got RDS resources %v, want only %q; sending an empty old route causes draining connections to return 404", got, newRouteName)
@@ -3084,6 +3084,59 @@ func TestGatewayMissingRDSHandlesDrainAndReconnect(t *testing.T) {
 	if len(emptyRoute.VirtualHosts) != 0 {
 		t.Fatalf("got %d virtual hosts after reconnect, want an empty route configuration", len(emptyRoute.VirtualHosts))
 	}
+
+	t.Run("last gateway removed", func(t *testing.T) {
+		cg := NewConfigGenTest(t, TestOptions{})
+		proxy := cg.SetupProxy(&proxyGateway)
+		for _, reason := range []pilot_model.TriggerReason{pilot_model.ConfigUpdate, pilot_model.ProxyRequest} {
+			routes, _ := cg.ConfigGen.BuildHTTPRoutes(proxy, &pilot_model.PushRequest{
+				Push: cg.PushContext(), Reason: pilot_model.NewReasonStats(reason),
+			}, []string{oldRouteName})
+			if reason == pilot_model.ConfigUpdate && len(routes) != 0 {
+				t.Fatalf("config push returned %v, want no update while the last Gateway drains", routes)
+			}
+			if reason == pilot_model.ProxyRequest && (len(routes) != 1 || routes[0].Name != oldRouteName) {
+				t.Fatalf("proxy request returned %v, want a response for %s", routes, oldRouteName)
+			}
+		}
+	})
+
+	t.Run("custom RDS name alongside a Gateway route", func(t *testing.T) {
+		cg := NewConfigGenTest(t, TestOptions{
+			Configs: []config.Config{newGateway, virtualService},
+			ConfigString: `
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: custom-rds
+  namespace: not-default
+spec:
+  configPatches:
+  - applyTo: VIRTUAL_HOST
+    match:
+      context: GATEWAY
+      routeConfiguration:
+        name: custom-rds
+    patch:
+      operation: ADD
+      value:
+        name: custom-host
+        domains: ["example.org"]
+`,
+		})
+		for _, reason := range []pilot_model.TriggerReason{pilot_model.ConfigUpdate, pilot_model.ProxyRequest} {
+			routes, _ := cg.ConfigGen.BuildHTTPRoutes(cg.SetupProxy(&proxyGateway), &pilot_model.PushRequest{
+				Push: cg.PushContext(), Reason: pilot_model.NewReasonStats(reason),
+			}, []string{newRouteName, "custom-rds", oldRouteName})
+			got := sets.New[string]()
+			for _, r := range routes {
+				got.Insert(r.Name)
+			}
+			if !got.Equals(sets.New(newRouteName, "custom-rds")) {
+				t.Fatalf("%v returned routes %v, want %q and custom-rds", reason, got, newRouteName)
+			}
+		}
+	})
 }
 
 func TestBuildGatewayListeners(t *testing.T) {

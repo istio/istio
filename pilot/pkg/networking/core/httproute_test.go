@@ -2904,9 +2904,8 @@ func TestBuildDeltaHTTPRoutesGateway(t *testing.T) {
 		if !usedDelta {
 			t.Fatal("expected a delta response")
 		}
-		// In Delta xDS, omitting http.9090 is a no-op that keeps the route configuration
-		// for the draining listener. Sending it as a removed resource would instead make
-		// Envoy discard that configuration before the listener has finished draining.
+		// The incremental generator leaves http.9090 unchanged while its listener
+		// drains. The full-response fallback computes removals separately in pushDeltaXds.
 		if len(removed) != 0 {
 			t.Fatalf("got removed routes %v, want none while the old listener drains", removed)
 		}
