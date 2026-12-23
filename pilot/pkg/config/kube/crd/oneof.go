@@ -27,8 +27,9 @@ import (
 // The jsonpb decoder used by FromJSON has no oneof-already-set check: each member
 // silently replaces the previous one, so the member with the highest field number
 // wins regardless of JSON order. The CRD schema rejects such specs, but a stale CRD
-// or offline validation does not, so the validating webhook and istioctl validate
-// check the raw spec keys here before trusting the decoded result.
+// or offline validation does not, so the validating webhook, istioctl validate
+// and the file source used by istioctl analyze check the raw spec keys here
+// before trusting the decoded result.
 // Like the decoder, both the proto and JSON spellings of a field name count as
 // setting the field. Setting the same field under both spellings is also
 // rejected, since the decoder silently keeps only the JSON spelling's value.
@@ -61,8 +62,7 @@ func CheckSpecOneofs(schema resource.Schema, spec map[string]any) error {
 				pv, pfound := spec[protoName]
 				hasProto = pfound && pv != nil
 				if hasJSON && hasProto {
-					return fmt.Errorf("field %q cannot be set under both its JSON name %q and proto name %q",
-						name, name, protoName)
+					return fmt.Errorf("cannot set both %q and %q", name, protoName)
 				}
 			}
 			if hasJSON || hasProto {

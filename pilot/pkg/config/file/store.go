@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	kubeyaml2 "istio.io/istio/pilot/pkg/config/file/util/kubeyaml"
+	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pilot/pkg/config/memory"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/config"
@@ -422,6 +423,18 @@ func (s *KubeSource) parseChunk(r *collection.Schemas, name string, lineNum int,
 	_, _, err = deserializer.Decode(jsonChunk, nil, obj)
 	if err != nil {
 		return resources, fmt.Errorf("failed parsing JSON for built-in type: %w", err)
+	}
+
+	// The legacy jsonpb decoder keeps only one member when a spec sets several
+	// members of a proto oneof; reject such specs here like the validation
+	// webhook and istioctl validate do.
+	rawObj := map[string]any{}
+	if err := json.Unmarshal(jsonChunk, &rawObj); err == nil {
+		if spec, ok := rawObj["spec"].(map[string]any); ok {
+			if err := crd.CheckSpecOneofs(schema, spec); err != nil {
+				return resources, err
+			}
+		}
 	}
 	objMeta, ok := obj.(metav1.Object)
 	if !ok {

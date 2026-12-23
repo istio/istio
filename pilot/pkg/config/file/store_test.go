@@ -60,6 +60,28 @@ spec:
 	applyAndValidate("v2")
 }
 
+func TestMultipleOneofMembers(t *testing.T) {
+	src := NewKubeSource(collections.Istio)
+	assert.Error(t, src.ApplyContent("test", `apiVersion: extensions.istio.io/v1alpha1
+kind: TrafficExtension
+metadata:
+  name: te
+spec:
+  lua:
+    inlineCode: "function envoy_on_request(h) end"
+  wasm:
+    url: oci://example.com/wasm:latest
+`))
+	assert.NoError(t, src.ApplyContent("test", `apiVersion: extensions.istio.io/v1alpha1
+kind: TrafficExtension
+metadata:
+  name: te
+spec:
+  lua:
+    inlineCode: "function envoy_on_request(h) end"
+`))
+}
+
 func TestUnknownSchema(t *testing.T) {
 	src := NewKubeSource(collections.Istio)
 	assert.NoError(t, src.ApplyContent("test", `apiVersion: networking.istio.io/v1
