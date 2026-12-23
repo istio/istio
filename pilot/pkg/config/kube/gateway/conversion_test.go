@@ -84,6 +84,32 @@ var ports = []*model.Port{
 	},
 }
 
+// managedService returns a LoadBalancer Service in namespace "default" generated for a managed Gateway, as the
+// aggregate registry serves it in multicluster. It always has ClusterIP 10.1.0.2 in cluster "remote". If local is
+// set, it also has 10.0.0.1 in the local cluster, and the registry serves the local Service: DefaultAddress and
+// external addresses come from it. Otherwise they come from the remote Service.
+func managedService(name, controller string, local bool, external map[cluster.ID][]string) *model.Service {
+	vips := map[cluster.ID][]string{"remote": {"10.1.0.2"}}
+	defaultAddress := "10.1.0.2"
+	if local {
+		vips[constants.DefaultClusterName] = []string{"10.0.0.1"}
+		defaultAddress = "10.0.0.1"
+	}
+	return &model.Service{
+		Attributes: model.ServiceAttributes{
+			Name:                     name,
+			Namespace:                "default",
+			Labels:                   map[string]string{label.GatewayManaged.Name: controller},
+			K8sAttributes:            model.K8sAttributes{Type: "LoadBalancer"},
+			ClusterExternalAddresses: model.AddressMap{Addresses: external},
+		},
+		Ports:          append(append([]*model.Port{}, ports...), &model.Port{Name: "tls-hbone", Port: 15008, Protocol: "TCP"}),
+		Hostname:       host.Name(name + ".default.svc.domain.suffix"),
+		DefaultAddress: defaultAddress,
+		ClusterVIPs:    model.AddressMap{Addresses: vips},
+	}
+}
+
 var inferencePoolPorts = []*model.Port{
 	{
 		Name:     "http",
@@ -93,37 +119,13 @@ var inferencePoolPorts = []*model.Port{
 }
 
 var services = []*model.Service{
-	// Services generated for managed Gateways in "managed-external-address". In multicluster, a same-named Service in
-	// another cluster may be the one in the registry; only the local cluster's external address may be reported.
-	{
-		Attributes: model.ServiceAttributes{
-			Name:          "remote-address-istio",
-			Namespace:     "default",
-			Labels:        map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"},
-			K8sAttributes: model.K8sAttributes{Type: "LoadBalancer"},
-			ClusterExternalAddresses: model.AddressMap{
-				Addresses: map[cluster.ID][]string{"remote": {"9.9.9.9"}},
-			},
-		},
-		Ports:    ports,
-		Hostname: "remote-address-istio.default.svc.domain.suffix",
-	},
-	{
-		Attributes: model.ServiceAttributes{
-			Name:          "local-address-istio",
-			Namespace:     "default",
-			Labels:        map[string]string{label.GatewayManaged.Name: "istio.io-gateway-controller"},
-			K8sAttributes: model.K8sAttributes{Type: "LoadBalancer"},
-			ClusterExternalAddresses: model.AddressMap{
-				Addresses: map[cluster.ID][]string{
-					constants.DefaultClusterName: {"1.1.1.1"},
-					"remote":                     {"9.9.9.9"},
-				},
-			},
-		},
-		Ports:    ports,
-		Hostname: "local-address-istio.default.svc.domain.suffix",
-	},
+	// Services generated for managed Gateways in "managed-external-address". In multicluster, the registry may serve a
+	// same-named Service from another cluster (ClusterVIPs without a local entry, DefaultAddress set to the remote
+	// ClusterIP). Neither its ClusterIP nor its load balancer address may be reported for the local Gateway.
+	managedService("remote-address-istio", constants.ManagedGatewayControllerLabel, false, map[cluster.ID][]string{"remote": {"9.9.9.9"}}),
+	managedService("local-address-istio", constants.ManagedGatewayControllerLabel, true, map[cluster.ID][]string{constants.DefaultClusterName: {"1.1.1.1"}}),
+	managedService("remote-eastwest", constants.ManagedGatewayEastWestControllerLabel, false, map[cluster.ID][]string{"remote": {"9.9.9.9"}}),
+	managedService("local-eastwest", constants.ManagedGatewayEastWestControllerLabel, true, nil),
 	{
 		Attributes: model.ServiceAttributes{
 			Name:      "istio-ingressgateway",
@@ -2339,7 +2341,7 @@ func TestXBackendAlphaDisabled(t *testing.T) {
 
 	dbg := &krt.DebugHandler{}
 	dumpOnFailure(t, dbg)
-	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", ClusterID: constants.DefaultClusterName, KrtDebugger: dbg}, nil)
+	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", KrtDebugger: dbg}, nil)
 	sq := &TestStatusQueue{state: map[status.Resource]any{}}
 	go ctrl.Run(stop)
 	kc.RunAndWait(stop)
@@ -2410,7 +2412,7 @@ func TestInferencePoolExtraConfigs(t *testing.T) {
 	cg := core.NewConfigGenTest(t, core.TestOptions{Services: services})
 	dbg := &krt.DebugHandler{}
 	dumpOnFailure(t, dbg)
-	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", ClusterID: constants.DefaultClusterName, KrtDebugger: dbg}, nil)
+	ctrl := NewController(kc, AlwaysReady, controller.Options{DomainSuffix: "domain.suffix", KrtDebugger: dbg}, nil)
 	go ctrl.Run(stop)
 	kc.RunAndWait(stop)
 	ctrl.Reconcile(cg.PushContext())

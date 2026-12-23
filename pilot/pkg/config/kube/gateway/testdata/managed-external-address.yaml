@@ -5,8 +5,8 @@ metadata:
 spec:
   controllerName: istio.io/gateway-controller
 ---
-# Managed Gateway whose generated Service only has an external address in another cluster (e.g. a same-named
-# Gateway in a remote cluster, while the local LoadBalancer is pending). The remote address must not be reported.
+# Managed Gateway whose generated Service is so far only known from another cluster (a same-named Gateway in a remote
+# cluster, before the local Service is added). Neither the remote ClusterIP nor its LB address may be reported.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -19,7 +19,8 @@ spec:
     port: 80
     protocol: HTTP
 ---
-# Managed Gateway whose generated Service has external addresses in both clusters: only the local one is reported.
+# Managed Gateway whose generated Service exists locally and in another cluster: the local Service is served, so only
+# its own LB address is reported.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -31,3 +32,43 @@ spec:
   - name: http
     port: 80
     protocol: HTTP
+---
+# east-west Gateways report IP addresses, including the ClusterIP when there is no load balancer address.
+# Only the remote cluster's Service is known: neither its ClusterIP nor its load balancer address is reported.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: remote-eastwest
+  namespace: default
+  labels:
+    topology.istio.io/network: "network-1"
+spec:
+  gatewayClassName: istio-east-west
+  listeners:
+  - name: mesh
+    port: 15008
+    protocol: HBONE
+    tls:
+      mode: Terminate
+      options:
+        gateway.istio.io/tls-terminate-mode: ISTIO_MUTUAL
+---
+# Local and remote Services are known and the local load balancer is pending: only the local ClusterIP is reported,
+# not the remote one that DefaultAddress points to.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: local-eastwest
+  namespace: default
+  labels:
+    topology.istio.io/network: "network-1"
+spec:
+  gatewayClassName: istio-east-west
+  listeners:
+  - name: mesh
+    port: 15008
+    protocol: HBONE
+    tls:
+      mode: Terminate
+      options:
+        gateway.istio.io/tls-terminate-mode: ISTIO_MUTUAL
