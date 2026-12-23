@@ -1329,6 +1329,10 @@ spec:
     number: 8080
     protocol: HTTP
     targetPort: 443
+  - name: http-target-port
+    number: 9123
+    protocol: HTTP
+    targetPort: 81
   location: MESH_EXTERNAL
   resolution: DYNAMIC_DNS`
 			// ServiceEntry in app namespace, points to waypoint in EgressNamespace. Backend is in ExternalNamespace
@@ -1346,6 +1350,21 @@ spec:
 				Count:   1,
 				Check:   check.And(check.OK(), IsL7()),
 			})
+
+			// The backend listens on the targetPort, not on the service port or the HTTP default
+			targetPortCall := echo.CallOptions{
+				Address: fmt.Sprintf("external.%s.svc.cluster.local", apps.ExternalNamespace.Name()),
+				Port:    echo.Port{ServicePort: 9123},
+				Scheme:  scheme.HTTP,
+				Count:   1,
+				Check:   check.And(check.OK(), IsL7(), check.Port(ports.AutoHTTP.WorkloadPort)),
+			}
+			targetPortWithHost := targetPortCall
+			targetPortWithHost.HTTP.Headers = http.Header{
+				"Host": {fmt.Sprintf("external.%s.svc.cluster.local:9123", apps.ExternalNamespace.Name())},
+			}
+			runTest(t, "targetPort", "", targetPortCall)
+			runTest(t, "targetPort with port in Host header", "", targetPortWithHost)
 
 			// Try to use a different Host header than the target host
 			invalidHeader := make(http.Header, 1)

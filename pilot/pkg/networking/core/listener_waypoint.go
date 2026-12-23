@@ -989,7 +989,6 @@ func (lb *ListenerBuilder) buildWaypointInboundHTTPFilters(svc *model.Service, c
 		httpOpts.connectionManager.ForwardClientCertDetails = hcm.HttpConnectionManager_ALWAYS_FORWARD_ONLY
 	}
 	h := lb.buildHTTPConnectionManager(httpOpts)
-
 	// Last filter must be router.
 	router := h.HttpFilters[len(h.HttpFilters)-1]
 	h.HttpFilters = append(pre, h.HttpFilters[:len(h.HttpFilters)-1]...)

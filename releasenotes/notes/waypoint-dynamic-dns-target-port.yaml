@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue: []
+
+releaseNotes:
+- |
+  **Fixed** an issue where sidecars, gateways and waypoints ignored the `targetPort` of a wildcard `DYNAMIC_DNS` `ServiceEntry` and connected to the service port or protocol default instead.

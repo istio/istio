@@ -26,8 +26,10 @@ import (
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
+	sfshttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	rbactcp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/rbac/v3"
+	snidfp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/sni_dynamic_forward_proxy/v3"
 	upstream "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	. "github.com/onsi/gomega"
@@ -1119,6 +1121,81 @@ spec:
 			}
 		})
 	}
+}
+
+func TestWaypointDynamicDNSTargetPort(t *testing.T) {
+	test.SetForTest(t, &features.EnableWildcardHostServiceEntriesForTLS, true)
+	serviceEntry := `apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: wildcard-service-entry
+  namespace: default
+  labels:
+    istio.io/use-waypoint: waypoint
+    istio.io/use-waypoint-namespace: default
+spec:
+  hosts: ["*.domain.com"]
+  ports:
+  - number: 80
+    name: http
+    protocol: HTTP
+    targetPort: 18080
+  - number: 443
+    name: tls
+    protocol: TLS
+    targetPort: 8443
+  - number: 8080
+    name: http-same
+    protocol: HTTP
+    targetPort: 8080
+  - number: 9090
+    name: http-unset
+    protocol: HTTP
+  resolution: DYNAMIC_DNS`
+	g := NewWithT(t)
+	d, p := setupWaypointTest(t, waypointGateway, waypointSvc, waypointInstance, serviceEntry)
+	mainInternal := xdstest.ExtractListener("main_internal", d.Listeners(p))
+	g.Expect(mainInternal).NotTo(BeNil())
+	chain := func(port string) *listenerv3.FilterChain {
+		c := xdstest.ExtractFilterChain("inbound-vip|"+port+"|http|*.domain.com", mainInternal)
+		if c == nil {
+			c = xdstest.ExtractFilterChain("inbound-vip|"+port+"|tcp|*.domain.com", mainInternal)
+		}
+		g.Expect(c).NotTo(BeNil())
+		return c
+	}
+	filter := func(c *listenerv3.FilterChain, name string) *listenerv3.Filter {
+		found := slices.FindFunc(c.Filters, func(f *listenerv3.Filter) bool { return f.Name == name })
+		if found == nil {
+			return nil
+		}
+		return *found
+	}
+
+	for port, override := range map[string]string{"80": "18080", "8080": "", "9090": ""} {
+		c := chain(port)
+		names, _ := xdstest.ExtractFilterNames(t, c)
+		g.Expect(names).NotTo(ContainElement("dynamic_dns_target_port"))
+		cm := xdstest.ExtractHTTPConnectionManager(t, c)
+		// The Host header is not modified.
+		g.Expect(cm.GetStripMatchingHostPort()).To(BeFalse())
+		g.Expect(slices.FindFunc(cm.GetHttpFilters(), func(f *hcm.HttpFilter) bool { return f.Name == "dynamic_dns_target_port" })).NotTo(BeNil())
+
+		route := cm.GetRouteConfig().GetVirtualHosts()[0].GetRoutes()[0]
+		cfg := route.GetTypedPerFilterConfig()["dynamic_dns_target_port"]
+		if override == "" {
+			g.Expect(cfg).To(BeNil())
+			continue
+		}
+		g.Expect(cfg).NotTo(BeNil())
+		values := xdstest.UnmarshalAny[sfshttp.Config](t, cfg).GetOnRequestHeaders()
+		g.Expect(values).To(HaveLen(2))
+		g.Expect(values[1].GetObjectKey()).To(Equal("envoy.upstream.dynamic_port"))
+		g.Expect(values[1].GetFormatString().GetTextFormatSource().GetInlineString()).To(Equal(override))
+	}
+
+	sni := xdstest.UnmarshalAny[snidfp.FilterConfig](t, filter(chain("443"), wellknown.SNIDynamicForwardProxy).GetTypedConfig())
+	g.Expect(sni.GetPortValue()).To(Equal(uint32(8443)))
 }
 
 func TestWaypointPeerMetadataFilters(t *testing.T) {
