@@ -15,6 +15,8 @@
 package filters
 
 import (
+	"strconv"
+
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	mutation_rulesv3 "github.com/envoyproxy/go-control-plane/envoy/config/common/mutation_rules/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -39,9 +41,11 @@ import (
 	tlsinspector "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/listener/tls_inspector/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	sfsnetwork "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/set_filter_state/v3"
+	celformatter "github.com/envoyproxy/go-control-plane/envoy/extensions/formatter/cel/v3"
 	previoushost "github.com/envoyproxy/go-control-plane/envoy/extensions/retry/host/previous_hosts/v3"
 	resourcedetectors "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
 	rawbuffer "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -794,6 +798,36 @@ func buildDynamicForwardProxyFilter(dnsCacheConfigName string, lookupFamily clus
 			}),
 		},
 	}
+}
+
+// DynamicDNSTargetPortFilterName is the HTTP filter that routes to wildcard DYNAMIC_DNS services with a targetPort override.
+const DynamicDNSTargetPortFilterName = "dynamic_dns_target_port"
+
+// EmptyDynamicDNSTargetPortFilter does nothing unless a route configures it.
+var EmptyDynamicDNSTargetPortFilter = &hcm.HttpFilter{
+	Name:       DynamicDNSTargetPortFilterName,
+	ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: protoconv.MessageToAny(&sfs.Config{})},
+}
+
+// BuildDynamicDNSTargetPortPerRoute makes a dynamic forward proxy cluster connect to the Host of the request on port.
+func BuildDynamicDNSTargetPortPerRoute(port int) *anypb.Any {
+	// The host must not have a port, as that takes precedence over envoy.upstream.dynamic_port.
+	host := sharedFilterStateValue("envoy.upstream.dynamic_host", "envoy.string", `%CEL(re.extract(request.host, '^([^:]+)', '\\1'))%`)
+	host.GetFormatString().Formatters = []*core.TypedExtensionConfig{{
+		Name:        "envoy.formatter.cel",
+		TypedConfig: protoconv.MessageToAny(&celformatter.Cel{}),
+	}}
+	// No factory key: Envoy creates its own object for this key and ignores a string.
+	upstreamPort := sharedFilterStateValue("envoy.upstream.dynamic_port", "", strconv.Itoa(port))
+	values := []*sfsvalue.FilterStateValue{host, upstreamPort}
+	for _, v := range values {
+		v.SharedWithUpstream = sfsvalue.FilterStateValue_NONE
+	}
+	// Optional, as proxyless gRPC gets these routes too and does not support the filter.
+	return protoconv.MessageToAny(&route.FilterConfig{
+		Config:     protoconv.MessageToAny(&sfs.Config{OnRequestHeaders: values}),
+		IsOptional: true,
+	})
 }
 
 // BuildGatewayWildcardTLSTargetFilter hands the wildcard DYNAMIC_DNS destination of a gateway connection to the

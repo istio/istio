@@ -85,6 +85,9 @@ func setAccessLogAndBuildTCPFilter(push *model.PushContext, node *model.Proxy,
 }
 
 func buildSNIDFPFilter(port int, svc *model.Service, lookupFamily cluster.Cluster_DnsLookupFamily) *listener.Filter {
+	if target, ok := svc.DynamicDNSTargetPort(port); ok {
+		port = target
+	}
 	sniDfp := &snidfp.FilterConfig{
 		DnsCacheConfig: &dfp.DnsCacheConfig{
 			Name:            model.BuildDNSCacheName(svc.Hostname),

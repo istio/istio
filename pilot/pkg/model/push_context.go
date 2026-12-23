@@ -26,6 +26,7 @@ import (
 
 	"go.uber.org/atomic"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	"k8s.io/apimachinery/pkg/types"
 
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -244,6 +245,9 @@ type PushContext struct {
 
 	// sidecarIndex stores sidecar resources
 	sidecarIndex sidecarIndex
+
+	// dynamicDNSTargetPortConfigs caches the per route config of a targetPort (int to *anypb.Any).
+	dynamicDNSTargetPortConfigs sync.Map
 
 	// envoy filters for each namespace including global config namespace
 	envoyFiltersByNamespace map[string][]*EnvoyFilterWrapper
@@ -636,6 +640,15 @@ func (pr *PushRequest) PushReason() string {
 type ProxyPushStatus struct {
 	Proxy   string `json:"proxy,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// DynamicDNSTargetPortConfig returns the per route config of port, building it at most once per push.
+func (ps *PushContext) DynamicDNSTargetPortConfig(port int, build func(int) *anypb.Any) *anypb.Any {
+	if cached, ok := ps.dynamicDNSTargetPortConfigs.Load(port); ok {
+		return cached.(*anypb.Any)
+	}
+	cached, _ := ps.dynamicDNSTargetPortConfigs.LoadOrStore(port, build(port))
+	return cached.(*anypb.Any)
 }
 
 // AddMetric will add an case to the metric.

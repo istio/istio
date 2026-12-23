@@ -47,6 +47,7 @@ import (
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/proto"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/wellknown"
 )
@@ -72,6 +73,8 @@ type ListenerBuilder struct {
 	// far, by key. They become the filter chains of the gateway wildcard TLS internal listener.
 	gatewayWildcardTLSTargets    []gatewayWildcardTLSTarget
 	gatewayWildcardTLSTargetKeys sets.String
+	// anyDynamicDNSTargetPort caches whether a visible service needs the targetPort override filter.
+	anyDynamicDNSTargetPort *bool
 
 	// connectionSettings caches the resolved ProxyConfig ConnectionSettings for this proxy,
 	// with EDGE profile defaults applied for Router proxies. Computed once in NewListenerBuilder.
@@ -388,6 +391,21 @@ func blackholeFilterChain(push *model.PushContext, node *model.Proxy) *listener.
 	}
 }
 
+// needsDynamicDNSTargetPort returns true if a route may send to a wildcard DYNAMIC_DNS service with a targetPort.
+func (lb *ListenerBuilder) needsDynamicDNSTargetPort(policySvc *model.Service) bool {
+	overrides := func(svc *model.Service) bool {
+		return svc != nil && slices.ContainsFunc(svc.Ports, func(p *model.Port) bool {
+			_, ok := svc.DynamicDNSTargetPort(p.Port)
+			return ok
+		})
+	}
+	if lb.anyDynamicDNSTargetPort == nil {
+		found := slices.ContainsFunc(lb.node.SidecarScope.Services(), overrides)
+		lb.anyDynamicDNSTargetPort = &found
+	}
+	return *lb.anyDynamicDNSTargetPort || overrides(policySvc)
+}
+
 func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts) *hcm.HttpConnectionManager {
 	if httpOpts.connectionManager == nil {
 		httpOpts.connectionManager = &hcm.HttpConnectionManager{}
@@ -547,6 +565,11 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 	// Add EmptySessionFilter so that it can be overridden at route level per service.
 	if features.EnablePersistentSessionFilter.Load() && httpOpts.class != istionetworking.ListenerClassSidecarInbound {
 		filters = append(filters, xdsfilters.EmptySessionFilter)
+	}
+
+	// Must precede the DFP filters.
+	if (httpOpts.isWaypoint || httpOpts.class != istionetworking.ListenerClassSidecarInbound) && lb.needsDynamicDNSTargetPort(httpOpts.policySvc) {
+		filters = append(filters, xdsfilters.EmptyDynamicDNSTargetPortFilter)
 	}
 
 	// Create DFP filter for wildcard hosts in waypoint inbound for ambient mode

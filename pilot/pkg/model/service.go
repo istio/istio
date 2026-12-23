@@ -1882,6 +1882,19 @@ func (ports PortList) GetByPort(num int) (*Port, bool) {
 	return nil, false
 }
 
+// DynamicDNSTargetPort returns the targetPort of a port of a wildcard DYNAMIC_DNS service, if it differs from the port.
+func (s *Service) DynamicDNSTargetPort(port int) (int, bool) {
+	if s == nil || s.Resolution != DynamicDNS || !s.Hostname.IsWildCarded() {
+		return 0, false
+	}
+	p, f := s.Ports.GetByPort(port)
+	if !f {
+		return 0, false
+	}
+	target := p.TargetPort.IntValue()
+	return target, target > 0 && target != port
+}
+
 func (p *Port) Equals(other *Port) bool {
 	return p.Name == other.Name && p.Port == other.Port && p.Protocol == other.Protocol &&
 		p.TargetPort == other.TargetPort
