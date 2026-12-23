@@ -17,6 +17,8 @@ package uninstall
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"istio.io/api/label"
 	"istio.io/istio/operator/pkg/component"
@@ -37,7 +40,6 @@ import (
 	"istio.io/istio/pkg/config/schema/gvr"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
-	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -89,20 +91,36 @@ func NamespacedResources() []schema.GroupVersionKind {
 func DeleteObjectsList(c kube.CLIClient, dryRun bool, log clog.Logger, objectsList []*unstructured.UnstructuredList) error {
 	var errs util.Errors
 	keepLeases := sets.New[types.NamespacedName]()
+	waitForExit := make(map[types.NamespacedName]func() bool)
 	for _, ul := range objectsList {
 		for _, o := range ul.Items {
 			isLease := o.GroupVersionKind() == gvk.Lease.Kubernetes()
-			if isLease && keepLeases.Contains(config.NamespacedName(&o)) {
-				continue
+			if isLease && !dryRun {
+				key := config.NamespacedName(&o)
+				exited := waitForExit[key]
+				if keepLeases.Contains(key) || exited == nil || !exited() {
+					continue
+				}
 			}
 			if err := DeleteResource(c, dryRun, log, &o); err != nil {
-				if isLease && kerrors.IsForbidden(err) {
+				if isLease && (kerrors.IsForbidden(err) || kerrors.IsConflict(err)) {
 					log.LogAndErrorf("Warning: could not delete Lease %s: %v", config.NamespacedName(&o), err)
 					continue
 				}
 				// A failed Deployment or RBAC deletion can leave istiod using its locks.
 				keepLeases.InsertAll(gatewayLeaseNames(&o)...)
 				errs = append(errs, err)
+				continue
+			}
+			if !dryRun && o.GroupVersionKind() == gvk.Deployment.Kubernetes() {
+				// Defer the wait until after RBAC removal. Both locks share one
+				// wait, and revisions without any locks never have to wait.
+				exited := sync.OnceValue(func() bool {
+					return waitForIstiodExit(c, log, o.GetNamespace(), o.GetLabels()[label.IoIstioRev.Name])
+				})
+				for _, key := range gatewayLeaseNames(&o) {
+					waitForExit[key] = exited
+				}
 			}
 		}
 	}
@@ -110,9 +128,27 @@ func DeleteObjectsList(c kube.CLIClient, dryRun bool, log clog.Logger, objectsLi
 	return errs.ToError()
 }
 
+// Foreground deletion can return while a terminating istiod can still recreate
+// a missing Lease. Include terminating Pods until they disappear from the API.
+func waitForIstiodExit(c kube.CLIClient, log clog.Logger, namespace, revision string) bool {
+	selector := klabels.Set{"app": "istiod", label.IoIstioRev.Name: revision}.String()
+	err := wait.PollUntilContextTimeout(context.Background(), time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		pods, err := c.PodsForSelector(ctx, namespace, selector)
+		if err != nil {
+			return false, err
+		}
+		return len(pods.Items) == 0, nil
+	})
+	if err != nil {
+		log.LogAndErrorf("Warning: skipping Leases for revision %s in %s: waiting for istiod Pods to exit: %v", revision, namespace, err)
+		return false
+	}
+	return true
+}
+
 // GetPrunedResources selects resources by owner, revision and component. A purge
 // selects all components. Gateway Leases follow their selected istiod Deployments.
-func GetPrunedResources(clt kube.CLIClient, iopName, iopNamespace, revision string, includeClusterResources bool) (
+func GetPrunedResources(clt kube.CLIClient, iopName, iopNamespace, revision string, includeClusterResources bool, log clog.Logger) (
 	[]*unstructured.UnstructuredList, error,
 ) {
 	var usList []*unstructured.UnstructuredList
@@ -173,7 +209,7 @@ func GetPrunedResources(clt kube.CLIClient, iopName, iopNamespace, revision stri
 		}
 	}
 	// Remove locks last, after the Role and RoleBinding that allow istiod to recreate them.
-	leases, err := gatewayLeases(clt, deployments)
+	leases, err := gatewayLeases(clt, deployments, log)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +235,7 @@ func gatewayLeaseNames(obj *unstructured.Unstructured) []types.NamespacedName {
 // Istiod creates these Leases at runtime without the installer's ownership labels.
 // Only look up the exact locks of istiod Deployments selected for removal. A gateway
 // can have the same revision as an istiod that is staying in the cluster.
-func gatewayLeases(clt kube.CLIClient, deployments []unstructured.Unstructured) (*unstructured.UnstructuredList, error) {
+func gatewayLeases(clt kube.CLIClient, deployments []unstructured.Unstructured, log clog.Logger) (*unstructured.UnstructuredList, error) {
 	leases := &unstructured.UnstructuredList{}
 	seen := sets.New[types.NamespacedName]()
 	for _, d := range deployments {
@@ -212,7 +248,7 @@ func gatewayLeases(clt kube.CLIClient, deployments []unstructured.Unstructured) 
 				continue
 			}
 			if kerrors.IsForbidden(err) {
-				log.Warnf("Skipping Lease %s: %v", key, err)
+				log.LogAndErrorf("Warning: skipping Lease %s: %v", key, err)
 				continue
 			}
 			if err != nil {

@@ -20,15 +20,20 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	klabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"istio.io/istio/operator/pkg/util/clog"
@@ -76,12 +81,13 @@ func TestUninstallRevisionLeases(t *testing.T) {
 	}
 	createResource(t, c, gvk.Lease.Kubernetes(), "other", "istio-gateway-deployment-1-27-3", nil)
 
-	objects, err := GetPrunedResources(c, "mesh", "", "1-27-3", false)
-	assert.NoError(t, err)
-	assert.Equal(t, slices.Contains(PrunedResourcesSchemas(), gvk.Lease.Kubernetes()), false)
 	var output bytes.Buffer
 	logger := clog.NewConsoleLogger(&output, io.Discard, nil)
+	objects, err := GetPrunedResources(c, "mesh", "", "1-27-3", false, logger)
+	assert.NoError(t, err)
+	assert.Equal(t, slices.Contains(PrunedResourcesSchemas(), gvk.Lease.Kubernetes()), false)
 	assert.NoError(t, DeleteObjectsList(c, true, logger, objects))
+	assert.Equal(t, len(c.Kube().(*kubefake.Clientset).Actions()), 0)
 	assert.Equal(t, strings.Contains(output.String(), "istio-gateway-status-leader-1-27-3"), true)
 	fake := c.Dynamic().(*dynamicfake.FakeDynamicClient)
 	for _, a := range fake.Actions() {
@@ -119,7 +125,7 @@ func TestUninstallGatewayOnlyKeepsLeases(t *testing.T) {
 		"install.operator.istio.io/owning-resource": "gateways",
 	})
 	createResource(t, c, gvk.Lease.Kubernetes(), "ns", "istio-gateway-deployment-stable", nil)
-	objects, err := GetPrunedResources(c, "gateways", "", "stable", false)
+	objects, err := GetPrunedResources(c, "gateways", "", "stable", false, clog.NewDefaultLogger())
 	assert.NoError(t, err)
 	assert.Equal(t, len(objects), 1)
 	assert.Equal(t, objects[0].Items[0].GetName(), "ingress")
@@ -143,7 +149,7 @@ func TestUninstallKeepsLeasesOnControlPlaneFailure(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			objects, err := GetPrunedResources(c, "mesh", "", "", false)
+			objects, err := GetPrunedResources(c, "mesh", "", "", false, clog.NewDefaultLogger())
 			assert.NoError(t, err)
 			err = DeleteObjectsList(c, false, clog.NewDefaultLogger(), objects)
 			assert.Error(t, err)
@@ -152,6 +158,71 @@ func TestUninstallKeepsLeasesOnControlPlaneFailure(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, len(leases.Items), 1)
 			assert.Equal(t, leases.Items[0].GetName(), "istio-gateway-deployment-stable")
+		})
+	}
+}
+
+func TestUninstallWaitsForIstiodExit(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		removePod     bool
+		forbidden     bool
+		wantRemaining int
+	}{
+		{name: "terminating Pod exits", removePod: true},
+		{name: "timeout", wantRemaining: 2},
+		{name: "cannot list Pods", forbidden: true, wantRemaining: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ns", Name: "istiod-stable-1", DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				Labels: map[string]string{"app": "istiod", "istio.io/rev": "stable"},
+			}}
+			c := kube.NewFakeClient(pod)
+			for _, rev := range []string{"stable", "canary"} {
+				createResource(t, c, gvk.Deployment.Kubernetes(), "ns", "istiod-"+rev, pilotLabels(rev))
+				createResource(t, c, gvk.Lease.Kubernetes(), "ns", "istio-gateway-deployment-"+rev, nil)
+			}
+			createResource(t, c, gvk.Lease.Kubernetes(), "ns", "istio-gateway-status-leader-stable", nil)
+			var warnings bytes.Buffer
+			logger := clog.NewConsoleLogger(io.Discard, &warnings, nil)
+			objects, err := GetPrunedResources(c, "mesh", "", "", false, logger)
+			assert.NoError(t, err)
+			if tc.forbidden {
+				c.Kube().(*kubefake.Clientset).PrependReactor("list", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+					selector := a.(clienttesting.ListAction).GetListRestrictions().Labels
+					if selector.Matches(klabels.Set(pod.Labels)) {
+						return true, nil, kerrors.NewForbidden(gvr.Pod.GroupResource(), "", errors.New("denied"))
+					}
+					return false, nil, nil
+				})
+			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				done := make(chan error, 1)
+				go func() { done <- DeleteObjectsList(c, false, logger, objects) }()
+				if tc.removePod {
+					// The Deployment is gone, but the terminating Pod can still renew either lock.
+					synctest.Wait()
+					_, err := c.Dynamic().Resource(gvr.Deployment).Namespace("ns").Get(t.Context(), "istiod-stable", metav1.GetOptions{})
+					assert.Equal(t, kerrors.IsNotFound(err), true)
+					for _, name := range []string{"istio-gateway-deployment-stable", "istio-gateway-status-leader-stable"} {
+						_, err := c.Dynamic().Resource(gvr.Lease).Namespace("ns").Get(t.Context(), name, metav1.GetOptions{})
+						assert.NoError(t, err)
+					}
+					assert.NoError(t, c.Kube().CoreV1().Pods("ns").Delete(t.Context(), pod.Name, metav1.DeleteOptions{}))
+				}
+				assert.NoError(t, <-done)
+				// Both stable Leases share a single timeout.
+				assert.Equal(t, time.Since(start) <= time.Minute, true)
+			})
+			leases, err := c.Dynamic().Resource(gvr.Lease).List(t.Context(), metav1.ListOptions{})
+			assert.NoError(t, err)
+			assert.Equal(t, len(leases.Items), tc.wantRemaining)
+			for _, l := range leases.Items {
+				assert.Equal(t, strings.HasSuffix(l.GetName(), "-stable"), true)
+			}
+			assert.Equal(t, strings.Contains(warnings.String(), "stable"), tc.wantRemaining > 0)
 		})
 	}
 }
@@ -166,6 +237,7 @@ func TestUninstallLeaseErrors(t *testing.T) {
 	}{
 		{"get", forbidden},
 		{"delete", forbidden},
+		{"delete", kerrors.NewConflict(gvr.Lease.GroupResource(), name, errors.New("UID mismatch"))},
 		{"get", failure},
 		{"delete", failure},
 	} {
@@ -182,22 +254,21 @@ func TestUninstallLeaseErrors(t *testing.T) {
 				return false, nil, nil
 			})
 
-			objects, err := GetPrunedResources(c, "mesh", "", "default", false)
+			var warnings bytes.Buffer
+			logger := clog.NewConsoleLogger(io.Discard, &warnings, nil)
+			objects, err := GetPrunedResources(c, "mesh", "", "default", false, logger)
 			if tt.verb == "get" && tt.err == failure {
 				assert.Equal(t, errors.Is(err, failure), true)
 				return
 			}
 			assert.NoError(t, err)
-			var warnings bytes.Buffer
-			err = DeleteObjectsList(c, false, clog.NewConsoleLogger(io.Discard, &warnings, nil), objects)
+			err = DeleteObjectsList(c, false, logger, objects)
 			if tt.err == failure {
 				assert.Error(t, err)
 				assert.Equal(t, err.Error(), failure.Error())
 			} else {
 				assert.NoError(t, err)
-				if tt.verb == "delete" {
-					assert.Equal(t, strings.Contains(warnings.String(), name), true)
-				}
+				assert.Equal(t, strings.Contains(warnings.String(), name), true)
 			}
 			_, err = c.Dynamic().Resource(gvr.Deployment).Namespace("ns").Get(t.Context(), "istiod", metav1.GetOptions{})
 			assert.Equal(t, kerrors.IsNotFound(err), true)
