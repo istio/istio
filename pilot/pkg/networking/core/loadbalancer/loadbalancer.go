@@ -19,7 +19,9 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
+	"github.com/cespare/xxhash/v2"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -146,6 +148,43 @@ type ZoneAwareLBSettings struct {
 
 var _ LBSettings = ZoneAwareLBSettings{}
 
+// maxSelfDiscoveryWarned is the most proxies that selfDiscoveryWarned remembers.
+const maxSelfDiscoveryWarned = 100000
+
+// selfDiscoveryWarned remembers the proxies that were already warned that zone-aware load balancing
+// is enabled without proxy self-discovery.
+var selfDiscoveryWarned = newProxySet(maxSelfDiscoveryWarned)
+
+// proxySet is a set of proxy IDs with a size limit. It is safe for concurrent use, because clusters
+// for different proxies are built in parallel. A proxy sends its own ID, so the ID can have any
+// length and the set keeps only a hash of it.
+type proxySet struct {
+	mu    sync.Mutex
+	limit int
+	ids   sets.Set[uint64]
+}
+
+func newProxySet(limit int) *proxySet {
+	return &proxySet{limit: limit, ids: sets.New[uint64]()}
+}
+
+// insert adds proxyID and reports whether it was not in the set. A full set is emptied first, so
+// that it does not grow as proxies come and go. A proxy that is still connected is then reported
+// as new one more time.
+func (p *proxySet) insert(proxyID string) bool {
+	id := xxhash.Sum64String(proxyID)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ids.Contains(id) {
+		return false
+	}
+	if p.ids.Len() >= p.limit {
+		p.ids = sets.New[uint64]()
+	}
+	p.ids.Insert(id)
+	return true
+}
+
 // routingEnabled reports whether ZAR is enabled. When `enabled` is unset, ZAR is on
 // by default (consistent with localityLbSetting). When false, ApplyToCluster emits
 // routing_enabled: 0% to suppress Envoy's intrinsic zone-aware routing.
@@ -211,7 +250,13 @@ func (z ZoneAwareLBSettings) ApplyToCluster(
 		return
 	}
 	if !enableSelfDiscovery {
-		log.Warnf("Zone-aware load balancing is enabled for cluster %s, but proxy self-discovery is not enabled on %s", c.Name, proxyID)
+		// This is reached each time such a cluster is built for such a proxy, so warn only the first
+		// time for a proxy and log the repeats at debug level.
+		logf := log.Debugf
+		if selfDiscoveryWarned.insert(proxyID) {
+			logf = log.Warnf
+		}
+		logf("Zone-aware load balancing is enabled for cluster %s, but proxy self-discovery is not enabled on %s", c.Name, proxyID)
 	}
 	c.CommonLbConfig.LocalityConfigSpecifier = &cluster.Cluster_CommonLbConfig_ZoneAwareLbConfig_{
 		ZoneAwareLbConfig: &cluster.Cluster_CommonLbConfig_ZoneAwareLbConfig{
