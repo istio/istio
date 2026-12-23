@@ -25,6 +25,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	rbachttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	sfshttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
@@ -1188,7 +1189,9 @@ spec:
 			continue
 		}
 		g.Expect(cfg).NotTo(BeNil())
-		values := xdstest.UnmarshalAny[sfshttp.Config](t, cfg).GetOnRequestHeaders()
+		wrapper := xdstest.UnmarshalAny[routev3.FilterConfig](t, cfg)
+		g.Expect(wrapper.GetIsOptional()).To(BeTrue())
+		values := xdstest.UnmarshalAny[sfshttp.Config](t, wrapper.GetConfig()).GetOnRequestHeaders()
 		g.Expect(values).To(HaveLen(2))
 		g.Expect(values[1].GetObjectKey()).To(Equal("envoy.upstream.dynamic_port"))
 		g.Expect(values[1].GetFormatString().GetTextFormatSource().GetInlineString()).To(Equal(override))

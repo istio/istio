@@ -71,10 +71,10 @@ type ListenerBuilder struct {
 
 	// gatewayWildcardTLSTargets are the wildcard DYNAMIC_DNS destinations of the ISTIO_MUTUAL gateway chains built so
 	// far, by key. They become the filter chains of the gateway wildcard TLS internal listener.
-	gatewayWildcardTLSTargets []gatewayWildcardTLSTarget
-	// anyDynamicDNSTargetPort caches whether a visible service needs the targetPort override filter.
-	anyDynamicDNSTargetPort      *bool
+	gatewayWildcardTLSTargets    []gatewayWildcardTLSTarget
 	gatewayWildcardTLSTargetKeys sets.String
+	// anyDynamicDNSTargetPort caches whether a visible service needs the targetPort override filter.
+	anyDynamicDNSTargetPort *bool
 
 	// connectionSettings caches the resolved ProxyConfig ConnectionSettings for this proxy,
 	// with EDGE profile defaults applied for Router proxies. Computed once in NewListenerBuilder.

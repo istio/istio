@@ -2370,7 +2370,7 @@ func TestInitPushContext(t *testing.T) {
 			AuthenticationPolicies{}, AuthorizationPolicies{}, NetworkManager{}, sidecarIndex{}, Telemetries{}, ProxyConfigs{}, ConsolidatedDestRule{},
 			ClusterLocalHosts{}),
 		// These are not feasible/worth comparing
-		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}),
+		cmpopts.IgnoreTypes(sync.RWMutex{}, localServiceDiscovery{}, FakeStore{}, atomic.Bool{}, sync.Mutex{}, &sync.Once{}, sync.Map{}),
 		cmpopts.IgnoreUnexported(IstioEndpoint{}),
 		cmpopts.IgnoreFields(PushContext{}, "seq", "waypointIdx"),
 		cmpopts.IgnoreInterfaces(struct{ mesh.Holder }{}),

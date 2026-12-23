@@ -323,7 +323,7 @@ func buildSidecarVirtualHostForService(svc *model.Service,
 	cluster := model.BuildSubsetKey(model.TrafficDirectionOutbound, "", svc.Hostname, port.Port)
 	traceOperation := telemetry.TraceOperation(string(svc.Hostname), port.Port)
 	httpRoute := BuildDefaultHTTPOutboundRoute(cluster, traceOperation, push.Mesh)
-	ApplyDynamicDNSTargetPort(httpRoute, svc, port.Port)
+	ApplyDynamicDNSTargetPort(push, httpRoute, svc, port.Port)
 
 	// if this host has no virtualservice, the consistentHash on its destinationRule will be useless
 	hashPolicy := ConsistentHashToHashPolicy(hash)
@@ -713,7 +713,7 @@ func applyHTTPRouteDestination(
 		hostname := processDestination(in.Route[0], opts, listenerPort, out, action)
 		hostnames = append(hostnames, hostname)
 		_, _, _, port := model.ParseSubsetKey(action.GetCluster())
-		ApplyDynamicDNSTargetPort(out, opts.LookupService(hostname), port)
+		ApplyDynamicDNSTargetPort(opts.Push, out, opts.LookupService(hostname), port)
 		hash := opts.LookupHash(in.Route[0])
 		consistentHash = hash != nil
 		if cfg, ok := infPoolCfg[in.Route[0].GetDestination().GetHost()]; ok {
@@ -746,7 +746,8 @@ func applyHTTPRouteDestination(
 				if destinationweight.TypedPerFilterConfig == nil {
 					destinationweight.TypedPerFilterConfig = make(map[string]*anypb.Any)
 				}
-				destinationweight.TypedPerFilterConfig[xdsfilters.DynamicDNSTargetPortFilterName] = xdsfilters.BuildDynamicDNSTargetPortPerRoute(target)
+				destinationweight.TypedPerFilterConfig[xdsfilters.DynamicDNSTargetPortFilterName] = opts.Push.DynamicDNSTargetPortConfig(target,
+					xdsfilters.BuildDynamicDNSTargetPortPerRoute)
 			}
 			weighted = append(weighted, destinationweight)
 			hostnames = append(hostnames, hostname)
@@ -762,7 +763,7 @@ func applyHTTPRouteDestination(
 }
 
 // ApplyDynamicDNSTargetPort makes a route to a port of svc connect to its targetPort, if svc needs that.
-func ApplyDynamicDNSTargetPort(r *route.Route, svc *model.Service, port int) {
+func ApplyDynamicDNSTargetPort(push *model.PushContext, r *route.Route, svc *model.Service, port int) {
 	target, ok := svc.DynamicDNSTargetPort(port)
 	if !ok {
 		return
@@ -770,7 +771,7 @@ func ApplyDynamicDNSTargetPort(r *route.Route, svc *model.Service, port int) {
 	if r.TypedPerFilterConfig == nil {
 		r.TypedPerFilterConfig = make(map[string]*anypb.Any)
 	}
-	r.TypedPerFilterConfig[xdsfilters.DynamicDNSTargetPortFilterName] = xdsfilters.BuildDynamicDNSTargetPortPerRoute(target)
+	r.TypedPerFilterConfig[xdsfilters.DynamicDNSTargetPortFilterName] = push.DynamicDNSTargetPortConfig(target, xdsfilters.BuildDynamicDNSTargetPortPerRoute)
 }
 
 // extProcDisabled turns ext_proc off for one backend. Used for a backend that shares a route

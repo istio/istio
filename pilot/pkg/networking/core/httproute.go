@@ -340,7 +340,7 @@ func buildSidecarInboundHTTPRouteConfig(svc *model.Service, lb *ListenerBuilder,
 		// the inbound route of a Waypoint is more like the outbound route
 		defaultRoute = istio_route.BuildDefaultHTTPOutboundRoute(cc.clusterName, traceOperation, lb.push.Mesh)
 		responseBodySize = istio_route.DefaultMaxDirectResponseBodySizeBytes
-		istio_route.ApplyDynamicDNSTargetPort(defaultRoute, svc, cc.port.Port)
+		istio_route.ApplyDynamicDNSTargetPort(lb.push, defaultRoute, svc, cc.port.Port)
 		// When a DestinationRule configures consistentHash, the cluster gets lb_policy: RING_HASH
 		// but the route needs a matching hash_policy for Envoy to actually use it. Without this,
 		// Envoy falls back to random selection and sticky sessions are broken.

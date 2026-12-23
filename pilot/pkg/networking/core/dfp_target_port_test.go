@@ -80,8 +80,10 @@ func assertTargetPort(t *testing.T, perFilter map[string]*anypb.Any, port string
 		return
 	}
 	g.Expect(cfg).NotTo(BeNil())
+	wrapper := xdstest.UnmarshalAny[route.FilterConfig](t, cfg)
+	g.Expect(wrapper.GetIsOptional()).To(BeTrue())
 	values := map[string]string{}
-	for _, v := range xdstest.UnmarshalAny[sfs.Config](t, cfg).GetOnRequestHeaders() {
+	for _, v := range xdstest.UnmarshalAny[sfs.Config](t, wrapper.GetConfig()).GetOnRequestHeaders() {
 		values[v.GetObjectKey()] = v.GetFormatString().GetTextFormatSource().GetInlineString()
 	}
 	g.Expect(values).To(Equal(map[string]string{

@@ -823,7 +823,11 @@ func BuildDynamicDNSTargetPortPerRoute(port int) *anypb.Any {
 	for _, v := range values {
 		v.SharedWithUpstream = sfsvalue.FilterStateValue_NONE
 	}
-	return protoconv.MessageToAny(&sfs.Config{OnRequestHeaders: values})
+	// Optional, as proxyless gRPC gets these routes too and does not support the filter.
+	return protoconv.MessageToAny(&route.FilterConfig{
+		Config:     protoconv.MessageToAny(&sfs.Config{OnRequestHeaders: values}),
+		IsOptional: true,
+	})
 }
 
 // BuildGatewayWildcardTLSTargetFilter hands the wildcard DYNAMIC_DNS destination of a gateway connection to the
