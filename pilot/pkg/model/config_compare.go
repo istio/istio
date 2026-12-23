@@ -15,18 +15,19 @@
 package model
 
 import (
+	"reflect"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
 
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/maps"
 )
 
 // NeedsPush checks whether a config update event requires an XDS push.
-// Returns false only when the spec is unchanged AND no istio.io label or annotation
-// value changed, i.e. a pure non-Istio metadata change (Helm annotations, Argo CD labels,
-// kubectl.kubernetes.io/last-applied-configuration) that has no effect on XDS state.
+// Updates can be skipped only when Spec, Extra, and istio.io labels and annotations
+// are unchanged.
 func NeedsPush(prev config.Config, curr config.Config) bool {
 	if prev.GroupVersionKind != curr.GroupVersionKind {
 		// This should never happen.
@@ -47,7 +48,9 @@ func NeedsPush(prev config.Config, curr config.Config) bool {
 	prevspecProto, okProtoP := prev.Spec.(proto.Message)
 	currspecProto, okProtoC := curr.Spec.(proto.Message)
 	if okProtoP && okProtoC {
-		return !proto.Equal(prevspecProto, currspecProto)
+		// Gateway API stores per-route settings such as InferencePool endpoint pickers
+		// in Extra. Its values can contain nested maps.
+		return !proto.Equal(prevspecProto, currspecProto) || !maps.EqualFunc(prev.Extra, curr.Extra, reflect.DeepEqual)
 	}
 	return true
 }
