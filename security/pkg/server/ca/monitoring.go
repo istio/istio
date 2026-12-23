@@ -70,6 +70,10 @@ var (
 		"The time remaining, in seconds, before the root cert will expire. "+
 			"A negative value indicates the cert is expired.",
 	)
+	crlNextUpdateTimestamp = monitoring.NewGauge(
+		"citadel_server_crl_next_update_timestamp",
+		"The earliest nextUpdate, as a unix timestamp in seconds, of the plugged-in CA CRLs. 0 if there is no CRL or it has no nextUpdate.",
+	)
 	certChainExpiryTimestamp = monitoring.NewGauge(
 		"citadel_server_cert_chain_expiry_timestamp",
 		"The unix timestamp, in seconds, when Istio generated cert chain will expire.",

@@ -315,6 +315,21 @@ func (b *KeyCertBundle) ExtractCACertExpiryTimestamp() (time.Time, error) {
 	return extractCertExpiryTimestamp("CA cert", b.GetCertChainPem())
 }
 
+// EarliestCRLNextUpdate returns the earliest nextUpdate of the CRLs in crlPem, or the zero time if there is none.
+func EarliestCRLNextUpdate(crlPem []byte) (time.Time, error) {
+	var earliest time.Time
+	for block, rest := pem.Decode(crlPem); block != nil; block, rest = pem.Decode(rest) {
+		crl, err := x509.ParseRevocationList(block.Bytes)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("failed to parse CRL PEM: %w", err)
+		}
+		if !crl.NextUpdate.IsZero() && (earliest.IsZero() || crl.NextUpdate.Before(earliest)) {
+			earliest = crl.NextUpdate
+		}
+	}
+	return earliest, nil
+}
+
 // TimeBeforeCertExpires returns the time duration before the cert gets expired.
 // It returns an error if it failed to extract the cert expiration timestamp.
 // The returned time duration could be a negative value indicating the cert has already expired.
