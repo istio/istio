@@ -5,4 +5,4 @@ issue:
   - 63513
 releaseNotes:
   - |
-    **Fixed** an issue where changing the ports a `Sidecar` egress exposes for a multi-port service updated routes and listeners but did not push the corresponding outbound clusters over Delta CDS.
+    **Fixed** an issue where changing the ports a `Sidecar` egress or `VirtualService` destination exposes for a multi-port service updated routes and listeners but did not push the corresponding outbound clusters over Delta CDS.
