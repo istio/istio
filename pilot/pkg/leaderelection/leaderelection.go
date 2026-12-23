@@ -29,6 +29,7 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/leaderelection/k8sleaderelection"
 	"istio.io/istio/pilot/pkg/leaderelection/k8sleaderelection/k8sresourcelock"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/revisions"
@@ -45,7 +46,7 @@ const (
 	// GatewayStatusController controls the status of gateway.networking.k8s.io objects. For the v1alpha1
 	// this was formally "istio-gateway-leader"; because they are a different API group we need a different
 	// election to ensure we do not only handle one or the other.
-	GatewayStatusController = "istio-gateway-status-leader"
+	GatewayStatusController = constants.GatewayStatusController
 	// StatusController controls writing Istio status to objects
 	StatusController  = "istio-status-leader"
 	AnalyzeController = "istio-analyze-leader"
@@ -55,7 +56,7 @@ const (
 	// * Others use configmap for backwards compatibility
 	// * This type is per-revision, so it is higher cost. Leases are cheaper
 	// * Other types use "prioritized leader election", which isn't implemented for Lease
-	GatewayDeploymentController = "istio-gateway-deployment"
+	GatewayDeploymentController = constants.GatewayDeploymentController
 	InferencePoolController     = "istio-gateway-inferencepool"
 	NodeUntaintController       = "istio-node-untaint"
 	IPAutoallocateController    = "istio-ip-autoallocate"

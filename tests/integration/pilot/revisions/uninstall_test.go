@@ -25,9 +25,11 @@ import (
 	"testing"
 	"time"
 
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/istio/operator/pkg/component"
 	"istio.io/istio/operator/pkg/manifest"
@@ -36,8 +38,10 @@ import (
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/framework"
 	"istio.io/istio/pkg/test/framework/components/cluster"
+	"istio.io/istio/pkg/test/framework/components/istio"
 	"istio.io/istio/pkg/test/framework/components/istioctl"
 	"istio.io/istio/pkg/test/scopes"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 )
 
@@ -58,18 +62,52 @@ func TestUninstallByRevision(t *testing.T) {
 		NewTest(t).
 		Run(func(t framework.TestContext) {
 			t.NewSubTest("uninstall_revision").Run(func(t framework.TestContext) {
+				cs := t.Clusters().Default()
+				ns := istio.DefaultConfigOrFail(t, t).SystemNamespace
+				leases := cs.Kube().CoordinationV1().Leases(ns)
+				leasePrefixes := []string{"istio-gateway-deployment-", "istio-gateway-status-leader-"}
+				// Check that the locks exist before uninstall. They have no revision labels,
+				// so the label selector below cannot detect a leftover Lease.
+				canaryUIDs := map[string]types.UID{}
+				retry.UntilSuccessOrFail(t, func() error {
+					for _, prefix := range leasePrefixes {
+						if _, err := leases.Get(t.Context(), prefix+stableRevision, metav1.GetOptions{}); err != nil {
+							return err
+						}
+						lease, err := leases.Get(t.Context(), prefix+canaryRevision, metav1.GetOptions{})
+						if err != nil {
+							return err
+						}
+						canaryUIDs[lease.Name] = lease.UID
+					}
+					return nil
+				}, retry.Delay(checkResourceDelay), retry.Timeout(checkResourceTimeout))
+
 				istioCtl := istioctl.NewOrFail(t, istioctl.Config{})
 				uninstallCmd := []string{
 					"uninstall",
 					"--revision=" + stableRevision, "--skip-confirmation",
 				}
-				out, _, err := istioCtl.Invoke(uninstallCmd)
-				if err != nil {
-					scopes.Framework.Errorf("failed to uninstall: %v, output: %v", err, out)
-				}
-				cs := t.Clusters().Default()
+				istioCtl.InvokeOrFail(t, uninstallCmd)
 				ls := fmt.Sprintf("istio.io/rev=%s", stableRevision)
 				checkCPResourcesUninstalled(t, cs, allGVKs, ls, false)
+				for _, prefix := range leasePrefixes {
+					retry.UntilSuccessOrFail(t, func() error {
+						_, err := leases.Get(t.Context(), prefix+stableRevision, metav1.GetOptions{})
+						if kerrors.IsNotFound(err) {
+							return nil
+						}
+						if err != nil {
+							return err
+						}
+						return fmt.Errorf("Lease %s still exists", prefix+stableRevision)
+					}, retry.Delay(checkResourceDelay), retry.Timeout(checkResourceTimeout))
+
+					// A running canary could recreate a deleted lock under the same name.
+					lease, err := leases.Get(t.Context(), prefix+canaryRevision, metav1.GetOptions{})
+					assert.NoError(t, err)
+					assert.Equal(t, lease.UID, canaryUIDs[lease.Name])
+				}
 			})
 		})
 }

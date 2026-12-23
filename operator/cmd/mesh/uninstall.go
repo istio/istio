@@ -111,7 +111,7 @@ func UninstallCmd(ctx cli.Context) *cobra.Command {
 
 // runUninstall uninstalls control plane by either pruning by target revision or deleting specified manifests.
 func runUninstall(cmd *cobra.Command, ctx cli.Context, rootArgs *RootArgs, uiArgs *uninstallArgs) error {
-	l := clog.NewConsoleLogger(cmd.OutOrStdout(), cmd.ErrOrStderr(), installerScope)
+	logger := clog.NewConsoleLogger(cmd.OutOrStdout(), cmd.ErrOrStderr(), installerScope)
 
 	var kubeClient kube.CLIClient
 	var err error
@@ -138,7 +138,7 @@ func runUninstall(cmd *cobra.Command, ctx cli.Context, rootArgs *RootArgs, uiArg
 	// If the user is performing a purge install but also specified a revision or filename, we should warn
 	// that the purge will still remove all resources
 	if uiArgs.purge && (uiArgs.revision != "" || uiArgs.filename != "") {
-		l.LogAndPrint(PurgeWithRevisionOrOperatorSpecifiedWarning)
+		logger.LogAndPrint(PurgeWithRevisionOrOperatorSpecifiedWarning)
 	}
 	setFlags := applyFlagAliases(uiArgs.set, uiArgs.manifestsPath, uiArgs.revision)
 	filenames := []string{}
@@ -156,13 +156,14 @@ func runUninstall(cmd *cobra.Command, ctx cli.Context, rootArgs *RootArgs, uiArg
 		values.GetPathString("metadata.namespace"),
 		uiArgs.revision,
 		uiArgs.purge,
+		logger,
 	)
 	if err != nil {
 		return err
 	}
-	preCheckWarnings(cmd, kubeClient, uiArgs, ctx.IstioNamespace(), uiArgs.revision, objectsList, l, rootArgs.DryRun)
+	preCheckWarnings(cmd, kubeClient, uiArgs, ctx.IstioNamespace(), uiArgs.revision, objectsList, logger, rootArgs.DryRun)
 
-	if err := uninstall.DeleteObjectsList(kubeClient, rootArgs.DryRun, l, objectsList); err != nil {
+	if err := uninstall.DeleteObjectsList(kubeClient, rootArgs.DryRun, logger, objectsList); err != nil {
 		return fmt.Errorf("failed to delete control plane resources by revision: %v", err)
 	}
 	pl.SetState(progress.StateUninstallComplete)
