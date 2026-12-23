@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where deleting one of two ambient pods that were assigned the same IP on a node removed the
+    remaining pod's kubelet probe exemption. The istio-cni node agent now keeps the exemption while any enrolled pod
+    still holds the IP, and logs a warning when two enrolled pods on a node share an IP.

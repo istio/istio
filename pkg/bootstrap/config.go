@@ -70,6 +70,11 @@ const (
 	// required for metrics based on stat_prefix in virtual service.
 	requiredEnvoyStatsMatcherInclusionRegexes = `vhost\..*\.route\..*`
 
+	// Envoy's local_cluster_rate_limit divides each token bucket by this gauge. A stat the matcher drops reads 0,
+	// which leaves the share at 1 and silently keeps the limit per replica, so it is required when the proxy
+	// has a self-discovery local_cluster. The cluster's stat name carries a trailing ";" (alt_stat_name).
+	localClusterMembershipStatRegex = `cluster\.local_cluster;\.membership_total`
+
 	// Prefixes of V2 metrics.
 	// "reporter" prefix is for istio standard metrics.
 	// "component" suffix is for istio_build metric.
@@ -297,6 +302,11 @@ func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
 		inclusionSuffixes = requiredEnvoyStatsMatcherInclusionSuffixes
 	}
 
+	requiredRegexes := requiredEnvoyStatsMatcherInclusionRegexes
+	if meta.EnableSelfDiscovery {
+		requiredRegexes += "," + localClusterMembershipStatRegex
+	}
+
 	var buckets []option.HistogramBucket
 	if bucketsAnno, ok := meta.Annotations[annotation.SidecarStatsHistogramBuckets.Name]; ok {
 		js := map[string][]float64{}
@@ -318,7 +328,7 @@ func getStatsOptions(meta *model.BootstrapNodeMetadata) []option.Instance {
 			requiredEnvoyStatsMatcherInclusionPrefixes, proxyConfigPrefixes)),
 		option.EnvoyStatsMatcherInclusionSuffix(parseOption(suffixAnno,
 			inclusionSuffixes, proxyConfigSuffixes)),
-		option.EnvoyStatsMatcherInclusionRegexp(parseOption(RegexAnno, requiredEnvoyStatsMatcherInclusionRegexes, proxyConfigRegexps)),
+		option.EnvoyStatsMatcherInclusionRegexp(parseOption(RegexAnno, requiredRegexes, proxyConfigRegexps)),
 		option.EnvoyExtraStatTags(extraStatTags),
 		option.EnvoyHistogramBuckets(buckets),
 	}

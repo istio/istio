@@ -219,6 +219,44 @@ func TestGetStatOptions(t *testing.T) {
 	}
 }
 
+func TestGetStatOptionsLocalClusterMembership(t *testing.T) {
+	const statName = "cluster.local_cluster;.membership_total"
+	cases := []struct {
+		name string
+		envs []string
+		want bool
+	}{
+		{name: "self discovery enabled", envs: []string{"ISTIO_META_ENABLE_SELF_DISCOVERY=true"}, want: true},
+		{name: "self discovery disabled", envs: nil, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(tt *testing.T) {
+			node, err := GetNodeMetaData(MetadataOptions{
+				ID:          "test",
+				Envs:        tc.envs,
+				ProxyConfig: &v1alpha1.ProxyConfig{},
+			})
+			if err != nil {
+				tt.Fatal(err)
+			}
+			templateParams, err := option.NewTemplateParams(getStatsOptions(node.Metadata)...)
+			if err != nil {
+				tt.Fatal(err)
+			}
+			regexps, _ := templateParams["inclusionRegexps"].([]string)
+			matched := false
+			for _, r := range regexps {
+				if ok, _ := regexp.MatchString("^(?:"+r+")$", statName); ok {
+					matched = true
+				}
+			}
+			if matched != tc.want {
+				tt.Errorf("%q matched by the inclusion regexps: got %v, want %v (regexps %v)", statName, matched, tc.want, regexps)
+			}
+		})
+	}
+}
+
 func TestRequiredEnvoyStatsMatcherInclusionRegexes(t *testing.T) {
 	ok, _ := regexp.MatchString(requiredEnvoyStatsMatcherInclusionRegexes, "vhost.default.local:18000.route.routev1.upstream_rq_200")
 	if !ok {

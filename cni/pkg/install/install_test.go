@@ -15,11 +15,13 @@
 package install
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"istio.io/istio/cni/pkg/config"
@@ -899,4 +901,89 @@ func TestInstallAllKeepsIstioOwnedNetworkName(t *testing.T) {
 	assert.Equal(t, written["name"], any("k8s-pod-network"))
 	// Otherwise sleepWatchInstall would keep rewriting the config.
 	assert.NoError(t, checkValidCNIConfig(cfg, ownedPath))
+}
+
+func TestSleepWatchInstallStaleKubeconfig(t *testing.T) {
+	netDir := t.TempDir()
+	saDir := t.TempDir()
+	runDir := t.TempDir()
+	cfg := &config.InstallConfig{
+		MountedCNINetDir:      netDir,
+		CNIConfName:           "istio-cni.conf",
+		PluginLogLevel:        "debug",
+		CNIAgentRunDir:        runDir,
+		PodNamespace:          "my-namespace",
+		K8sServiceHost:        "1.2.3.4",
+		K8sServicePort:        "443",
+		K8sServiceAccountPath: saDir,
+		SkipTLSVerify:         true,
+		KubeconfigMode:        0o600,
+	}
+	cniConfigFilepath := filepath.Join(netDir, "istio-cni.conf")
+	golden, err := os.ReadFile(filepath.Join("testdata", "istio-cni.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cniConfigFilepath, []byte(strings.ReplaceAll(string(golden), "/path/to/kubeconfig", runDir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saDir, "token"), []byte("old-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeKubeConfigFile(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	isReady := &atomic.Value{}
+	setNotReady(isReady)
+	in := NewInstaller(cfg, isReady)
+	in.cniConfigFilepath = cniConfigFilepath
+
+	run := func(ctx context.Context) chan error {
+		errChan := make(chan error, 1)
+		go func() { errChan <- in.sleepWatchInstall(ctx, sets.String{}) }()
+		return errChan
+	}
+
+	// Control: with a current kubeconfig the watcher blocks.
+	ctx, cancel := context.WithCancel(t.Context())
+	errChan := run(ctx)
+	retry.UntilOrFail(t, func() bool { return isReady.Load().(bool) }, retry.Timeout(5*time.Second))
+	select {
+	case err := <-errChan:
+		t.Fatalf("expected sleepWatchInstall to block, got %v", err)
+	default:
+	}
+	cancel()
+	<-errChan
+
+	// The token rotates while no watcher is open: no event will ever be delivered for it.
+	if err := os.WriteFile(filepath.Join(saDir, "token"), []byte("new-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-run(t.Context()):
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sleepWatchInstall did not yield for a stale kubeconfig token")
+	}
+	assert.Equal(t, isReady.Load(), false)
+}
+
+func TestThrottle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		th := newInstallationThrottle(&Installer{})
+		for range 20 {
+			th.Throttle(t.Context())
+		}
+		assert.Equal(t, th.hits, 19)
+
+		time.Sleep(time.Minute)
+		start := time.Now()
+		th.Throttle(t.Context())
+		assert.Equal(t, time.Since(start), 0)
+		assert.Equal(t, th.hits, 0)
+	})
 }

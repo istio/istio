@@ -325,7 +325,7 @@ func connectionsCmd(ctx cli.Context) *cobra.Command {
 	}
 
 	common.attach(cmd)
-	cmd.PersistentFlags().StringVar(&direction, "direction", "", "Filter workloads by direction (inbound or outbound)")
+	cmd.PersistentFlags().StringVar(&direction, "direction", "", "Filter connections by direction (inbound or outbound)")
 	cmd.PersistentFlags().BoolVar(&raw, "raw", false, "If set, show IP addresses instead of names")
 	cmd.PersistentFlags().StringVar(&workloadsNamespace, "workload-namespace", "",
 		"Filter workloads by namespace field")

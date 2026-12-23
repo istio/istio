@@ -17,7 +17,7 @@ spec:
     syncOptions:
       - CreateNamespace=true
   sources:
-    - repoURL: 'https://istio-release.storage.googleapis.com/charts'
+    - repoURL: 'https://blob.istio.io/istio-release/charts'
       targetRevision: 1.31.6
       helm:
         valuesObject:

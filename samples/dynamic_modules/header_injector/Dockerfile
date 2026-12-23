@@ -1,5 +1,7 @@
 FROM --platform=$BUILDPLATFORM rust:1.100-bookworm AS build
+# Released versions of Envoy's Rust SDK generate their ABI bindings with bindgen, which needs libclang.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      libclang-dev \
       gcc-aarch64-linux-gnu gcc-x86-64-linux-gnu \
       libc6-dev-arm64-cross libc6-dev-amd64-cross \
     && rm -rf /var/lib/apt/lists/* \

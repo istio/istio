@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+- |
+  **Fixed** transient `404 NR` responses on existing connections when an Istio `Gateway` server is replaced or removed. Istiod now preserves the route configuration used by a draining listener while continuing to safely respond to RDS reconnects.

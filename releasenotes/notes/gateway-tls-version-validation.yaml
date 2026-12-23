@@ -1,0 +1,16 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue:
+- 63493
+releaseNotes:
+- |
+  **Fixed** `Gateway` validation to reject a server `tls.minProtocolVersion` greater than `tls.maxProtocolVersion`.
+- |
+  **Added** a `Gateway` validation warning when `tls.cipherSuites` is set with `tls.minProtocolVersion: TLSV1_3` or when `tls.maxProtocolVersion` is below `TLSV1_2`.
+upgradeNotes:
+- title: Gateway servers with minProtocolVersion greater than maxProtocolVersion are rejected
+  content: |
+    Creating or updating a `Gateway` whose server sets `tls.minProtocolVersion` above `tls.maxProtocolVersion` in `SIMPLE`,
+    `MUTUAL` or `OPTIONAL_MUTUAL` mode now fails validation. Such servers already failed every TLS handshake. Existing
+    resources are not modified.

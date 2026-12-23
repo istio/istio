@@ -470,6 +470,9 @@ func (cb *ClusterBuilder) buildOuterConnectOriginateCluster(proxy *model.Proxy, 
 	if cb.hboneConnectWait {
 		applyHBONEConnectWaitPool(c)
 	}
+	// The outer tunnel owns the TCP connection to the remote gateway, so mesh wide TCP keepalive applies here.
+	setKeepAliveSettings(c, cb.req.Push.Mesh.TcpKeepalive)
+
 	c.AltStatName = util.DelimitedStatsPrefix(DoubleHBONEOuterConnectOriginate)
 
 	return c
@@ -519,6 +522,10 @@ func (cb *ClusterBuilder) buildForwardInnerConnect() *cluster.Cluster {
 			},
 		},
 	}
+
+	// This cluster owns the TCP connection that carries the inner tunnel to the destination, so mesh wide
+	// TCP keepalive applies here as it does on the originate clusters.
+	setKeepAliveSettings(c, cb.req.Push.Mesh.TcpKeepalive)
 
 	c.AltStatName = util.DelimitedStatsPrefix(ForwardInnerConnect)
 
@@ -578,6 +585,10 @@ func (cb *ClusterBuilder) buildConnectOriginate(
 	if cb.hboneConnectWait {
 		applyHBONEConnectWaitPool(c)
 	}
+	// DestinationRule connection pool settings only reach the service clusters in front of this one, whose
+	// upstream is an internal listener. This cluster owns the TCP connection, so apply mesh wide TCP keepalive.
+	setKeepAliveSettings(c, cb.req.Push.Mesh.TcpKeepalive)
+
 	c.AltStatName = util.DelimitedStatsPrefix(name)
 
 	return c

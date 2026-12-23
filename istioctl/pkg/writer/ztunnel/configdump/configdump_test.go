@@ -20,6 +20,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"sigs.k8s.io/yaml"
+
 	"istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -166,6 +169,64 @@ func TestConfigWriter_PrintSummary(t *testing.T) {
 				util.CompareContent(t, gotOut.Bytes(), tt.wantOutputConnDump)
 			}
 		})
+	}
+}
+
+func TestConfigWriter_PrintConnectionsDumpDirection(t *testing.T) {
+	const data = `{
+		"workloadState": {
+			"uid1": {
+				"info": {"name": "active"},
+				"connections": {
+					"inbound": [{"src": "10.0.0.1:80"}],
+					"outbound": [{"src": "10.0.0.2:90"}]
+				}
+			},
+			"uid2": {
+				"info": {"name": "pending"},
+				"state": "Pending"
+			}
+		}
+	}`
+
+	tests := []struct {
+		direction string
+		want      WorkloadConnections
+	}{
+		{
+			direction: "inbound",
+			want: WorkloadConnections{
+				Inbound:  []InboundConnection{{Src: "10.0.0.1:80"}},
+				Outbound: []OutboundConnection{},
+			},
+		},
+		{
+			direction: "outbound",
+			want: WorkloadConnections{
+				Inbound:  []InboundConnection{},
+				Outbound: []OutboundConnection{{Src: "10.0.0.2:90"}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{"json", "yaml"} {
+			t.Run(format+"/"+tt.direction, func(t *testing.T) {
+				var out bytes.Buffer
+				cw := &ConfigWriter{Stdout: &out}
+				assert.NoError(t, cw.Prime([]byte(data)))
+				assert.NoError(t, cw.PrintConnectionsDump(ConnectionsFilter{Direction: tt.direction}, format))
+
+				var got []WorkloadState
+				assert.NoError(t, yaml.Unmarshal(out.Bytes(), &got))
+				want := []WorkloadState{
+					{Info: WorkloadInfo{Name: "active"}, Connections: tt.want},
+					{Info: WorkloadInfo{Name: "pending"}, State: "Pending"},
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Fatalf("unexpected connections (-want +got):\n%s", diff)
+				}
+			})
+		}
 	}
 }
 

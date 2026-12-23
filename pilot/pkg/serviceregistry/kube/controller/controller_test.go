@@ -724,6 +724,50 @@ func TestGetProxyServiceTargets(t *testing.T) {
 	}
 }
 
+// TestGetProxyServiceTargetsFromMetadataNamedTargetPort covers a proxy that is connected while its
+// Pod is unknown, and that reports no pod ports. A named targetPort cannot be resolved in that case and
+// must be skipped, as it is when the Pod is known, rather than become a target on port 0.
+func TestGetProxyServiceTargetsFromMetadataNamedTargetPort(t *testing.T) {
+	clusterID := cluster.ID("fakeCluster")
+	controller, _ := NewFakeControllerWithOptions(t, FakeControllerOptions{ClusterID: clusterID})
+
+	createServiceWithTargetPorts(controller, "svc1", "nsa", nil,
+		[]corev1.ServicePort{
+			{Name: "grpc", Port: 4000, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromInt32(4000)},
+			{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("http")},
+			{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("https")},
+		},
+		map[string]string{"app": "prod-app"}, t)
+
+	proxy := func(podPorts []model.PodPort) *model.Proxy {
+		return &model.Proxy{
+			Type:            model.SidecarProxy,
+			IPAddresses:     []string{"1.1.1.1"},
+			ConfigNamespace: "nsa",
+			Labels:          map[string]string{"app": "prod-app"},
+			Metadata: &model.NodeMetadata{
+				ClusterID: clusterID,
+				Labels:    map[string]string{"app": "prod-app"},
+				PodPorts:  podPorts,
+			},
+		}
+	}
+	targetPorts := func(targets []model.ServiceTarget) []uint32 {
+		return slices.Map(targets, func(st model.ServiceTarget) uint32 {
+			return st.Port.TargetPort
+		})
+	}
+
+	// No pod ports reported: only the numeric targetPort can be resolved.
+	assert.Equal(t, targetPorts(controller.GetProxyServiceTargets(proxy(nil))), []uint32{4000})
+
+	// Pod ports reported: named targetPorts resolve through them.
+	assert.Equal(t, targetPorts(controller.GetProxyServiceTargets(proxy([]model.PodPort{
+		{Name: "http", ContainerPort: 8080, Protocol: "TCP"},
+		{Name: "https", ContainerPort: 8443, Protocol: "TCP"},
+	}))), []uint32{4000, 8080, 8443})
+}
+
 func TestGetProxyServiceTargetsWithMultiIPsAndTargetPorts(t *testing.T) {
 	pod1 := generatePod([]string{"128.0.0.1"}, "pod1", "nsa", "foo", "node1", map[string]string{"app": "test-app"}, map[string]string{})
 	testCases := []struct {

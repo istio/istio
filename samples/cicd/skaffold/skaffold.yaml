@@ -37,7 +37,7 @@ profiles:
         releases:
           - name: istio-base
             remoteChart: base
-            repo: https://istio-release.storage.googleapis.com/charts
+            repo: https://blob.istio.io/istio-release/charts
             namespace: istio-system
             createNamespace: true
 ---
@@ -65,7 +65,7 @@ profiles:
         releases:
           - name: istiod
             remoteChart: istiod
-            repo: https://istio-release.storage.googleapis.com/charts
+            repo: https://blob.istio.io/istio-release/charts
             namespace: istio-system
 ---
 apiVersion: skaffold/v2beta22
@@ -92,7 +92,7 @@ profiles:
         releases:
           - name: istio-ingressgateway
             remoteChart: gateway
-            repo: https://istio-release.storage.googleapis.com/charts
+            repo: https://blob.istio.io/istio-release/charts
             namespace: istio-system
 ---
 # https://istio.io/latest/docs/ops/integrations/prometheus/

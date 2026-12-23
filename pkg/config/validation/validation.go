@@ -540,15 +540,42 @@ func validateALPNProtocols(tls *networking.ServerTLSSettings) (v Validation) {
 	return v
 }
 
+func isLegacyTLSVersion(version networking.ServerTLSSettings_TLSProtocol) bool {
+	return version == networking.ServerTLSSettings_TLSV1_0 || version == networking.ServerTLSSettings_TLSV1_1
+}
+
+// isSimpleOrMutualTLS reports whether the proxy terminates TLS with the server's own TLS parameters.
+func isSimpleOrMutualTLS(mode networking.ServerTLSSettings_TLSmode) bool {
+	return mode == networking.ServerTLSSettings_SIMPLE || mode == networking.ServerTLSSettings_MUTUAL ||
+		mode == networking.ServerTLSSettings_OPTIONAL_MUTUAL
+}
+
 func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 	if tls == nil {
 		// no tls config at all is valid
 		return v
 	}
-	if tls.MinProtocolVersion == networking.ServerTLSSettings_TLSV1_0 || tls.MinProtocolVersion == networking.ServerTLSSettings_TLSV1_1 {
+	if isLegacyTLSVersion(tls.MinProtocolVersion) || isLegacyTLSVersion(tls.MaxProtocolVersion) {
 		if len(tls.CipherSuites) == 0 {
 			v = AppendWarningf(v, "TLS version below TLSV1_2 require setting compatible ciphers as by default they no longer include compatible ciphers.")
 		}
+	}
+	if isLegacyTLSVersion(tls.MaxProtocolVersion) && tls.MinProtocolVersion == networking.ServerTLSSettings_TLS_AUTO {
+		v = AppendWarningf(v, "maxProtocolVersion %v is below Envoy's default minimum of TLSV1_2; set minProtocolVersion to %v or lower as well",
+			tls.MaxProtocolVersion, tls.MaxProtocolVersion)
+	}
+
+	if isSimpleOrMutualTLS(tls.Mode) && tls.MinProtocolVersion != networking.ServerTLSSettings_TLS_AUTO &&
+		tls.MaxProtocolVersion != networking.ServerTLSSettings_TLS_AUTO && tls.MinProtocolVersion > tls.MaxProtocolVersion {
+		// The proxy accepts this configuration, but no TLS version can be negotiated, so every handshake fails.
+		v = AppendValidation(v, fmt.Errorf("minProtocolVersion %v must not be greater than maxProtocolVersion %v",
+			tls.MinProtocolVersion, tls.MaxProtocolVersion))
+	}
+
+	if tls.MinProtocolVersion == networking.ServerTLSSettings_TLSV1_3 && len(tls.CipherSuites) > 0 {
+		// cipherSuites only restrict TLS 1.2 and below. TLS 1.3 cipher suites are not configurable,
+		// so with a TLS 1.3 minimum the setting silently has no effect.
+		v = AppendWarningf(v, "cipherSuites only apply to TLS 1.2 and below and are ignored when minProtocolVersion is TLSV1_3")
 	}
 
 	invalidCiphers := sets.New[string]()

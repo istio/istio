@@ -17,6 +17,7 @@ package util
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -26,21 +27,32 @@ import (
 	"istio.io/istio/pkg/log"
 )
 
+var errWatcherClosed = errors.New("file watcher closed")
+
 type Watcher struct {
 	watcher *fsnotify.Watcher
-	Events  chan struct{}
-	Errors  chan error
 }
 
 // Waits until a file is modified (returns nil), the context is cancelled (returns context error), or returns error
 func (w *Watcher) Wait(ctx context.Context) error {
-	select {
-	case <-w.Events:
-		return nil
-	case err := <-w.Errors:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		select {
+		case event, ok := <-w.watcher.Events:
+			if !ok {
+				return errWatcherClosed
+			}
+			if event.Has(fsnotify.Create | fsnotify.Write | fsnotify.Remove) {
+				log.Infof("file modified: %v", event.Name)
+				return nil
+			}
+		case err, ok := <-w.watcher.Errors:
+			if !ok {
+				return errWatcherClosed
+			}
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -55,9 +67,6 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 		return nil, fmt.Errorf("watcher create: %v", err)
 	}
 
-	fileModified, errChan := make(chan struct{}), make(chan error)
-	go watchFiles(watcher, fileModified, errChan)
-
 	for _, path := range paths {
 		if !file.Exists(path) {
 			log.Infof("file watcher skipping watch on non-existent path: %v", path)
@@ -71,31 +80,7 @@ func CreateFileWatcher(paths ...string) (*Watcher, error) {
 		}
 	}
 
-	return &Watcher{
-		watcher: watcher,
-		Events:  fileModified,
-		Errors:  errChan,
-	}, nil
-}
-
-func watchFiles(watcher *fsnotify.Watcher, fileModified chan struct{}, errChan chan error) {
-	for {
-		select {
-		case event, ok := <-watcher.Events:
-			if !ok {
-				return
-			}
-			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove) != 0 {
-				log.Infof("file modified: %v", event.Name)
-				fileModified <- struct{}{}
-			}
-		case err, ok := <-watcher.Errors:
-			if !ok {
-				return
-			}
-			errChan <- err
-		}
-	}
+	return &Watcher{watcher: watcher}, nil
 }
 
 // Read CNI config from file and return the unmarshalled JSON as a map

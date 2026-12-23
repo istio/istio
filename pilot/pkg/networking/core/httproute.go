@@ -93,16 +93,34 @@ func (configgen *ConfigGeneratorImpl) BuildHTTPRoutes(
 			routeConfigurations = append(routeConfigurations, rc)
 		}
 	case model.Router:
+		var emptyResources model.Resources
 		for _, routeName := range routeNames {
 			rc := configgen.buildGatewayHTTPRouteConfig(node, req.Push, routeName)
-			if rc != nil {
-				rc = envoyfilter.ApplyRouteConfigurationPatches(networking.EnvoyFilter_GATEWAY, node, efw, rc)
-				resource := &discovery.Resource{
-					Name:     routeName,
-					Resource: protoconv.MessageToAny(rc),
+			missing := rc == nil
+			if missing {
+				rc = &route.RouteConfiguration{
+					Name:             routeName,
+					ValidateClusters: proto.BoolFalse,
 				}
-				routeConfigurations = append(routeConfigurations, resource)
 			}
+			// EnvoyFilters can supply virtual hosts for a custom listener's RDS name,
+			// even when no Gateway server owns that name.
+			rc = envoyfilter.ApplyRouteConfigurationPatches(networking.EnvoyFilter_GATEWAY, node, efw, rc)
+			if !missing || len(rc.VirtualHosts) > 0 {
+				routeConfigurations = append(routeConfigurations, &discovery.Resource{
+					Name: routeName, Resource: protoconv.MessageToAny(rc),
+				})
+			} else if req.IsRequest() {
+				emptyResources = append(emptyResources, &discovery.Resource{
+					Name: routeName, Resource: protoconv.MessageToAny(rc),
+				})
+			}
+		}
+		// Omit stale routes on pushes so draining listeners retain their last config.
+		// If a proxy request would otherwise get no response, send the empty resources
+		// so Istiod sends a nonce and Envoy can make progress after reconnect (#39916).
+		if len(routeConfigurations) == 0 {
+			routeConfigurations = emptyResources
 		}
 	}
 	if !features.EnableRDSCaching {
@@ -269,8 +287,8 @@ func affectedGatewayRouteNames(node *model.Proxy, cfgs sets.Set[model.ConfigKey]
 		if !ok {
 			// The gateway(s) that used to serve this route may have just been removed or
 			// retargeted; we have no history to bound the impact (PrevMergedGateway does not
-			// track ServersByRouteName), so conservatively rebuild it. This matches
-			// buildGatewayHTTPRouteConfig's own fallback to an empty route in this situation.
+			// track ServersByRouteName), so conservatively process it. The route generator skips
+			// stale route names, preserving Envoy's last valid routes while the listener drains.
 			affected.Insert(routeName)
 			continue
 		}
@@ -330,7 +348,9 @@ func buildSidecarInboundHTTPRouteConfig(svc *model.Service, lb *ListenerBuilder,
 		if svc != nil {
 			if drCfg := lb.node.SidecarScope.DestinationRuleConfig(model.TrafficDirectionInbound, lb.node, svc.Hostname); drCfg != nil {
 				if dr, ok := drCfg.Spec.(*networking.DestinationRule); ok {
-					if ch := dr.GetTrafficPolicy().GetLoadBalancer().GetConsistentHash(); ch != nil {
+					// Merge port-level settings the same way CDS does when picking the cluster's lb policy.
+					policy, _ := util.GetPortLevelTrafficPolicy(dr.GetTrafficPolicy(), cc.port.ServicePort)
+					if ch := policy.GetLoadBalancer().GetConsistentHash(); ch != nil {
 						if hp := istio_route.ConsistentHashToHashPolicy(ch); hp != nil {
 							defaultRoute.GetRoute().HashPolicy = []*route.RouteAction_HashPolicy{hp}
 						}

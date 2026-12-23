@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	klabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
@@ -1201,6 +1202,12 @@ func (c *Controller) GetProxyServiceTargetsFromMetadata(proxy *model.Proxy) ([]m
 						return nil, fmt.Errorf("failed to find target port for %v: %v", proxy.ID, err)
 					}
 				} else {
+					if port.TargetPort.Type == intstr.String {
+						// A named targetPort cannot be resolved without the pod's ports. Skip it, as
+						// GetProxyServiceTargetsByPod does when no container declares the name;
+						// IntValue() would silently turn the name into port 0.
+						continue
+					}
 					// most likely a VM - we assume the WorkloadEntry won't remap any ports
 					portNum = port.TargetPort.IntValue()
 				}
