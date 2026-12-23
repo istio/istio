@@ -63,9 +63,15 @@ func TestCheckSpecOneofs(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:   "both spellings of one field count once",
+			name:    "both spellings of one field",
+			schema:  collections.TrafficExtension,
+			spec:    map[string]any{"dynamicModule": map[string]any{}, "dynamic_module": map[string]any{}},
+			wantErr: true,
+		},
+		{
+			name:   "null proto spelling next to set JSON spelling",
 			schema: collections.TrafficExtension,
-			spec:   map[string]any{"dynamicModule": map[string]any{}, "dynamic_module": map[string]any{}},
+			spec:   map[string]any{"dynamicModule": map[string]any{}, "dynamic_module": nil},
 		},
 		{
 			name:   "null member does not count",

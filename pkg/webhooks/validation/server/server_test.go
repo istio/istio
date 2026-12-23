@@ -265,7 +265,7 @@ func TestAdmitTrafficExtension(t *testing.T) {
 		{"lua and dynamicModule", `{` + lua + `,` + dm + `}`, false},
 		{"all three", `{` + wasm + `,` + lua + `,` + dm + `}`, false},
 		{"snake_case spelling", `{` + wasm + `,` + dmSn + `}`, false},
-		{"both spellings of one field", `{` + dm + `,` + dmSn + `}`, true},
+		{"both spellings of one field", `{` + dm + `,` + dmSn + `}`, false},
 	} {
 		for _, operation := range []string{kube.Create, kube.Update} {
 			t.Run(fmt.Sprintf("%s/%s", tt.name, operation), func(t *testing.T) {

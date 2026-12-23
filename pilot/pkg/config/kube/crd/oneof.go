@@ -30,7 +30,8 @@ import (
 // or offline validation does not, so the validating webhook and istioctl validate
 // check the raw spec keys here before trusting the decoded result.
 // Like the decoder, both the proto and JSON spellings of a field name count as
-// setting the field, and both spellings of the same field count once.
+// setting the field. Setting the same field under both spellings is also
+// rejected, since the decoder silently keeps only the JSON spelling's value.
 func CheckSpecOneofs(schema resource.Schema, spec map[string]any) error {
 	instance, err := schema.NewInstance()
 	if err != nil {
@@ -53,14 +54,19 @@ func CheckSpecOneofs(schema resource.Schema, spec map[string]any) error {
 			fd := fields.Get(j)
 			name := fd.JSONName()
 			all = append(all, name)
-			if v, found := spec[name]; found && v != nil {
-				set = append(set, name)
-				continue
-			}
+			v, found := spec[name]
+			hasJSON := found && v != nil
+			hasProto := false
 			if protoName := string(fd.Name()); protoName != name {
-				if v, found := spec[protoName]; found && v != nil {
-					set = append(set, name)
+				pv, pfound := spec[protoName]
+				hasProto = pfound && pv != nil
+				if hasJSON && hasProto {
+					return fmt.Errorf("field %q cannot be set under both its JSON name %q and proto name %q",
+						name, name, protoName)
 				}
+			}
+			if hasJSON || hasProto {
+				set = append(set, name)
 			}
 		}
 		if len(set) > 1 {
