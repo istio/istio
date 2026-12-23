@@ -368,6 +368,12 @@ func (in *Installer) sleepWatchInstall(ctx context.Context, installedBinFiles se
 		return nil
 	}
 
+	// The service account token may have rotated while no watcher was open; the swap would then never produce an event.
+	if err := checkValidKubeConfig(in.cfg); err != nil {
+		installLog.Infof("kubeconfig requires updates: %v", err)
+		return nil
+	}
+
 	// If a file we are watching has a change event, yield and let caller check validity
 	select {
 	case <-watcher.Events:
