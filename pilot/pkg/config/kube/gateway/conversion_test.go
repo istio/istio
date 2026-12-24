@@ -757,6 +757,7 @@ func TestConvertResources(t *testing.T) {
 		{name: "multi-gateway"},
 		{name: "delegated"},
 		{name: "route-binding"},
+		{name: "gateway-allowedroutes-missing-selector"},
 		{name: "reference-policy-tls"},
 		{
 			name: "reference-policy-service",
@@ -2423,6 +2424,17 @@ func TestBuildHostnameMatch(t *testing.T) {
 				}},
 			},
 			want: []string{"allowed/example.com"},
+		},
+		{
+			name: "from selector with an empty selector matches every namespace",
+			listener: k8s.Listener{
+				Hostname: ptr.Of(k8s.Hostname("example.com")),
+				AllowedRoutes: &k8s.AllowedRoutes{Namespaces: &k8s.RouteNamespaces{
+					From:     ptr.Of(k8s.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{},
+				}},
+			},
+			want: []string{"allowed/example.com", "attacker/example.com", "default/example.com"},
 		},
 		{
 			name: "from selector with no selector matches no namespace",

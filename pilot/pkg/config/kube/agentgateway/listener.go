@@ -135,6 +135,13 @@ func buildListener(
 	}
 
 	hostnames := buildHostnameMatch(ctx, obj.GetNamespace(), namespaces, l)
+	if gatewaycommon.MissingNamespaceSelector(l.AllowedRoutes) {
+		// The listener matches no namespace, so point at the missing selector rather than leaving
+		// the attached routes to explain it. The "~/" server is still generated so status works.
+		listenerConditions[string(gatewayv1.ListenerConditionProgrammed)].Error = &gatewaycommon.ListenerStatusConfigError{
+			Reason: string(gatewayv1.ListenerReasonInvalid), Message: gatewaycommon.MissingNamespaceSelectorMessage,
+		}
+	}
 	_, perr := listenerProtocolToIstio(controllerName, l.Protocol)
 	if perr != nil {
 		listenerConditions[string(gatewayv1.ListenerConditionAccepted)].Error = &gatewaycommon.ListenerStatusConfigError{

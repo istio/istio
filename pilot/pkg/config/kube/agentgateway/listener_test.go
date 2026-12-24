@@ -66,6 +66,17 @@ func TestBuildHostnameMatch(t *testing.T) {
 			want: []string{"allowed/example.com"},
 		},
 		{
+			name: "from selector with an empty selector matches every namespace",
+			listener: gatewayv1.Listener{
+				Hostname: ptr.Of(gatewayv1.Hostname("example.com")),
+				AllowedRoutes: &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{
+					From:     ptr.Of(gatewayv1.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{},
+				}},
+			},
+			want: []string{"allowed/example.com", "attacker/example.com", "default/example.com"},
+		},
+		{
 			name: "from selector with no selector matches no namespace",
 			listener: gatewayv1.Listener{
 				Hostname: ptr.Of(gatewayv1.Hostname("example.com")),

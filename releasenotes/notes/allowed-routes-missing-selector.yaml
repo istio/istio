@@ -5,6 +5,14 @@ releaseNotes:
   - |
     **Fixed** a Gateway listener with `allowedRoutes.namespaces.from: Selector` and no `selector` accepting routes
     from every namespace. The Gateway API requires a selector in that case but the CRD schema does not enforce it,
-    so a shared Gateway whose selector was dropped let any namespace attach an `HTTPRoute` and claim the hostnames
-    that listener serves. Such a listener now accepts no routes, which is already the behavior when the selector
-    fails to parse and when a `ListenerSet` has the same gap in `allowedListeners`.
+    so a shared Gateway whose selector was dropped let any namespace attach a route and claim the hostnames that
+    listener serves. Such a listener now accepts no routes, which is already the behavior when the selector fails
+    to parse and when a `ListenerSet` has the same gap in `allowedListeners`. The listener is also reported as
+    `Programmed: False` with reason `Invalid`.
+upgradeNotes:
+  - title: Gateway listeners using a namespace selector must set one
+    content: |
+      A listener with `allowedRoutes.namespaces.from: Selector` and no `selector` previously allowed routes from
+      every namespace. It now allows none, and is reported as `Programmed: False` with reason `Invalid`. Any route
+      kind attached to such a listener detaches on upgrade with the `NotAllowedByListeners` reason. Set a
+      `selector`, or use `from: All` if every namespace really is intended, before upgrading.
