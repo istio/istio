@@ -26,10 +26,13 @@ import (
 	"istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
+	"istio.io/istio/pkg/config/constants"
+	gatewaykube "istio.io/istio/pkg/config/gateway/kube"
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/visibility"
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
@@ -854,6 +857,52 @@ func TestMergedVirtualServiceDefaultExportToUpdates(t *testing.T) {
 
 	meshHolder.Set(&meshconfig.MeshConfig{DefaultVirtualServiceExportTo: []string{"*"}})
 	assert.EventuallyEqual(t, exportTo, sets.New(visibility.Public))
+}
+
+func TestXDSPushInferencePool(t *testing.T) {
+	// The route still points to the same shadow Service when the endpoint picker changes.
+	picker := func(host, port string, failOpen bool) map[string]any {
+		return map[string]any{
+			constants.ConfigExtraPerRouteRuleInferencePoolConfigs: map[string]gatewaykube.InferencePoolRouteRuleConfig{
+				"route": {"pool": {FQDN: host, Port: port, FailureModeAllow: failOpen}},
+			},
+		}
+	}
+	vs := func(extra map[string]any) *MergedVirtualService {
+		return &MergedVirtualService{Config: &config.Config{
+			Meta: config.Meta{
+				GroupVersionKind: gvk.VirtualService,
+				Name:             "test-vs",
+				Namespace:        "default",
+				Annotations:      map[string]string{constants.InternalRouteSemantics: constants.RouteSemanticsGateway},
+			},
+			Spec:  &v1alpha3.VirtualService{Hosts: []string{"example.org"}},
+			Extra: extra,
+		}}
+	}
+	base := picker("epp", "9002", false)
+	for _, tt := range []struct {
+		name       string
+		prev, curr map[string]any
+		wantPushes int32
+	}{
+		{"port changed", base, picker("epp", "9003", false), 1},
+		{"failure mode changed", base, picker("epp", "9002", true), 1},
+		{"service changed", base, picker("other", "9002", false), 1},
+		{"picker added", nil, base, 1},
+		{"picker removed", base, nil, 1},
+		{"picker unchanged", base, picker("epp", "9002", false), 0},
+		{"no picker", nil, map[string]any{}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			xds := &fakeXDSUpdater{}
+			c := &VirtualServiceController{xdsUpdater: xds}
+			c.xdsPush([]krt.Event[MergedVirtualService]{
+				{Event: controllers.EventUpdate, Old: vs(tt.prev), New: vs(tt.curr)},
+			})
+			assert.Equal(t, xds.pushCount.Load(), tt.wantPushes)
+		})
+	}
 }
 
 // TestXDSPushSuppression verifies that xdsPush suppresses pushes for metadata-only

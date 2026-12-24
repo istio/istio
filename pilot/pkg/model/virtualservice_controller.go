@@ -98,10 +98,8 @@ func NewVirtualServiceController(
 	return c
 }
 
-// xdsPush fires a config push for VirtualService events, applying the same suppression
-// logic as NeedsPush: skip updates where the spec is unchanged AND no istio.io
-// label/annotation changed. Non-istio.io metadata changes (Helm, Argo CD,
-// kubectl annotations) are not sufficient to trigger a push.
+// xdsPush fires a config push for VirtualService events, using NeedsPush to
+// skip updates that only change unrelated metadata.
 func (c *VirtualServiceController) xdsPush(events []krt.Event[MergedVirtualService]) {
 	if c.xdsUpdater == nil {
 		return

@@ -95,6 +95,20 @@ func TestNeedsPush(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "same spec with different extra",
+			prev: config.Config{
+				Meta:  config.Meta{GroupVersionKind: gvk.VirtualService},
+				Spec:  &networking.VirtualService{},
+				Extra: map[string]any{"picker": map[string]string{"port": "9002"}},
+			},
+			curr: config.Config{
+				Meta:  config.Meta{GroupVersionKind: gvk.VirtualService},
+				Spec:  &networking.VirtualService{},
+				Extra: map[string]any{"picker": map[string]string{"port": "9003"}},
+			},
+			expected: true,
+		},
+		{
 			name: "current config with istio.io label",
 			prev: config.Config{
 				Meta: config.Meta{
