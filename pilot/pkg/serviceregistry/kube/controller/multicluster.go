@@ -244,11 +244,34 @@ func (m *Multicluster) initializeCluster(cluster *multicluster.Cluster, kubeCont
 		m.opts.MeshServiceController.AddRegistryAndRun(kubeRegistry, clusterStopCh)
 	}
 
+	ambientEnabled := features.EnableAmbient
 	go func() {
 		var shouldLead bool
 		if !configCluster {
 			shouldLead = m.checkShouldLead(client, options.SystemNamespace, clusterStopCh)
 			log.Infof("should join leader-election for cluster %s: %t", cluster.ID, shouldLead)
+		}
+
+		// In ambient meshes, the accepted trust domains are needed whichever CA issues
+		// certificates, so they are written wherever we lead.
+		if ambientEnabled && (shouldLead || configCluster) {
+			electionName := revisionedTrustDomainsResourceName(leaderelection.TrustDomainsController, m.revision)
+			m.s.RunComponentAsyncAndWait("trust domains controller", func(_ <-chan struct{}) error {
+				log.Infof("joining leader-election for %s in %s on cluster %s",
+					electionName, options.SystemNamespace, options.ClusterID)
+				election := leaderelection.
+					NewLeaderElectionMulticluster(options.SystemNamespace, m.serverID, electionName, m.revision, !configCluster, client).
+					AddRunFunction(func(leaderStop <-chan struct{}) {
+						log.Infof("starting trust domains controller for cluster %s", cluster.ID)
+						c := newTrustDomainsController(client, m.opts.MeshWatcher, trustDomainsConfigMapName(m.revision))
+						// As for the namespace controller, informers are started with the cluster stop, not the
+						// leader election stop, since they are created lazily once we hold the lock.
+						client.RunAndWait(clusterStopCh)
+						c.Run(leaderStop)
+					})
+				election.Run(clusterStopCh)
+				return nil
+			})
 		}
 
 		if m.distributeCACert && (shouldLead || configCluster) {

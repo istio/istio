@@ -1,4 +1,8 @@
 {{- if or (eq .Values.resourceScope "all") (eq .Values.resourceScope "namespace") }}
+{{- $trustDomainsRevisionSuffix := "" }}
+{{- if and .Values.revision (ne .Values.revision "default") }}
+{{- $trustDomainsRevisionSuffix = printf "-%s" .Values.revision }}
+{{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -202,6 +206,8 @@ spec:
         - name: CRL_PATH
           value: "/var/run/secrets/istio/crl/ca-crl.pem"
         {{- end }}
+        - name: TRUST_DOMAINS_PATH
+          value: "/var/run/secrets/istio/trust-domains/trust-domains"
         volumeMounts:
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert
@@ -216,6 +222,9 @@ spec:
           name: crl-volume
           readOnly: true
         {{- end }}
+        - mountPath: /var/run/secrets/istio/trust-domains
+          name: trust-domains
+          readOnly: true
         {{- with .Values.volumeMounts }}
           {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -254,6 +263,12 @@ spec:
           name: {{ .Values.peerCaCrl.configMapName | default "istio-ca-crl" }}
           optional: true
       {{- end }}
+      # Trust domains peers are accepted from, written by istiod from the mesh config. Optional so ztunnel
+      # starts before it exists; ztunnel picks up the file and any later change without a restart.
+      - name: trust-domains
+        configMap:
+          name: {{ printf "%s%s" (.Values.trustDomainsConfigMapName | default "istio-trust-domains") $trustDomainsRevisionSuffix }}
+          optional: true
       {{- with .Values.volumes }}
         {{- toYaml . | nindent 6}}
       {{- end }}
