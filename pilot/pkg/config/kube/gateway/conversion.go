@@ -2268,6 +2268,13 @@ func buildListener(
 		ok = false
 	}
 	hostnames := buildHostnameMatch(ctx, obj.GetNamespace(), namespaces, l)
+	if gatewaycommon.MissingNamespaceSelector(l.AllowedRoutes) {
+		// The listener matches no namespace, so point at the missing selector rather than leaving
+		// the attached routes to explain it. The "~/" server is still generated so status works.
+		listenerConditions[string(k8s.ListenerConditionProgrammed)].Error = &gatewaycommon.ListenerStatusConfigError{
+			Reason: string(k8s.ListenerReasonInvalid), Message: gatewaycommon.MissingNamespaceSelectorMessage,
+		}
+	}
 	if portErr != nil {
 		listenerConditions[string(k8s.ListenerConditionAccepted)].Error = &gatewaycommon.ListenerStatusConfigError{
 			Reason: string(k8s.ListenerReasonUnsupportedProtocol), Message: portErr.Error(),
@@ -2775,8 +2782,9 @@ func namespacesFromSelector(ctx krt.HandlerContext, localNamespace string, names
 	}
 
 	if lr.Namespaces.Selector == nil {
-		// Should never happen, invalid config
-		return []string{"*"}
+		// Invalid config: the Gateway API mandates a selector when From is "Selector". Match no
+		// namespace at all, rather than exposing the listener to every namespace in the cluster.
+		return nil
 	}
 
 	// gateway-api has selectors, but Istio Gateway just has a list of names. We will run the selector
