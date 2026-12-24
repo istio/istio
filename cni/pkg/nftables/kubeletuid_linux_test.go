@@ -88,6 +88,29 @@ func TestGetKubeletUIDFromPath(t *testing.T) {
 			wantUID: "1003",
 		},
 		{
+			name: "k3s_server_host_install",
+			procs: []fakeProc{
+				// k3s's launcher executes <data-dir>/bin/k3s-server.
+				{pid: 100, comm: "k3s-server", cmdline: []string{"/usr/local/bin/k3s", "server"}, uid: 0},
+			},
+			wantUID: "0",
+		},
+		{
+			name: "k3s_agent_host_install",
+			procs: []fakeProc{
+				{pid: 100, comm: "k3s-agent", cmdline: []string{"/usr/local/bin/k3s", "agent"}, uid: 0},
+			},
+			wantUID: "0",
+		},
+		{
+			name: "k3s_cli_helper",
+			procs: []fakeProc{
+				// The launcher stages its CLI helpers the same way: they are not the kubelet.
+				{pid: 100, comm: "k3s-certificate", cmdline: []string{"/usr/local/bin/k3s", "certificate", "rotate"}, uid: 0},
+			},
+			wantErr: true,
+		},
+		{
 			name: "no_match",
 			procs: []fakeProc{
 				{pid: 100, comm: "bash", cmdline: []string{"/bin/bash"}, uid: 1000},

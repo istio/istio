@@ -44,6 +44,11 @@ var kubeletProcesses = []kubeletProcess{
 	// k3s embeds kubelet directly in the k3s binary (k3s server / k3s agent).
 	// No kubelet substring appears in argv under a default install.
 	{"k3s", false},
+	// On a host install, k3s's launcher runs the server and agent subcommands as
+	// <data-dir>/bin/k3s-server and k3s-agent, so these are their names there;
+	// only the rancher/k3s container image (k3d) runs as "k3s".
+	{"k3s-server", false},
+	{"k3s-agent", false},
 }
 
 // getKubeletUIDFromPath finds the UID of the kubelet-hosting process by inspecting procPath.
