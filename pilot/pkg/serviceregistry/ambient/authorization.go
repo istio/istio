@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	staticStrictPolicyName = "istio_converted_static_strict" // use '_' character since those are illegal in k8s names
+	staticStrictPolicyName     = "istio_converted_static_strict" // use '_' character since those are illegal in k8s names
+	staticPendingPodPolicyName = "istio_deny_pod_without_ip"
 )
 
 func (a *index) Policies(requested sets.Set[model.ConfigKey]) []model.WorkloadAuthorization {

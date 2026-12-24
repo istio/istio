@@ -627,7 +627,8 @@ func TestWorkloadAuthorizationPolicy(t *testing.T) {
 	ads.Request(&discovery.DeltaDiscoveryRequest{
 		ResourceNamesSubscribe: []string{"*"},
 	})
-	ads.ExpectEmptyResponse()
+	// The deny policy for pods without an IP is always sent.
+	assert.Equal(t, ads.ExpectResponse().Resources[0].Name, "istio-system/istio_deny_pod_without_ip")
 
 	// Create policy, due to wildcard subscribe we should receive it
 	createAuthorizationPolicy(s, "policy1", "ns")
@@ -654,7 +655,8 @@ func TestWorkloadPeerAuthentication(t *testing.T) {
 	ads.Request(&discovery.DeltaDiscoveryRequest{
 		ResourceNamesSubscribe: []string{"*"},
 	})
-	ads.ExpectEmptyResponse()
+	// The deny policy for pods without an IP is always sent.
+	assert.Equal(t, ads.ExpectResponse().Resources[0].Name, "istio-system/istio_deny_pod_without_ip")
 
 	// Create policy; it should push only the static strict policy
 	// We expect a removal because the policy exists in the cluster but is not sent to the proxy (because it's not port-specific, STRICT, etc.)
@@ -697,7 +699,8 @@ func TestPeerAuthenticationUpdate(t *testing.T) {
 	ads.Request(&discovery.DeltaDiscoveryRequest{
 		ResourceNamesSubscribe: []string{"*"},
 	})
-	ads.ExpectEmptyResponse()
+	// The deny policy for pods without an IP is always sent.
+	assert.Equal(t, ads.ExpectResponse().Resources[0].Name, "istio-system/istio_deny_pod_without_ip")
 
 	// One PA will create 2 resources, but they may not come in one push. Workaround this by forcing them to come one-by-one
 	createPeerAuthentication(s, "policy1", "ns", &v1beta1.PeerAuthentication{})

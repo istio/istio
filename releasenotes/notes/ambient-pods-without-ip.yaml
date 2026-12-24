@@ -2,6 +2,7 @@ apiVersion: release-notes/v2
 kind: bug-fix
 area: traffic-management
 issue:
+  - 57674
   - 60969
 
 releaseNotes:

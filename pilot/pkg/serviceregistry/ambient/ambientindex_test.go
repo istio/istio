@@ -753,12 +753,18 @@ func TestAmbientIndex_PodWithoutIP(t *testing.T) {
 	wl := s.lookup(s.podXdsName("pod1"))[0].GetWorkload()
 	assert.Equal(t, len(wl.Addresses), 0)
 	assert.Equal(t, len(wl.Services), 0)
+	// Nothing may connect to the pod yet, and ztunnel needs the policy itself to enforce that.
+	assert.Equal(t, wl.AuthorizationPolicies, []string{"istio-system/" + staticPendingPodPolicyName})
+	assert.Equal(t, slices.ContainsFunc(s.Policies(nil), func(p model.WorkloadAuthorization) bool {
+		return p.Authorization.Name == staticPendingPodPolicyName && p.Authorization.Action == security.Action_DENY
+	}), true)
 
 	pod.Status.PodIP = "127.0.0.1"
 	s.pc.UpdateStatus(pod)
 	s.assertEvent(t, s.podXdsName("pod1"))
 	wl = s.lookup(s.addrXdsName("127.0.0.1"))[0].GetWorkload()
 	assert.Equal(t, len(wl.Services), 1)
+	assert.Equal(t, len(wl.AuthorizationPolicies), 0)
 }
 
 func TestAmbientIndex_WaypointAddressAddedToWorkloads(t *testing.T) {

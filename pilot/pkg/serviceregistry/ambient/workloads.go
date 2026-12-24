@@ -695,6 +695,10 @@ func podWorkloadBuilder(
 
 		// enforce traversing waypoints
 		policies = append(policies, implicitWaypointPolicies(flags, ctx, waypoints, targetWaypoint, services)...)
+		// Nothing can legitimately address a pod before its IP is published.
+		if !hasIP {
+			policies = append(policies, meshCfg.GetRootNamespace()+"/"+staticPendingPodPolicyName)
+		}
 
 		w := &workloadapi.Workload{
 			Uid:                   generatePodUID(clusterID, p),
