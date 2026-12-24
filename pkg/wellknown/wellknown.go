@@ -63,6 +63,8 @@ const (
 	EnvoyRoundRobinLbPolicy = "envoy.load_balancing_policies.round_robin"
 	// CLIENT_SIDE_WEIGHTED_ROUND_ROBIN envoy lb policy
 	EnvoyClientSideWeightedRoundRobinLbPolicy = "envoy.load_balancing_policies.client_side_weighted_round_robin"
+	// WRR_LOCALITY envoy lb policy
+	EnvoyWrrLocalityLbPolicy = "envoy.load_balancing_policies.wrr_locality"
 )
 
 // Network filter names

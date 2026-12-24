@@ -19,6 +19,7 @@ import (
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	wrrlocality "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/wrr_locality/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -30,6 +31,7 @@ import (
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/util/sets"
+	"istio.io/istio/pkg/wellknown"
 )
 
 // BuildClusters handles a gRPC CDS request, used with the 'ApiListener' style of requests.
@@ -226,8 +228,8 @@ func (b *clusterBuilder) applyLoadBalancing(c *cluster.Cluster, policy *networki
 		return
 	}
 
-	if lb.GetBackendUtilization() != nil {
-		log.Warnf("cannot apply backendUtilization LbPolicy to %s: not supported for proxyless gRPC", b.node.ID)
+	if bu := lb.GetBackendUtilization(); bu != nil {
+		applyBackendUtilizationLoadBalancer(c, bu)
 		return
 	}
 
@@ -238,6 +240,33 @@ func (b *clusterBuilder) applyLoadBalancing(c *cluster.Cluster, policy *networki
 		c.LbPolicy = cluster.Cluster_LEAST_REQUEST
 	default:
 		log.Warnf("cannot apply LbPolicy %s to %s", lb.GetSimple(), b.node.ID)
+	}
+}
+
+// applyBackendUtilizationLoadBalancer configures gRPC's weighted_round_robin policy, which weights
+// endpoints based on the utilization they report through ORCA load reports (gRFC [A58]).
+//
+// The policy is wrapped in `wrr_locality`, as gRPC does itself for ROUND_ROBIN (gRFC [A52]), so that
+// the locality weights sent over EDS are still honored.
+//
+// `lb_policy` must be left at ROUND_ROBIN rather than set to LOAD_BALANCING_POLICY_CONFIG as is done
+// for Envoy: gRPC-Go validates it even when `load_balancing_policy` is set and NACKs values it does
+// not know. Clients that predate `load_balancing_policy` support fall back to round robin.
+//
+// [A52]: https://github.com/grpc/proposal/blob/master/A52-xds-custom-lb-policies.md
+// [A58]: https://github.com/grpc/proposal/blob/master/A58-client-side-weighted-round-robin-lb-policy.md
+func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.LoadBalancerSettings_BackendUtilizationLB) {
+	c.LoadBalancingPolicy = &cluster.LoadBalancingPolicy{
+		Policies: []*cluster.LoadBalancingPolicy_Policy{
+			{
+				TypedExtensionConfig: &core.TypedExtensionConfig{
+					Name: wellknown.EnvoyWrrLocalityLbPolicy,
+					TypedConfig: protoconv.MessageToAny(&wrrlocality.WrrLocality{
+						EndpointPickingPolicy: corexds.BuildBackendUtilizationPolicy(bu),
+					}),
+				},
+			},
+		},
 	}
 }
 

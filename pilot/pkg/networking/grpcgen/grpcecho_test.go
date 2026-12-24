@@ -25,8 +25,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	//  To install the xds resolvers and balancers.
-	_ "google.golang.org/grpc/xds"
+	"google.golang.org/grpc/orca"
+	_ "google.golang.org/grpc/xds" // To install the xds resolvers and balancers.
 
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/test/xds"
@@ -349,6 +349,98 @@ spec:
 	}
 
 	// TODO test timeouts, aborts
+}
+
+// orcaEchoServer is a minimal echo server that attaches a fixed ORCA load report to each response.
+type orcaEchoServer struct {
+	proto.UnimplementedEchoTestServiceServer
+	version     string
+	utilization float64
+}
+
+func (s *orcaEchoServer) Echo(ctx context.Context, _ *proto.EchoRequest) (*proto.EchoResponse, error) {
+	recorder := orca.CallMetricsRecorderFromContext(ctx)
+	recorder.SetApplicationUtilization(s.utilization)
+	recorder.SetQPS(100)
+	return &proto.EchoResponse{Message: s.version}, nil
+}
+
+// TestBackendUtilization verifies that a real gRPC client accepts the generated cluster and shifts
+// traffic towards the backends reporting lower utilization.
+func TestBackendUtilization(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("cannot use 127.0.0.2-255 on OSX without manual setup")
+	}
+	tt := newConfigGenTest(t, xds.FakeOptions{
+		KubernetesObjectString: `
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: echo-app
+  name: echo-app
+  namespace: default
+spec:
+  clusterIP: 1.2.3.4
+  selector:
+    app: echo
+  ports:
+  - name: grpc
+    targetPort: grpc
+    port: 7072
+`,
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: echo-dr
+  namespace: default
+spec:
+  host: echo-app.default.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        weightStabilizationPeriod: 0.1s
+        weightUpdatePeriod: 0.1s
+`,
+	})
+
+	for i, s := range []*orcaEchoServer{
+		{version: "idle", utilization: 0.1},
+		{version: "busy", utilization: 0.9},
+	} {
+		ip := fmt.Sprintf("127.0.0.%d", i+1)
+		lis, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := grpc.NewServer(orca.CallMetricsServerOption(nil))
+		proto.RegisterEchoTestServiceServer(srv, s)
+		go srv.Serve(lis) // nolint: errcheck
+		t.Cleanup(srv.Stop)
+
+		we := makeWE(echoCfg{version: s.version}, ip, lis.Addr().(*net.TCPAddr).Port)
+		if _, err := tt.ds.Env().Create(we); err != nil {
+			t.Fatalf("failed to create config %v: %v", we.Name, err)
+		}
+	}
+
+	cw := tt.dialEcho("xds:///echo-app.default.svc.cluster.local:7072")
+	retry.UntilSuccessOrFail(t, func() error {
+		distribution := map[string]int{}
+		for i := 0; i < 100; i++ {
+			res, err := cw.Echo(context.Background(), &proto.EchoRequest{Message: "needle"})
+			if err != nil {
+				return err
+			}
+			distribution[res.RawContent]++
+		}
+		// The weights are 100/0.1 and 100/0.9, a 9:1 split.
+		if err := expectAlmost(distribution["idle"], 90); err != nil {
+			return err
+		}
+		return expectAlmost(distribution["busy"], 10)
+	}, retry.Timeout(20*time.Second), retry.Delay(100*time.Millisecond))
 }
 
 func expectAlmost(got, want int) error {
