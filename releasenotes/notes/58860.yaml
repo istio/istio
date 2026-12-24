@@ -1,0 +1,28 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 58860
+releaseNotes:
+  - |
+    **Fixed** an issue where a waypoint served only one of the services bound to it when services in different
+    namespaces used the same hostname, and replicas could pick different ones. Connections to the addresses of the
+    other services failed with `filter_chain_not_found`. The waypoint now serves each service separately. Like
+    ztunnel, it keeps the existing cluster and filter chain names for the canonical service of a hostname, and
+    includes the namespace in the names of the other services, for example
+    `inbound-vip|443|tcp|my-namespace/example.com`. Set `AMBIENT_ENABLE_WAYPOINT_CANONICAL_SERVICES=false` in Istiod
+    to restore the previous behavior.
+
+upgradeNotes:
+  - title: Waypoint cluster names for services that share a hostname
+    content: |
+      A waypoint now serves every service bound to it when services in different namespaces use the same hostname.
+      The canonical service of a hostname, which is a Kubernetes Service or else the oldest ServiceEntry, keeps its
+      waypoint cluster and filter chain names. The names of the other services now include their namespace, for
+      example `inbound-vip|443|tcp|my-namespace/example.com`. This also applies to a ServiceEntry that is not
+      canonical because of `serviceEntryVisibility`, or because an older ServiceEntry in another namespace uses
+      its hostname, even when it is the only one bound to the waypoint.
+
+      Dashboards, alerts and `EnvoyFilter` resources that match these clusters by their full name must be updated.
+      Connections to a service whose cluster is renamed are closed once when Istiod is upgraded. Set
+      `AMBIENT_ENABLE_WAYPOINT_CANONICAL_SERVICES=false` in Istiod to keep the previous behavior.

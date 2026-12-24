@@ -21,6 +21,7 @@ import (
 	"time"
 
 	udpa "github.com/cncf/xds/go/udpa/type/v1"
+	matcher "github.com/cncf/xds/go/xds/type/matcher/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -44,11 +45,13 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/util"
 	pilotxds "istio.io/istio/pilot/pkg/xds"
+	"istio.io/istio/pilot/pkg/xds/endpoints"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/mesh"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
@@ -1327,6 +1330,411 @@ spec:
 	// Both VS routes must be present — prior to the fix, only the first VS's routes appeared
 	assert.Equal(t, sets.New(prefixes...).Contains("/route-a"), true)
 	assert.Equal(t, sets.New(prefixes...).Contains("/route-b"), true)
+}
+
+func TestWaypointSharedHostname(t *testing.T) {
+	const vipA, vipB = "240.240.0.31", "240.240.0.30"
+	gateway := strings.Replace(waypointGateway, "      protocol: HBONE\n", `      protocol: HBONE
+      allowedRoutes:
+        namespaces:
+          from: All
+`, 1)
+	serviceEntry := func(name, ns, hostname, vip, exportTo, endpoint, ports string) string {
+		return fmt.Sprintf(`apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: %s
+  namespace: %s
+  labels:
+    istio.io/use-waypoint: waypoint
+    istio.io/use-waypoint-namespace: default
+spec:
+  exportTo: ["%s"]
+  hosts: [%s]
+  addresses: [%s]
+  location: MESH_EXTERNAL
+  ports: [%s]
+  resolution: STATIC
+  endpoints: [{address: %s}]
+`, name, ns, exportTo, hostname, vip, ports, endpoint)
+	}
+	const (
+		tls     = "{name: https, number: 443, protocol: TLS}"
+		tlsAlt  = "{name: https-alt, number: 8443, protocol: TLS}"
+		http    = "{name: http, number: 80, protocol: HTTP}"
+		svcHost = "dup.ns-a.svc.cluster.local"
+	)
+	kubeService := `apiVersion: v1
+kind: Service
+metadata:
+  name: dup
+  namespace: ns-a
+  labels:
+    istio.io/use-waypoint: waypoint
+    istio.io/use-waypoint-namespace: default
+spec:
+  clusterIP: 240.240.0.31
+  ports: [{name: tls, port: 443}]
+`
+	virtualService := `apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: route
+  namespace: %s
+spec:
+  exportTo: ["."]
+  hosts: [dup.example.com]
+  http:
+  - route:
+    - destination: {host: dup.example.com, port: {number: 80}}
+`
+
+	cases := []struct {
+		name    string
+		configs []string
+		// want maps each address and port to the endpoints its traffic must reach.
+		want map[string][]string
+	}{
+		{
+			name: "not exported",
+			configs: []string{
+				serviceEntry("external", "ns-a", "dup.example.com", vipA, ".", "10.9.9.1", tls),
+				serviceEntry("external", "ns-b", "dup.example.com", vipB, ".", "10.9.9.2", tls),
+			},
+			want: map[string][]string{vipA + ":443": {"10.9.9.1:443"}, vipB + ":443": {"10.9.9.2:443"}},
+		},
+		{
+			// One is not exported, one is exported, and one is in the namespace of the waypoint.
+			name: "three namespaces",
+			configs: []string{
+				serviceEntry("external", "ns-a", "dup.example.com", vipA, ".", "10.9.9.1", tls),
+				serviceEntry("external", "ns-b", "dup.example.com", vipB, "*", "10.9.9.2", tls),
+				serviceEntry("external", "default", "dup.example.com", "240.240.0.32", "*", "10.9.9.3", tls),
+			},
+			want: map[string][]string{
+				vipA + ":443": {"10.9.9.1:443"}, vipB + ":443": {"10.9.9.2:443"}, "240.240.0.32:443": {"10.9.9.3:443"},
+			},
+		},
+		{
+			name: "exported to all",
+			configs: []string{
+				serviceEntry("external", "ns-a", "dup.example.com", vipA, "*", "10.9.9.1", tls),
+				serviceEntry("external", "ns-b", "dup.example.com", vipB, "*", "10.9.9.2", tls),
+			},
+			want: map[string][]string{vipA + ":443": {"10.9.9.1:443"}, vipB + ":443": {"10.9.9.2:443"}},
+		},
+		{
+			name: "different ports",
+			configs: []string{
+				serviceEntry("external", "ns-a", "dup.example.com", vipA, "*", "10.9.9.1", tls+", "+tlsAlt),
+				serviceEntry("external", "ns-b", "dup.example.com", vipB, "*", "10.9.9.2", tls),
+			},
+			want: map[string][]string{
+				vipA + ":443": {"10.9.9.1:443"}, vipA + ":8443": {"10.9.9.1:8443"}, vipB + ":443": {"10.9.9.2:443"},
+			},
+		},
+		{
+			name: "Service and ServiceEntry",
+			configs: []string{
+				kubeService,
+				serviceEntry("external", "ns-b", svcHost, vipB, "*", "10.9.9.2", tls),
+			},
+			want: map[string][]string{vipA + ":443": nil, vipB + ":443": {"10.9.9.2:443"}},
+		},
+		{
+			name: "routes to the shared hostname",
+			configs: []string{
+				serviceEntry("external", "ns-a", "dup.example.com", vipA, "*", "10.9.9.1", http),
+				serviceEntry("external", "ns-b", "dup.example.com", vipB, "*", "10.9.9.2", http),
+				fmt.Sprintf(virtualService, "ns-a"),
+				fmt.Sprintf(virtualService, "ns-b"),
+			},
+			want: map[string][]string{vipA + ":80": {"10.9.9.1:80"}, vipB + ":80": {"10.9.9.2:80"}},
+		},
+		{
+			name: "same namespace",
+			configs: []string{
+				serviceEntry("external-1", "ns-a", "dup.example.com", vipA, "*", "10.9.9.1", tls),
+				serviceEntry("external-2", "ns-a", "dup.example.com", vipA, "*", "10.9.9.2", tls),
+			},
+			want: map[string][]string{vipA + ":443": {"10.9.9.1:443", "10.9.9.2:443"}},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			d, proxy := setupWaypointTest(t, append([]string{gateway, waypointSvc, waypointInstance}, tt.configs...)...)
+			// The services are listed in random order, so generate more than once.
+			for range 20 {
+				l := xdstest.ExtractListener("main_internal", d.Listeners(proxy))
+				chains := map[string]*listenerv3.FilterChain{}
+				for _, fc := range l.FilterChains {
+					assert.Equal(t, chains[fc.Name] == nil, true, "duplicate filter chain "+fc.Name)
+					chains[fc.Name] = fc
+				}
+				clusters := sets.New[string]()
+				for _, c := range d.Clusters(proxy) {
+					assert.Equal(t, clusters.InsertContains(c.Name), false, "duplicate cluster "+c.Name)
+				}
+				endpoints := xdstest.ExtractLoadAssignments(d.Endpoints(proxy))
+
+				got := map[string][]string{}
+				for addr, chain := range vipFilterChains(t, l) {
+					fc := chains[chain]
+					if fc == nil {
+						t.Fatalf("%s uses unknown filter chain %q", addr, chain)
+					}
+					var target string
+					if tcp := xdstest.ExtractTCPProxy(t, fc); tcp != nil {
+						target = tcp.GetCluster()
+					} else {
+						target = xdstest.ExtractHTTPConnectionManager(t, fc).GetRouteConfig().VirtualHosts[0].Routes[0].GetRoute().GetCluster()
+					}
+					assert.Equal(t, clusters.Contains(target), true, "missing cluster "+target)
+					got[addr] = endpoints[target]
+				}
+				assert.Equal(t, len(got), len(tt.want))
+				for addr, want := range tt.want {
+					eps, f := got[addr]
+					assert.Equal(t, f, true, "no filter chain for "+addr)
+					assert.Equal(t, slices.Sort(eps), want)
+				}
+			}
+		})
+	}
+}
+
+// Only a waypoint can use a cluster name to select a service by namespace, and only a service that it serves. The
+// node type and labels come from the proxy, so they do not let it read a service that its namespace cannot see.
+// Other proxies are limited to their sidecar scope.
+func TestWaypointNamespacedClusterOtherProxies(t *testing.T) {
+	const shared, public = "dup.example.com", "public.example.com"
+	gateway := strings.Replace(waypointGateway, "      protocol: HBONE\n", `      protocol: HBONE
+      allowedRoutes:
+        namespaces:
+          from: All
+`, 1)
+	serviceEntry := func(name, ns, hostname, vip, exportTo, labels string) string {
+		return fmt.Sprintf(`apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: %s
+  namespace: %s
+  labels: {%s}
+spec:
+  exportTo: ["%s"]
+  hosts: [%s]
+  addresses: [%s]
+  location: MESH_EXTERNAL
+  ports: [{name: https, number: 443, protocol: TLS}]
+  resolution: STATIC
+  endpoints: [{address: 10.9.9.1}]
+`, name, ns, labels, exportTo, hostname, vip)
+	}
+	d, waypoint := setupWaypointTest(t, gateway, waypointSvc, waypointInstance,
+		serviceEntry("bound", "ns-a", shared, "240.240.0.31", ".",
+			"istio.io/use-waypoint: waypoint, istio.io/use-waypoint-namespace: default"),
+		serviceEntry("hidden", "ns-c", shared, "240.240.0.30", ".", ""),
+		serviceEntry("public", "ns-c", public, "240.240.0.32", "*", ""))
+	push := d.PushContext()
+	// namespaceOf returns the namespace of the service that the proxy gets for a cluster name with a namespace.
+	namespaceOf := func(proxy *model.Proxy, namespace string, hostname host.Name) string {
+		svc := endpoints.ServiceForCluster(proxy, push, model.TrafficDirectionInboundVIP, model.BuildWaypointHostname(namespace, hostname))
+		if svc == nil {
+			return ""
+		}
+		return svc.Attributes.Namespace
+	}
+
+	assert.Equal(t, namespaceOf(waypoint, "ns-a", shared), "ns-a")
+	assert.Equal(t, namespaceOf(waypoint, "ns-c", shared), "")
+	assert.Equal(t, namespaceOf(waypoint, "ns-c", public), "")
+
+	// No service is bound to a proxy that only claims to be a waypoint.
+	claimed := d.SetupProxy(&model.Proxy{Type: model.Waypoint, ConfigNamespace: "ns-b"})
+	assert.Equal(t, namespaceOf(claimed, "ns-a", shared), "")
+	assert.Equal(t, namespaceOf(claimed, "ns-c", shared), "")
+	assert.Equal(t, namespaceOf(claimed, "ns-c", public), "")
+
+	// A proxy is not the waypoint if it has the waypoint's services but is not in their namespace, or in none.
+	assert.Equal(t, len(waypoint.ServiceTargets) > 0, true)
+	waypointNamespace := waypoint.ConfigNamespace
+	for _, namespace := range []string{"ns-b", ""} {
+		waypoint.ConfigNamespace = namespace
+		assert.Equal(t, namespaceOf(waypoint, "ns-a", shared), "")
+	}
+	waypoint.ConfigNamespace = waypointNamespace
+	assert.Equal(t, namespaceOf(waypoint, "ns-a", shared), "ns-a")
+
+	// An east-west gateway is not bound to services. It only gets the services exported to its namespace.
+	eastWest := d.SetupProxy(&model.Proxy{
+		Type:            model.Waypoint,
+		ConfigNamespace: "ns-b",
+		Labels:          map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel},
+	})
+	assert.Equal(t, namespaceOf(eastWest, "ns-a", shared), "")
+	assert.Equal(t, namespaceOf(eastWest, "ns-c", shared), "")
+	assert.Equal(t, namespaceOf(eastWest, "ns-c", public), "ns-c")
+
+	sidecar := d.SetupProxy(&model.Proxy{ConfigNamespace: "ns-b"})
+	assert.Equal(t, namespaceOf(sidecar, "ns-a", shared), "")
+	assert.Equal(t, namespaceOf(sidecar, "ns-c", shared), "")
+}
+
+// An east-west gateway serves every global service, and a proxy is one by its own labels. A cluster name must not
+// let it select a global service that is not exported to its namespace.
+func TestEastWestGatewayNamespacedCluster(t *testing.T) {
+	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+	const hostname = "db.ns-a.svc.cluster.local"
+	c := joinYaml(`apiVersion: v1
+kind: Namespace
+metadata:
+  name: ns-a
+`, `apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: ns-a
+  annotations:
+    networking.istio.io/exportTo: "."
+spec:
+  clusterIP: 240.240.0.40
+  ports: [{name: tcp, port: 8080}]
+`)
+	mc := mesh.DefaultMeshConfig()
+	mc.ServiceScopeConfigs = []*meshconfig.MeshConfig_ServiceScopeConfigs{{Scope: meshconfig.MeshConfig_ServiceScopeConfigs_GLOBAL}}
+	d := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{ConfigString: c, KubernetesObjectString: c, MeshConfig: mc})
+	eastWest := func(namespace string) *model.Proxy {
+		return d.SetupProxy(&model.Proxy{
+			Type:            model.Waypoint,
+			ConfigNamespace: namespace,
+			Labels:          map[string]string{label.GatewayManaged.Name: constants.ManagedGatewayEastWestControllerLabel},
+		})
+	}
+	push := d.PushContext()
+	cluster := model.BuildWaypointHostname("ns-a", hostname)
+
+	other := eastWest("ns-b")
+	// The service is global, so it is one of the services of an east-west gateway in any namespace.
+	served := slices.Map(push.ServicesForWaypoint(model.WaypointKeyForNetworkGatewayProxy(other)), func(si *model.ServiceInfo) string {
+		return si.Service.Namespace + "/" + si.Service.Hostname
+	})
+	assert.Equal(t, slices.Contains(served, "ns-a/"+hostname), true)
+	assert.Equal(t, endpoints.ServiceForCluster(other, push, model.TrafficDirectionInboundVIP, cluster), nil)
+
+	same := eastWest("ns-a")
+	got := endpoints.ServiceForCluster(same, push, model.TrafficDirectionInboundVIP, cluster)
+	assert.Equal(t, got != nil && got.Attributes.Namespace == "ns-a", true)
+}
+
+// The canonical service of a hostname keeps the cluster names without a namespace, and the others always have one.
+func TestWaypointCanonicalClusterNames(t *testing.T) {
+	const hostname = "dup.example.com"
+	gateway := strings.Replace(waypointGateway, "      protocol: HBONE\n", `      protocol: HBONE
+      allowedRoutes:
+        namespaces:
+          from: All
+`, 1)
+	serviceEntry := func(ns, created, endpoint string, bound bool) string {
+		labels := ""
+		if bound {
+			labels = "istio.io/use-waypoint: waypoint, istio.io/use-waypoint-namespace: default"
+		}
+		return fmt.Sprintf(`apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: external
+  namespace: %s
+  creationTimestamp: "%s"
+  labels: {%s}
+spec:
+  exportTo: ["."]
+  hosts: [dup.example.com]
+  location: MESH_EXTERNAL
+  ports: [{name: https, number: 443, protocol: TLS}]
+  resolution: STATIC
+  endpoints: [{address: %s}]
+`, ns, created, labels, endpoint)
+	}
+	const older, newer = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+	plain := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", hostname, 443)
+	namespaced := func(ns string) string {
+		return model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", model.BuildWaypointHostname(ns, hostname), 443)
+	}
+	cases := []struct {
+		name     string
+		disabled bool
+		configs  []string
+		// want maps each cluster of the hostname to its endpoints.
+		want map[string][]string
+	}{
+		{
+			name:    "the oldest is canonical",
+			configs: []string{serviceEntry("ns-a", older, "10.9.9.1", true), serviceEntry("ns-b", newer, "10.9.9.2", true)},
+			want:    map[string][]string{plain: {"10.9.9.1:443"}, namespaced("ns-b"): {"10.9.9.2:443"}},
+		},
+		{
+			name:    "the namespace does not decide",
+			configs: []string{serviceEntry("ns-a", newer, "10.9.9.1", true), serviceEntry("ns-b", older, "10.9.9.2", true)},
+			want:    map[string][]string{namespaced("ns-a"): {"10.9.9.1:443"}, plain: {"10.9.9.2:443"}},
+		},
+		{
+			// The canonical service is not exported to the waypoint.
+			name:    "canonical alone",
+			configs: []string{serviceEntry("ns-a", older, "10.9.9.1", true)},
+			want:    map[string][]string{plain: {"10.9.9.1:443"}},
+		},
+		{
+			// The canonical service is not bound to the waypoint. The names do not depend on what else is bound.
+			name:    "not canonical alone",
+			configs: []string{serviceEntry("ns-a", older, "10.9.9.1", false), serviceEntry("ns-b", newer, "10.9.9.2", true)},
+			want:    map[string][]string{namespaced("ns-b"): {"10.9.9.2:443"}},
+		},
+		{
+			name:     "disabled",
+			disabled: true,
+			configs:  []string{serviceEntry("ns-a", older, "10.9.9.1", true), serviceEntry("ns-b", newer, "10.9.9.2", true)},
+			// One of the two services is served, and it is not exported to the waypoint.
+			want: map[string][]string{plain: nil},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableAmbientWaypointCanonicalServices, !tt.disabled)
+			d, proxy := setupWaypointTest(t, append([]string{gateway, waypointSvc, waypointInstance}, tt.configs...)...)
+			// The services are listed in random order, so generate more than once.
+			for range 20 {
+				endpoints := xdstest.ExtractLoadAssignments(d.Endpoints(proxy))
+				got := map[string][]string{}
+				for _, c := range d.Clusters(proxy) {
+					if strings.HasSuffix(c.Name, hostname) && strings.Contains(c.Name, "|tcp|") {
+						got[c.Name] = slices.Sort(endpoints[c.Name])
+					}
+				}
+				assert.Equal(t, got, tt.want)
+			}
+		})
+	}
+}
+
+// vipFilterChains returns the filter chain name used for each "address:port" in the listener's IP matcher.
+func vipFilterChains(t *testing.T, l *listenerv3.Listener) map[string]string {
+	t.Helper()
+	root := l.FilterChainMatcher
+	if root.GetMatcherTree().GetExactMatchMap() != nil {
+		// With multi-network, hostnames are matched first and addresses are the fallback.
+		root = root.GetOnNoMatch().GetMatcher()
+	}
+	ips := xdstest.UnmarshalAny[matcher.IPMatcher](t, root.GetMatcherTree().GetCustomMatch().GetTypedConfig())
+	out := map[string]string{}
+	for _, rm := range ips.GetRangeMatchers() {
+		for port, onMatch := range rm.GetOnMatch().GetMatcher().GetMatcherTree().GetExactMatchMap().GetMap() {
+			chain := xdstest.UnmarshalAny[wrapperspb.StringValue](t, onMatch.GetAction().GetTypedConfig()).GetValue()
+			for _, r := range rm.GetRanges() {
+				out[r.GetAddressPrefix()+":"+port] = chain
+			}
+		}
+	}
+	return out
 }
 
 func setupWaypointTest(t *testing.T, configs ...string) (*xds.FakeDiscoveryServer, *model.Proxy) {
