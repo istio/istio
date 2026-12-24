@@ -1147,13 +1147,14 @@ func getTCPRouteMatch(tcp []*networking.TCPRoute, port int) []*networking.RouteD
 	return nil
 }
 
-func buildRouteVHostDomains(svc *model.Service) []string {
+func buildRouteVHostDomains(svc *model.Service, port int) []string {
 	// This avoids HTTP Host injection to take advantage of dynamic forward proxy
 	// hostnames when wildcards are present by restricting accepted hostnames to those
 	// matching the original wildcarded service host.
 	domains := []string{"*"}
 	if svc != nil && svc.Resolution == model.DynamicDNS {
-		domains = []string{svc.Hostname.String()}
+		// Clients send the port in the Host header when it is not the protocol default.
+		domains = appendDomainPort(nil, svc.Hostname.String(), port)
 	}
 	return domains
 }
@@ -1188,7 +1189,7 @@ func buildWaypointInboundHTTPRouteConfig(lb *ListenerBuilder, svc *model.Service
 
 	inboundVHost := &route.VirtualHost{
 		Name:    inboundVirtualHostPrefix + strconv.Itoa(cc.port.Port), // Format: "inbound|http|%d"
-		Domains: buildRouteVHostDomains(svc),
+		Domains: buildRouteVHostDomains(svc, cc.port.Port),
 		Routes:  routes,
 	}
 
