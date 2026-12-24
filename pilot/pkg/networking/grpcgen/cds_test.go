@@ -16,11 +16,19 @@ package grpcgen
 
 import (
 	"testing"
+	"time"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	wrrlocality "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/wrr_locality/v3"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pkg/test/util/assert"
+	"istio.io/istio/pkg/wellknown"
 )
 
 func TestApplyCircuitBreakers(t *testing.T) {
@@ -197,6 +205,78 @@ func TestApplyLoadBalancing(t *testing.T) {
 			if c.LbPolicy != test.wantLbPolicy {
 				t.Errorf("LbPolicy: got %v, want %v", c.LbPolicy, test.wantLbPolicy)
 			}
+		})
+	}
+}
+
+func TestApplyBackendUtilizationLoadBalancing(t *testing.T) {
+	t.Parallel()
+
+	// unpack asserts that the policy list holds exactly one policy with the given name, and
+	// unmarshals its config into out.
+	unpack := func(t *testing.T, policy *cluster.LoadBalancingPolicy, name string, out proto.Message) {
+		t.Helper()
+		if len(policy.GetPolicies()) != 1 {
+			t.Fatalf("expected exactly 1 load balancing policy, got %d", len(policy.GetPolicies()))
+		}
+		tec := policy.GetPolicies()[0].GetTypedExtensionConfig()
+		assert.Equal(t, tec.GetName(), name)
+		if err := tec.GetTypedConfig().UnmarshalTo(out); err != nil {
+			t.Fatalf("failed to unmarshal %s: %v", name, err)
+		}
+	}
+
+	tests := []struct {
+		name string
+		bu   *networking.LoadBalancerSettings_BackendUtilizationLB
+		want *clientsidewrr.ClientSideWeightedRoundRobin
+	}{
+		{
+			name: "empty config only sets the error utilization penalty",
+			bu:   &networking.LoadBalancerSettings_BackendUtilizationLB{},
+			want: &clientsidewrr.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(0),
+			},
+		},
+		{
+			name: "all fields are translated",
+			bu: &networking.LoadBalancerSettings_BackendUtilizationLB{
+				WeightStabilizationPeriod:          durationpb.New(20 * time.Second),
+				WeightExpirationPeriod:             durationpb.New(5 * time.Minute),
+				WeightUpdatePeriod:                 durationpb.New(500 * time.Millisecond),
+				ErrorUtilizationPenaltyPercent:     150,
+				MetricNamesForComputingUtilization: []string{"named_metrics.foo"},
+			},
+			want: &clientsidewrr.ClientSideWeightedRoundRobin{
+				BlackoutPeriod:                     durationpb.New(20 * time.Second),
+				WeightExpirationPeriod:             durationpb.New(5 * time.Minute),
+				WeightUpdatePeriod:                 durationpb.New(500 * time.Millisecond),
+				ErrorUtilizationPenalty:            wrapperspb.Float(1.5),
+				MetricNamesForComputingUtilization: []string{"named_metrics.foo"},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := &cluster.Cluster{}
+			b := &clusterBuilder{}
+			b.applyLoadBalancing(c, &networking.TrafficPolicy{
+				LoadBalancer: &networking.LoadBalancerSettings{
+					LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{BackendUtilization: test.bu},
+				},
+			})
+
+			// gRPC-Go NACKs LOAD_BALANCING_POLICY_CONFIG.
+			assert.Equal(t, c.LbPolicy, cluster.Cluster_ROUND_ROBIN)
+
+			locality := &wrrlocality.WrrLocality{}
+			unpack(t, c.GetLoadBalancingPolicy(), wellknown.EnvoyWrrLocalityLbPolicy, locality)
+			got := &clientsidewrr.ClientSideWeightedRoundRobin{}
+			unpack(t, locality.GetEndpointPickingPolicy(), wellknown.EnvoyClientSideWeightedRoundRobinLbPolicy, got)
+			assert.Equal(t, got, test.want)
 		})
 	}
 }

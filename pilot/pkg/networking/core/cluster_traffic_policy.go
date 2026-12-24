@@ -665,21 +665,28 @@ func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.Load
 		c.CommonLbConfig.ConsistentHashingLbConfig = nil
 	}
 
+	// `lb_policy` is ignored by Envoy whenever `load_balancing_policy` is set, but it is an enum
+	// defaulting to ROUND_ROBIN, so set it explicitly to avoid any confusion.
+	c.LbPolicy = cluster.Cluster_LOAD_BALANCING_POLICY_CONFIG
+	c.LbConfig = nil
+	c.LoadBalancingPolicy = BuildBackendUtilizationPolicy(bu)
+}
+
+// BuildBackendUtilizationPolicy translates the backendUtilization settings into an extension based
+// load balancing policy holding a single `client_side_weighted_round_robin` entry. It is shared by
+// the Envoy and proxyless gRPC cluster generators.
+func BuildBackendUtilizationPolicy(bu *networking.LoadBalancerSettings_BackendUtilizationLB) *cluster.LoadBalancingPolicy {
 	cswrr := &clientsidewrr.ClientSideWeightedRoundRobin{
 		BlackoutPeriod:                     bu.GetWeightStabilizationPeriod(),
 		WeightExpirationPeriod:             bu.GetWeightExpirationPeriod(),
 		WeightUpdatePeriod:                 bu.GetWeightUpdatePeriod(),
 		MetricNamesForComputingUtilization: bu.GetMetricNamesForComputingUtilization(),
-		// Envoy defaults this to 1.0 while the Istio API defaults it to 0 (disabled), so it must
-		// always be set explicitly.
+		// Envoy and gRPC default this to 1.0 while the Istio API defaults it to 0 (disabled), so it
+		// must always be set explicitly.
 		ErrorUtilizationPenalty: &wrapperspb.FloatValue{Value: float32(bu.GetErrorUtilizationPenaltyPercent()) / 100.0},
 	}
 
-	// `lb_policy` is ignored by Envoy whenever `load_balancing_policy` is set, but it is an enum
-	// defaulting to ROUND_ROBIN, so set it explicitly to avoid any confusion.
-	c.LbPolicy = cluster.Cluster_LOAD_BALANCING_POLICY_CONFIG
-	c.LbConfig = nil
-	c.LoadBalancingPolicy = &cluster.LoadBalancingPolicy{
+	return &cluster.LoadBalancingPolicy{
 		Policies: []*cluster.LoadBalancingPolicy_Policy{
 			{
 				TypedExtensionConfig: &core.TypedExtensionConfig{
