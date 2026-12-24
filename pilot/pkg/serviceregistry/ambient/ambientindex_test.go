@@ -740,6 +740,27 @@ func TestAmbientIndex_WaypointConfiguredOnlyWhenReady(t *testing.T) {
 	}
 }
 
+func TestAmbientIndex_PodWithoutIP(t *testing.T) {
+	s := newAmbientTestServer(t, testC, testNW, "")
+	s.addService(t, "svc1", nil, nil, []int32{80}, map[string]string{"app": "a"}, "10.0.0.1")
+	s.assertEvent(t, s.svcXdsName("svc1"))
+
+	pod := generatePod("", "pod1", testNS, "sa1", "node1", map[string]string{"app": "a"},
+		map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled})
+	pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	pod = s.pc.Create(pod)
+	s.assertEvent(t, s.podXdsName("pod1"))
+	wl := s.lookup(s.podXdsName("pod1"))[0].GetWorkload()
+	assert.Equal(t, len(wl.Addresses), 0)
+	assert.Equal(t, len(wl.Services), 0)
+
+	pod.Status.PodIP = "127.0.0.1"
+	s.pc.UpdateStatus(pod)
+	s.assertEvent(t, s.podXdsName("pod1"))
+	wl = s.lookup(s.addrXdsName("127.0.0.1"))[0].GetWorkload()
+	assert.Equal(t, len(wl.Services), 1)
+}
+
 func TestAmbientIndex_WaypointAddressAddedToWorkloads(t *testing.T) {
 	s := newAmbientTestServer(t, testC, testNW, "")
 
@@ -2834,20 +2855,12 @@ func (s *ambientTestServer) addPodsForClient(t *testing.T, ip string, name, sa s
 
 	p := pc.Get(name, pod.Namespace)
 	if p == nil {
-		// Apiserver doesn't allow Create to modify the pod status; in real world it's a 2 part process
-		pod.Status = corev1.PodStatus{}
-		newPod := pc.Create(pod)
+		// Created with its status so callers see a single event; a pod without an IP is a workload too.
+		pod.Status = corev1.PodStatus{Phase: phase, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}}}
 		if markReady {
-			setPodReady(newPod)
+			setPodReady(pod)
 		}
-		newPod.Status.PodIP = ip
-		newPod.Status.Phase = phase
-		newPod.Status.PodIPs = []corev1.PodIP{
-			{
-				IP: ip,
-			},
-		}
-		pc.UpdateStatus(newPod)
+		pc.Create(pod)
 	} else {
 		pc.Update(pod)
 	}

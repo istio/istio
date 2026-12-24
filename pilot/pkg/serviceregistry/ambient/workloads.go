@@ -655,7 +655,10 @@ func podWorkloadBuilder(
 			return nil
 		}
 		k8sPodIPs := getPodIPs(p)
-		if len(k8sPodIPs) == 0 {
+		// kubelet can publish the IP long after containers start, and ztunnel needs the workload to carry their traffic.
+		hasIP := len(k8sPodIPs) > 0
+		enrolled := p.Annotations[annotation.AmbientRedirection.Name] == constants.AmbientRedirectionEnabled
+		if !hasIP && (!enrolled || p.Spec.HostNetwork) {
 			return nil
 		}
 		podIPs, err := slices.MapErr(k8sPodIPs, func(e v1.PodIP) ([]byte, error) {
@@ -705,11 +708,15 @@ func podWorkloadBuilder(
 			Waypoint:              targetWaypoint.GetAddress(),
 			Node:                  p.Spec.NodeName,
 			ApplicationTunnel:     appTunnel,
-			Services:              constructServices(p, services),
 			AuthorizationPolicies: policies,
 			Status:                status,
 			TrustDomain:           pickTrustDomain(meshCfg),
 			Locality:              getPodLocality(ctx, nodes, p),
+		}
+
+		// Without an IP the pod can't serve traffic, so it must not be a service endpoint.
+		if hasIP {
+			w.Services = constructServices(p, services)
 		}
 
 		if p.Spec.HostNetwork {
