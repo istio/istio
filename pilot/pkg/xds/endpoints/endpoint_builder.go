@@ -96,10 +96,89 @@ type EndpointBuilder struct {
 	unknownIdentity bool
 }
 
+// ClusterServices resolves cluster names to services for one proxy and push, so the services bound to a waypoint
+// are only looked up once for all of its clusters.
+type ClusterServices struct {
+	proxy *model.Proxy
+	push  *model.PushContext
+	// bound is keyed by the services bound to the waypoint. The value is true for a canonical service.
+	bound       map[model.NamespacedHostname]bool
+	boundLoaded bool
+}
+
+func NewClusterServices(proxy *model.Proxy, push *model.PushContext) *ClusterServices {
+	return &ClusterServices{proxy: proxy, push: push}
+}
+
+// ServiceForCluster returns the service that the parts of a parsed cluster name refer to, or nil if there is none.
+func ServiceForCluster(proxy *model.Proxy, push *model.PushContext, dir model.TrafficDirection, hostname host.Name) *model.Service {
+	return NewClusterServices(proxy, push).Service(dir, hostname)
+}
+
+func (c *ClusterServices) Service(dir model.TrafficDirection, hostname host.Name) *model.Service {
+	if dir != model.TrafficDirectionInboundVIP || !c.proxy.IsWaypointProxy() || !features.EnableAmbientWaypointCanonicalServices {
+		return c.proxy.SidecarScope.GetService(hostname)
+	}
+	// Cluster names and the node type come from the proxy, so neither is enough to read a service: the waypoint
+	// must serve it.
+	namespace, hostname := model.ParseWaypointHostname(hostname)
+	if namespace != "" {
+		svc := c.push.ServiceIndex.HostnameAndNamespace[hostname][namespace]
+		if svc == nil || !c.serves(svc) {
+			return nil
+		}
+		return svc
+	}
+	if !isEastWestGateway(c.proxy) && c.proxy.ConfigNamespace != "" {
+		for ns, svc := range c.push.ServiceIndex.HostnameAndNamespace[hostname] {
+			if c.boundServices()[model.NamespacedHostname{Hostname: hostname, Namespace: ns}] {
+				return svc
+			}
+		}
+	}
+	// Not a canonical service bound to this waypoint, e.g. the cluster for the waypoint of a service.
+	return c.proxy.SidecarScope.GetService(hostname)
+}
+
+func (c *ClusterServices) serves(svc *model.Service) bool {
+	if c.proxy.ConfigNamespace == "" {
+		// The namespace is what ties the proxy to its credential.
+		return false
+	}
+	if isEastWestGateway(c.proxy) {
+		// East-west gateways serve global services rather than bound ones, and the label that marks one comes from
+		// the proxy, so limit it to services exported to its namespace.
+		return c.push.IsServiceVisible(svc, c.proxy.ConfigNamespace)
+	}
+	_, f := c.boundServices()[model.NamespacedHostname{Hostname: svc.Hostname, Namespace: svc.Attributes.Namespace}]
+	return f
+}
+
+func (c *ClusterServices) boundServices() map[model.NamespacedHostname]bool {
+	if c.boundLoaded {
+		return c.bound
+	}
+	c.boundLoaded = true
+	// ServiceTargets are matched by labels the proxy supplies. A waypoint's own Service is in its namespace, so a
+	// target from another namespace means this proxy is not that waypoint.
+	for _, target := range c.proxy.ServiceTargets {
+		if target.Service != nil && target.Service.Attributes.Namespace != c.proxy.ConfigNamespace {
+			return nil
+		}
+	}
+	infos := c.push.ServicesForWaypoint(model.WaypointKeyForProxy(c.proxy))
+	c.bound = make(map[model.NamespacedHostname]bool, len(infos))
+	for _, si := range infos {
+		key := model.NamespacedHostname{Hostname: host.Name(si.Service.GetHostname()), Namespace: si.Service.GetNamespace()}
+		c.bound[key] = si.Service.GetCanonical()
+	}
+	return c.bound
+}
+
 func NewEndpointBuilder(clusterName string, proxy *model.Proxy, push *model.PushContext) EndpointBuilder {
 	dir, subsetName, hostname, port := model.ParseSubsetKey(clusterName)
 
-	svc := proxy.SidecarScope.GetService(hostname)
+	svc := ServiceForCluster(proxy, push, dir, hostname)
 	var dr *model.ConsolidatedDestRule
 	if svc != nil {
 		dr = DestinationRuleForCluster(proxy, dir, svc.Hostname)
@@ -132,6 +211,9 @@ func NewCDSEndpointBuilder(
 	dir model.TrafficDirection, subsetName string, hostname host.Name, port int,
 	service *model.Service, dr *model.ConsolidatedDestRule,
 ) *EndpointBuilder {
+	if dir == model.TrafficDirectionInboundVIP {
+		_, hostname = model.ParseWaypointHostname(hostname)
+	}
 	b := EndpointBuilder{
 		clusterName:     clusterName,
 		network:         proxy.Metadata.Network,

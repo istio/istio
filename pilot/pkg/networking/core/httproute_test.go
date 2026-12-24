@@ -2371,7 +2371,7 @@ func TestWaypointHTTPRouteInvalidOrigins(t *testing.T) {
 				}}},
 				Extra: map[string]any{constants.ConfigExtraHTTPRouteOrigins: []types.NamespacedName{}},
 			}
-			_, err := lb.waypointInboundRoute(vs, 80, nil)
+			_, err := lb.waypointInboundRoute(nil, vs, 80, nil)
 			assert.Equal(t, err != nil, tc.wantErr)
 		})
 	}
