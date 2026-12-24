@@ -34,8 +34,10 @@ import (
 	securityclient "istio.io/client-go/pkg/apis/security/v1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
+	pxds "istio.io/istio/pilot/pkg/xds"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
+	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
@@ -443,6 +445,40 @@ func TestWorkload(t *testing.T) {
 
 // Historically, the debug interface has been a common source of race conditions in the discovery server
 // spamDebugEndpointsToDetectRace hits all the endpoints, attempting to trigger any latent race conditions.
+func TestWorkloadWithoutIPIsSentOnlyToItsNode(t *testing.T) {
+	expect := buildExpect(t)
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{DebounceTime: time.Millisecond * 25})
+	connect := func(id, node string, cluster cluster.ID) *pxds.DeltaAdsTest {
+		ads := s.ConnectDeltaADS().WithTimeout(time.Second * 5).WithType(v3.AddressType).
+			WithID("ztunnel~1.1.1.1~" + id + ".default~default.svc.cluster.local").
+			WithMetadata(model.NodeMetadata{NodeName: node, ClusterID: cluster})
+		ads.Request(&discovery.DeltaDiscoveryRequest{ResourceNamesSubscribe: []string{"*"}})
+		ads.ExpectEmptyResponse()
+		return ads
+	}
+	local := connect("local", "node", "Kubernetes")
+	otherNode := connect("other-node", "not-node", "Kubernetes")
+	otherCluster := connect("other-cluster", "node", "not-Kubernetes")
+
+	pod := mkPod("pod", "sa", "", "node")
+	pod.Annotations = map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled}
+	pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	pods := clienttest.NewWriter[*corev1.Pod](t, s.KubeClient())
+	pods.Create(pod)
+	expect(local.ExpectResponse(), "Kubernetes//Pod/default/pod")
+	otherNode.ExpectNoResponse()
+	otherCluster.ExpectNoResponse()
+
+	// A new connection is filtered the same way.
+	connect("late", "not-node", "Kubernetes")
+
+	pod.Status.PodIP = "127.0.0.1"
+	pods.UpdateStatus(pod)
+	for _, ads := range []*pxds.DeltaAdsTest{local, otherNode, otherCluster} {
+		expect(ads.ExpectResponse(), "Kubernetes//Pod/default/pod")
+	}
+}
+
 func spamDebugEndpointsToDetectRace(t *testing.T, s *xds.FakeDiscoveryServer) {
 	stop := test.NewStop(t)
 	go func() {
