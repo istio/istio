@@ -155,12 +155,13 @@ func (configgen *ConfigGeneratorImpl) BuildDeltaClusters(proxy *model.Proxy, upd
 		// Fast path: most watched clusters belong to services unaffected by this push.
 		// Inbound and default clusters have no hostname, so they always take the full parse.
 		if scopedServices == nil {
-			if h := host.Name(model.ParseSubsetKeyHostname(cluster)); h != "" &&
+			if _, h := model.ParseWaypointHostname(host.Name(model.ParseSubsetKeyHostname(cluster))); h != "" &&
 				!updatedServices.Contains(h) && !updatedSubsets.Contains(h) {
 				continue
 			}
 		}
 		dir, subset, svcHost, _ := model.ParseSubsetKey(cluster)
+		_, svcHost = model.ParseWaypointHostname(svcHost)
 		if dir == model.TrafficDirectionInbound || (svcHost == "" && scopeChanged) {
 			// Inbound clusters are always rebuilt, and scope changes also reconcile default clusters
 			// without a hostname, such as the dynamic DNS cluster.
@@ -373,7 +374,7 @@ func (configgen *ConfigGeneratorImpl) buildClusters(proxy *model.Proxy, req *mod
 		}
 		// Setup inbound clusters
 		inboundPatcher := clusterPatcher{efw: envoyFilterPatches, pctx: networking.EnvoyFilter_SIDECAR_INBOUND}
-		clusters = append(clusters, configgen.buildWaypointInboundClusters(cb, proxy, req.Push, wps.services)...)
+		clusters = append(clusters, configgen.buildWaypointInboundClusters(cb, proxy, req.Push, wps)...)
 		clusters = append(clusters, inboundPatcher.insertedClusters()...)
 	default: // Gateways
 		patcher := clusterPatcher{efw: envoyFilterPatches, pctx: networking.EnvoyFilter_GATEWAY}

@@ -45,6 +45,8 @@ import (
 	"istio.io/istio/pkg/test/framework/components/echo"
 	"istio.io/istio/pkg/test/framework/components/echo/check"
 	"istio.io/istio/pkg/test/framework/components/echo/common/ports"
+	"istio.io/istio/pkg/test/framework/components/echo/deployment"
+	"istio.io/istio/pkg/test/framework/components/echo/match"
 	"istio.io/istio/pkg/test/framework/components/istio"
 	"istio.io/istio/pkg/test/framework/components/istioctl"
 	"istio.io/istio/pkg/test/framework/components/namespace"
@@ -906,6 +908,138 @@ spec:
 				},
 			)
 		})
+}
+
+// TestWaypointSharedHostname verifies that a waypoint serves every ServiceEntry bound to it when ServiceEntries in
+// different namespaces use the same hostname. ztunnel sends each client to the address of the ServiceEntry in the
+// client's own namespace, so a waypoint that keeps only one of them always fails the clients of the other.
+func TestWaypointSharedHostname(t *testing.T) {
+	framework.NewTest(t).Run(func(t framework.TestContext) {
+		skipIfGatewayAPIUnsupported(t)
+
+		const (
+			host     = "shared-hostname.example.com"
+			client   = "client"
+			waypoint = "shared-waypoint"
+		)
+
+		waypointNs := namespace.NewOrFail(t, namespace.Config{Prefix: "shared-waypoint"})
+		t.ConfigIstio().Eval(waypointNs.Name(), map[string]string{"Name": waypoint}, `apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{.Name}}
+spec:
+  gatewayClassName: istio-waypoint
+  listeners:
+  - name: mesh
+    port: 15008
+    protocol: HBONE
+    allowedRoutes:
+      namespaces:
+        from: All
+`).ApplyOrFail(t)
+
+		// Each namespace has its own backend, so reaching the other namespace's ServiceEntry shows up as the wrong
+		// responder.
+		type tenant struct {
+			ns      namespace.Instance
+			backend string
+		}
+		var tenants []tenant
+		echos := deployment.New(t)
+		for _, name := range []string{"a", "b"} {
+			tn := tenant{
+				ns: namespace.NewOrFail(t, namespace.Config{
+					Prefix: "shared-host-" + name,
+					Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+				}),
+				backend: "backend-" + name,
+			}
+			tenants = append(tenants, tn)
+			echos = echos.
+				WithConfig(echo.Config{Service: client, Namespace: tn.ns, Ports: ports.All()}).
+				// The backend stands in for an external service, so it is not part of the mesh.
+				WithConfig(echo.Config{
+					Service:   tn.backend,
+					Namespace: tn.ns,
+					Ports:     ports.All(),
+					Subsets: []echo.SubsetConfig{{
+						Labels: map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeNone},
+					}},
+				})
+		}
+		instances := echos.BuildOrFail(t)
+
+		// No addresses are set: each ServiceEntry must get its own auto-allocated ones.
+		for _, tn := range tenants {
+			t.ConfigIstio().Eval(tn.ns.Name(), map[string]string{
+				"Host":              host,
+				"Backend":           tn.backend,
+				"Namespace":         tn.ns.Name(),
+				"Waypoint":          waypoint,
+				"WaypointNamespace": waypointNs.Name(),
+			}, `apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: external
+  labels:
+    istio.io/use-waypoint: {{.Waypoint}}
+    istio.io/use-waypoint-namespace: {{.WaypointNamespace}}
+spec:
+  exportTo: ["."]
+  hosts:
+  - {{.Host}}
+  ports:
+  - name: http
+    number: 80
+    protocol: HTTP
+  - name: tls
+    number: 443
+    protocol: TLS
+  location: MESH_EXTERNAL
+  resolution: DNS
+  endpoints:
+  - address: {{.Backend}}.{{.Namespace}}.svc.cluster.local
+`).ApplyOrFail(t)
+		}
+
+		for _, c := range t.AllClusters() {
+			fetch := kubetest.NewSinglePodFetch(c, waypointNs.Name(), label.IoK8sNetworkingGatewayGatewayName.Name+"="+waypoint)
+			if _, err := kubetest.WaitUntilPodsAreReady(fetch); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, tn := range tenants {
+			reachesOwnBackend := check.And(check.OK(), check.BodyContains("Hostname="+tn.backend))
+			clients := match.ServiceName(echo.NamespacedName{Name: client, Namespace: tn.ns}).GetMatches(instances)
+			for _, src := range clients {
+				t.NewSubTestf("%s in %s", tn.backend, src.Config().Cluster.Name()).Run(func(t framework.TestContext) {
+					t.NewSubTest("http").Run(func(t framework.TestContext) {
+						src.CallOrFail(t, echo.CallOptions{
+							Address:                 host,
+							Port:                    echo.Port{ServicePort: 80},
+							Scheme:                  scheme.HTTP,
+							Count:                   5,
+							NewConnectionPerRequest: true,
+							Check:                   check.And(reachesOwnBackend, IsL7()),
+						})
+					})
+					t.NewSubTest("tls").Run(func(t framework.TestContext) {
+						src.CallOrFail(t, echo.CallOptions{
+							Address:                 host,
+							Port:                    echo.Port{ServicePort: 443},
+							Scheme:                  scheme.HTTPS,
+							TLS:                     echo.TLS{InsecureSkipVerify: true},
+							Count:                   5,
+							NewConnectionPerRequest: true,
+							Check:                   reachesOwnBackend,
+						})
+					})
+				})
+			}
+		}
+	})
 }
 
 func TestIngressToWaypoint(t *testing.T) {

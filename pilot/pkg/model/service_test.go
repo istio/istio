@@ -151,6 +151,42 @@ func TestParseSubsetKey(t *testing.T) {
 	}
 }
 
+func TestWaypointHostname(t *testing.T) {
+	tests := []struct {
+		namespace string
+		hostname  host.Name
+		want      host.Name
+	}{
+		{"", "example.com", "example.com"},
+		{"ns", "example.com", "ns/example.com"},
+		{"ns", "*.example.com", "ns/*.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.want), func(t *testing.T) {
+			got := BuildWaypointHostname(tt.namespace, tt.hostname)
+			if got != tt.want {
+				t.Errorf("BuildWaypointHostname: expected %q got %q", tt.want, got)
+			}
+			namespace, hostname := ParseWaypointHostname(got)
+			if namespace != tt.namespace || hostname != tt.hostname {
+				t.Errorf("ParseWaypointHostname(%q): got %q, %q", got, namespace, hostname)
+			}
+			// The namespace does not change how the rest of the cluster name is parsed.
+			key := BuildSubsetKey(TrafficDirectionInboundVIP, "http/v1", got, 80)
+			if !IsValidSubsetKey(key) {
+				t.Errorf("IsValidSubsetKey(%q): expected true", key)
+			}
+			dir, subset, parsed, port := ParseSubsetKey(key)
+			if dir != TrafficDirectionInboundVIP || subset != "http/v1" || parsed != got || port != 80 {
+				t.Errorf("ParseSubsetKey(%q): got %q, %q, %q, %d", key, dir, subset, parsed, port)
+			}
+			if h := ParseSubsetKeyHostname(key); h != string(got) {
+				t.Errorf("ParseSubsetKeyHostname(%q): got %q", key, h)
+			}
+		})
+	}
+}
+
 func TestIsValidSubsetKey(t *testing.T) {
 	cases := []struct {
 		subsetkey string
