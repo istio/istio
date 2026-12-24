@@ -24,6 +24,8 @@ import (
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	model "istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking"
+	common_features "istio.io/istio/pkg/features"
+	"istio.io/istio/pkg/test"
 )
 
 func TestGetMinTLSVersion(t *testing.T) {
@@ -83,6 +85,7 @@ func TestGetMTLSCipherSuites(t *testing.T) {
 			expectedMTLSCipherSuites: []string{"ECDHE-RSA-AES256-GCM-SHA384"},
 		},
 	}
+
 	for i := range tests {
 		tt := &tests[i]
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,5 +101,59 @@ func TestGetMTLSCipherSuites(t *testing.T) {
 				t.Errorf("unexpected cipher suites: %v", diff)
 			}
 		})
+	}
+}
+
+func TestMeshMTLSTLSParameters(t *testing.T) {
+	for _, protocol := range []networking.ListenerProtocol{networking.ListenerProtocolTCP, networking.ListenerProtocolHTTP} {
+		for _, mode := range []model.MutualTLSMode{model.MTLSStrict, model.MTLSPermissive} {
+			for _, meshTLS := range []*meshconfig.MeshConfig_TLSConfig{
+				nil,
+				{},
+				{EcdhCurves: []string{}, SignatureAlgorithms: []string{}},
+				{
+					EcdhCurves:          []string{"P-384", "X25519", "P-256"},
+					SignatureAlgorithms: []string{"rsa_pss_rsae_sha384", "ecdsa_secp256r1_sha256"},
+				},
+			} {
+				mc := &meshconfig.MeshConfig{
+					MeshMTLS: meshTLS,
+					TlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+						EcdhCurves:          []string{"P-256"},
+						SignatureAlgorithms: []string{"rsa_pkcs1_sha256"},
+					},
+				}
+				node := &model.Proxy{Metadata: &model.NodeMetadata{}}
+				ctx := BuildInboundTLS(mode, node, protocol, nil, tls.TlsParameters_TLSv1_2, mc)
+				params := ctx.CommonTlsContext.TlsParams
+				if len(meshTLS.GetEcdhCurves()) != 0 || len(params.EcdhCurves) != 0 {
+					if diff := cmp.Diff(meshTLS.GetEcdhCurves(), params.EcdhCurves); diff != "" {
+						t.Errorf("protocol %v, mode %v: curves mismatch (-want +got): %s", protocol, mode, diff)
+					}
+				}
+
+				if len(meshTLS.GetSignatureAlgorithms()) != 0 || len(params.SignatureAlgorithms) != 0 {
+					if diff := cmp.Diff(meshTLS.GetSignatureAlgorithms(), params.SignatureAlgorithms); diff != "" {
+						t.Errorf("protocol %v, mode %v: signatures mismatch (-want +got): %s", protocol, mode, diff)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestMeshMTLSCompliance(t *testing.T) {
+	test.SetForTest(t, &common_features.CompliancePolicy, common_features.PQC)
+	mc := &meshconfig.MeshConfig{MeshMTLS: &meshconfig.MeshConfig_TLSConfig{
+		EcdhCurves: []string{"P-256", "X25519"},
+	}}
+	ctx := BuildInboundTLS(model.MTLSStrict, &model.Proxy{Metadata: &model.NodeMetadata{}},
+		networking.ListenerProtocolTCP, nil, tls.TlsParameters_TLSv1_2, mc)
+	params := ctx.CommonTlsContext.TlsParams
+	if diff := cmp.Diff([]string{"X25519MLKEM768"}, params.EcdhCurves); diff != "" {
+		t.Fatal(diff)
+	}
+	if params.TlsMinimumProtocolVersion != tls.TlsParameters_TLSv1_3 {
+		t.Fatalf("PQC minimum TLS version: got %v", params.TlsMinimumProtocolVersion)
 	}
 }

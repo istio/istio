@@ -854,27 +854,42 @@ func validateTrustDomainConfig(config *meshconfig.MeshConfig) (errs error) {
 	return errs
 }
 
-func ValidateMeshTLSConfig(mesh *meshconfig.MeshConfig) (errs error) {
+func ValidateMeshTLSConfig(mesh *meshconfig.MeshConfig) (v Validation) {
 	if meshMTLS := mesh.MeshMTLS; meshMTLS != nil {
-		if meshMTLS.EcdhCurves != nil {
-			errs = multierror.Append(errs, errors.New("mesh TLS does not support ECDH curves configuration"))
-		}
-	}
-	return errs
-}
-
-func ValidateMeshTLSDefaults(mesh *meshconfig.MeshConfig) (v Validation) {
-	unrecognizedECDHCurves := sets.New[string]()
-	validECDHCurves := sets.New[string]()
-	duplicateECDHCurves := sets.New[string]()
-	if tlsDefaults := mesh.TlsDefaults; tlsDefaults != nil {
-		for _, cs := range tlsDefaults.EcdhCurves {
-			if !security.IsValidECDHCurve(cs) {
-				unrecognizedECDHCurves.Insert(cs)
-			} else if validECDHCurves.InsertContains(cs) {
-				duplicateECDHCurves.Insert(cs)
+		v = AppendValidation(v, validateECDHCurves(meshMTLS.EcdhCurves))
+		for _, algorithm := range meshMTLS.SignatureAlgorithms {
+			if !security.ValidSignatureAlgorithms.Contains(algorithm) {
+				v = AppendValidation(v, fmt.Errorf("meshMTLS: unrecognized signature algorithm %q", algorithm))
 			}
 		}
+	}
+	return v
+}
+
+func ValidateMeshTLSDefaults(mesh *meshconfig.MeshConfig) Validation {
+	return validateECDHCurves(mesh.GetTlsDefaults().GetEcdhCurves())
+}
+
+func validateECDHCurves(curves []string) (v Validation) {
+	unrecognizedECDHCurves := sets.New[string]()
+	seenECDHCurves := sets.New[string]()
+	duplicateECDHCurves := sets.New[string]()
+	hasEmptyCurve := false
+	for _, curve := range curves {
+		if curve == "" {
+			hasEmptyCurve = true
+			continue
+		}
+		if !security.IsValidECDHCurve(curve) {
+			unrecognizedECDHCurves.Insert(curve)
+		}
+		if seenECDHCurves.InsertContains(curve) {
+			duplicateECDHCurves.Insert(curve)
+		}
+	}
+
+	if hasEmptyCurve {
+		v = AppendWarningf(v, "ecdhCurves contains an empty curve name; Envoy will reject the TLS configuration")
 	}
 
 	if len(unrecognizedECDHCurves) > 0 {
@@ -1095,6 +1110,9 @@ func ValidateMeshConfig(mesh *meshconfig.MeshConfig) (Warning, error) {
 	}
 
 	v = AppendValidation(v, ValidateMeshTLSConfig(mesh))
+	if len(mesh.GetMeshMTLS().GetEcdhCurves()) > 0 || len(mesh.GetMeshMTLS().GetSignatureAlgorithms()) > 0 {
+		v = AppendWarningf(v, "meshMTLS ecdhCurves and signatureAlgorithms are only supported by Envoy proxies; ztunnel does not apply these settings")
+	}
 
 	v = AppendValidation(v, ValidateMeshTLSDefaults(mesh))
 
