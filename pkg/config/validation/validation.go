@@ -2713,6 +2713,36 @@ func validateCORSPolicy(policy *networking.CorsPolicy) (errs error) {
 	return errs
 }
 
+func validateRequestCookies(cookies *networking.RequestCookies) (errs error) {
+	if cookies == nil {
+		return nil
+	}
+	if len(cookies.Allow) == 0 && len(cookies.Deny) == 0 {
+		return errors.New("requestCookies must specify at least one of allow or deny")
+	}
+	for _, match := range cookies.Allow {
+		errs = appendErrors(errs, validateRequestCookieMatch(match, "requestCookies.allow"))
+	}
+	for _, match := range cookies.Deny {
+		errs = appendErrors(errs, validateRequestCookieMatch(match, "requestCookies.deny"))
+	}
+	return errs
+}
+
+// validateRequestCookieMatch rejects matches that can not match a cookie name, so that a mistake does not silently
+// forward cookies. validateStringMatch accepts a match without a type, but such a match is dropped when it is translated.
+func validateRequestCookieMatch(match *networking.StringMatch, where string) error {
+	if match.GetExact() == "" && match.GetPrefix() == "" && match.GetRegex() == "" {
+		return fmt.Errorf("%q: string match should not be empty", where)
+	}
+	// Only one of them is set. Envoy trims the spaces around a cookie name.
+	name := match.GetExact() + match.GetPrefix()
+	if strings.ContainsAny(name, "=;") || strings.TrimSpace(name) != name {
+		return fmt.Errorf("%q: cookie name %q must not contain '=', ';' or surrounding spaces", where, name)
+	}
+	return validateStringMatch(match, where)
+}
+
 func validateAllowOrigins(origin *networking.StringMatch) error {
 	var match string
 	switch origin.MatchType.(type) {

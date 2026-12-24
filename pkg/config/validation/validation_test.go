@@ -1385,6 +1385,54 @@ func TestValidateCORSPolicy(t *testing.T) {
 	}
 }
 
+func TestValidateRequestCookies(t *testing.T) {
+	exact := func(s string) *networking.StringMatch {
+		return &networking.StringMatch{MatchType: &networking.StringMatch_Exact{Exact: s}}
+	}
+	prefix := func(s string) *networking.StringMatch {
+		return &networking.StringMatch{MatchType: &networking.StringMatch_Prefix{Prefix: s}}
+	}
+	regex := func(s string) *networking.StringMatch {
+		return &networking.StringMatch{MatchType: &networking.StringMatch_Regex{Regex: s}}
+	}
+	matches := func(m ...*networking.StringMatch) []*networking.StringMatch { return m }
+	testCases := []struct {
+		name  string
+		in    *networking.RequestCookies
+		valid bool
+	}{
+		{name: "unset", in: nil, valid: true},
+		{name: "allow", in: &networking.RequestCookies{Allow: matches(exact("a"), prefix("b-"), regex("c.*"))}, valid: true},
+		{name: "deny", in: &networking.RequestCookies{Deny: matches(exact("a"), prefix("b-"), regex("c.*"))}, valid: true},
+		{name: "allow and deny", in: &networking.RequestCookies{Allow: matches(prefix("a")), Deny: matches(exact("ab"))}, valid: true},
+		{name: "empty", in: &networking.RequestCookies{}, valid: false},
+		{name: "allow without match type", in: &networking.RequestCookies{Allow: matches(&networking.StringMatch{})}, valid: false},
+		{name: "deny without match type", in: &networking.RequestCookies{Deny: matches(&networking.StringMatch{})}, valid: false},
+		{name: "nil match", in: &networking.RequestCookies{Allow: matches(nil)}, valid: false},
+		{name: "empty exact", in: &networking.RequestCookies{Allow: matches(exact(""))}, valid: false},
+		{name: "empty prefix", in: &networking.RequestCookies{Allow: matches(prefix(""))}, valid: false},
+		{name: "empty regex", in: &networking.RequestCookies{Deny: matches(regex(""))}, valid: false},
+		{name: "invalid regex", in: &networking.RequestCookies{Allow: matches(regex("["))}, valid: false},
+		{name: "exact with value", in: &networking.RequestCookies{Deny: matches(exact("a=b"))}, valid: false},
+		{name: "prefix with equals sign", in: &networking.RequestCookies{Deny: matches(prefix("a="))}, valid: false},
+		{name: "multiple cookies in a match", in: &networking.RequestCookies{Deny: matches(exact("a;b"))}, valid: false},
+		{name: "surrounding space", in: &networking.RequestCookies{Deny: matches(exact("a "))}, valid: false},
+		{name: "one invalid match", in: &networking.RequestCookies{Allow: matches(exact("a")), Deny: matches(exact("b"), exact(""))}, valid: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Validate a whole route, to check that the field is validated as a part of it.
+			got := validateHTTPRoute(&networking.HTTPRoute{
+				Route:          []*networking.HTTPRouteDestination{{Destination: &networking.Destination{Host: "foo.bar"}}},
+				RequestCookies: tc.in,
+			}, false, false)
+			if (got.Err == nil) != tc.valid {
+				t.Errorf("got valid=%v, want valid=%v: %v", got.Err == nil, tc.valid, got.Err)
+			}
+		})
+	}
+}
+
 func TestValidateHTTPStatus(t *testing.T) {
 	testCases := []struct {
 		in    int32

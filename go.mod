@@ -23,8 +23,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docker/cli v29.10.1+incompatible
-	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261218192819-6a30ce59cd3e
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
+	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20261223222334-3b7f6ad2bc9f
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261223222334-3b7f6ad2bc9f
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/color v1.19.0
 	github.com/felixge/fgprof v0.9.5
@@ -240,3 +240,5 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
+
+replace istio.io/api => github.com/eottabom/fork-istio-api v0.0.0-20261224034423-332bc730ca69

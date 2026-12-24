@@ -479,6 +479,28 @@ func TestMergeHttpRoutes(t *testing.T) {
 	}
 }
 
+func TestMergeHTTPRoutesRequestCookies(t *testing.T) {
+	cookies := func(name string) *networking.RequestCookies {
+		return &networking.RequestCookies{
+			Allow: []*networking.StringMatch{{MatchType: &networking.StringMatch_Exact{Exact: name}}},
+		}
+	}
+	for _, tc := range []struct {
+		name                 string
+		root, delegate, want *networking.RequestCookies
+	}{
+		{name: "inherited from the root", root: cookies("root"), want: cookies("root")},
+		{name: "delegate takes precedence", root: cookies("root"), delegate: cookies("delegate"), want: cookies("delegate")},
+		{name: "only in the delegate", delegate: cookies("delegate"), want: cookies("delegate")},
+		{name: "unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MergeHTTPRoutes(&networking.HTTPRoute{RequestCookies: tc.root}, []*networking.HTTPRoute{{RequestCookies: tc.delegate}})
+			assert.Equal(t, got, []*networking.HTTPRoute{{RequestCookies: tc.want}})
+		})
+	}
+}
+
 func TestMergeHTTPMatchRequests(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1254,6 +1276,9 @@ func TestFuzzMergeHttpRoute(t *testing.T) {
 		},
 		func(r *networking.CorsPolicy, c fuzz.Continue) {
 			*r = networking.CorsPolicy{}
+		},
+		func(r *networking.RequestCookies, c fuzz.Continue) {
+			*r = networking.RequestCookies{}
 		},
 		func(r *networking.Headers, c fuzz.Continue) {
 			*r = networking.Headers{}

@@ -567,6 +567,13 @@ func (lb *ListenerBuilder) buildHTTPConnectionManager(httpOpts *httpListenerOpts
 		filters = append(filters, xdsfilters.EmptySessionFilter)
 	}
 
+	// Add EmptyRequestCookiesFilter so that it can be overridden by the requestCookies field of a VirtualService route.
+	// It must follow every filter that reads request cookies, such as authentication and stateful session.
+	// Waypoints append more filters to this chain, so buildWaypointInboundHTTPFilters adds it after them.
+	if !httpOpts.isWaypoint && httpOpts.class != istionetworking.ListenerClassSidecarInbound && istio_route.SupportsRequestCookies(lb.node) {
+		filters = append(filters, xdsfilters.EmptyRequestCookiesFilter)
+	}
+
 	// Must precede the DFP filters.
 	if (httpOpts.isWaypoint || httpOpts.class != istionetworking.ListenerClassSidecarInbound) && lb.needsDynamicDNSTargetPort(httpOpts.policySvc) {
 		filters = append(filters, xdsfilters.EmptyDynamicDNSTargetPortFilter)

@@ -14277,6 +14277,67 @@ spec:
                             the URL with this value.
                           type: string
                       type: object
+                    requestCookies:
+                      description: Rules that select which request cookies are forwarded
+                        to the destination.
+                      properties:
+                        allow:
+                          description: Cookies to forward.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
+                        deny:
+                          description: Cookies to remove.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
+                      type: object
                     retries:
                       description: Retry policy for HTTP requests.
                       properties:
@@ -15333,6 +15394,67 @@ spec:
                             the URL with this value.
                           type: string
                       type: object
+                    requestCookies:
+                      description: Rules that select which request cookies are forwarded
+                        to the destination.
+                      properties:
+                        allow:
+                          description: Cookies to forward.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
+                        deny:
+                          description: Cookies to remove.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
+                      type: object
                     retries:
                       description: Retry policy for HTTP requests.
                       properties:
@@ -16388,6 +16510,67 @@ spec:
                           description: On a redirect, overwrite the Path portion of
                             the URL with this value.
                           type: string
+                      type: object
+                    requestCookies:
+                      description: Rules that select which request cookies are forwarded
+                        to the destination.
+                      properties:
+                        allow:
+                          description: Cookies to forward.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
+                        deny:
+                          description: Cookies to remove.
+                          items:
+                            oneOf:
+                            - not:
+                                anyOf:
+                                - required:
+                                  - exact
+                                - required:
+                                  - prefix
+                                - required:
+                                  - regex
+                            - required:
+                              - exact
+                            - required:
+                              - prefix
+                            - required:
+                              - regex
+                            properties:
+                              exact:
+                                type: string
+                              prefix:
+                                type: string
+                              regex:
+                                description: '[RE2 style regex-based match](https://github.com/google/re2/wiki/Syntax).'
+                                type: string
+                            type: object
+                          type: array
                       type: object
                     retries:
                       description: Retry policy for HTTP requests.
