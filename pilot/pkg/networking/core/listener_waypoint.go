@@ -993,6 +993,10 @@ func (lb *ListenerBuilder) buildWaypointInboundHTTPFilters(svc *model.Service, c
 	router := h.HttpFilters[len(h.HttpFilters)-1]
 	h.HttpFilters = append(pre, h.HttpFilters[:len(h.HttpFilters)-1]...)
 	h.HttpFilters = append(h.HttpFilters, post...)
+	// Must follow every filter that reads request cookies, including the authorization filters and extensions in post.
+	if istio_route.SupportsRequestCookies(lb.node) {
+		h.HttpFilters = append(h.HttpFilters, xdsfilters.EmptyRequestCookiesFilter)
+	}
 	h.HttpFilters = append(h.HttpFilters, router)
 
 	filters = append(filters, &listener.Filter{

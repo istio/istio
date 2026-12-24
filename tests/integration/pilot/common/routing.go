@@ -195,6 +195,26 @@ func httpGateway(host string, port int, portName, protocol string, gatewayIstioL
 	})
 }
 
+// requestCookiesCall sends the same cookies to the path, and checks which of them reach the destination.
+func requestCookiesCall(name, path, expected string) TrafficCall {
+	return TrafficCall{
+		name: name,
+		opts: echo.CallOptions{
+			Port: echo.Port{
+				Name: "http",
+			},
+			HTTP: echo.HTTP{
+				Path:    path,
+				Headers: headers.New().With("Cookie", "SESSION=a; PAYMENT_TOKEN=b; AD_ID=c").Build(),
+			},
+			Count: 1,
+			Check: check.And(
+				check.OK(),
+				check.RequestHeader("Cookie", expected)),
+		},
+	}
+}
+
 func virtualServiceCases(t TrafficContext) {
 	// reduce the total # of subtests that don't give valuable coverage or just don't work
 	// TODO include proxyless as different features become supported
@@ -814,6 +834,48 @@ spec:
 			Check: check.And(
 				check.OK(),
 				check.Host("new-authority")),
+		},
+		workloadAgnostic: true,
+	})
+	t.RunTraffic(TrafficTestCase{
+		name:            "request cookies",
+		minIstioVersion: "1.33.0",
+		config: `
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: default
+spec:
+  hosts:
+    - {{ .dstSvc }}
+  http:
+  - match:
+    - uri:
+        prefix: /orders/payment
+    requestCookies:
+      allow:
+      - exact: SESSION
+      - exact: PAYMENT_TOKEN
+    route:
+    - destination:
+        host: {{ .dstSvc }}
+  - match:
+    - uri:
+        prefix: /orders
+    requestCookies:
+      deny:
+      - exact: PAYMENT_TOKEN
+    route:
+    - destination:
+        host: {{ .dstSvc }}
+  - route:
+    - destination:
+        host: {{ .dstSvc }}
+`,
+		children: []TrafficCall{
+			requestCookiesCall("allow", "/orders/payment", "SESSION=a; PAYMENT_TOKEN=b"),
+			requestCookiesCall("deny", "/orders", "SESSION=a; AD_ID=c"),
+			requestCookiesCall("no rules", "/", "SESSION=a; PAYMENT_TOKEN=b; AD_ID=c"),
 		},
 		workloadAgnostic: true,
 	})

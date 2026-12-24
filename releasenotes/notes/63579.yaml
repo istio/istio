@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+issue:
+  - 63579
+releaseNotes:
+  - |
+    **Added** the `requestCookies` field to `VirtualService` HTTP routes, to forward only the request cookies that match `allow`, or to remove
+    those that match `deny`. Proxies older than 1.33 and proxyless gRPC
+    clients ignore this field and forward all cookies.

@@ -255,6 +255,9 @@ func mergeHTTPRoute(root *networking.HTTPRoute, delegate *networking.HTTPRoute) 
 	if delegate.CorsPolicy == nil {
 		delegate.CorsPolicy = root.CorsPolicy
 	}
+	if delegate.RequestCookies == nil {
+		delegate.RequestCookies = root.RequestCookies
+	}
 	if delegate.Mirrors == nil {
 		delegate.Mirrors = root.Mirrors
 	}

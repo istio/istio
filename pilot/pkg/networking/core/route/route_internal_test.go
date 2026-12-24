@@ -23,6 +23,7 @@ import (
 	xdsfault "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/fault/v3"
 	cors "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
 	xdshttpfault "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/fault/v3"
+	headermutation "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -38,6 +39,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -235,6 +237,58 @@ func TestTranslateCORSPolicy(t *testing.T) {
 	}
 	if got := TranslateCORSPolicy(node, corsPolicy); !reflect.DeepEqual(got, expectedCorsPolicy) {
 		t.Errorf("TranslateCORSPolicy() = \n%v, want \n%v", got, expectedCorsPolicy)
+	}
+}
+
+func TestTranslateRequestCookies(t *testing.T) {
+	in := []*networking.StringMatch{
+		{MatchType: &networking.StringMatch_Exact{Exact: "exact"}},
+		{MatchType: &networking.StringMatch_Prefix{Prefix: "prefix"}},
+		{MatchType: &networking.StringMatch_Regex{Regex: "regex"}},
+	}
+	want := &matcher.ListStringMatcher{Patterns: []*matcher.StringMatcher{
+		{MatchPattern: &matcher.StringMatcher_Exact{Exact: "exact"}},
+		{MatchPattern: &matcher.StringMatcher_Prefix{Prefix: "prefix"}},
+		{MatchPattern: &matcher.StringMatcher_SafeRegex{SafeRegex: &matcher.RegexMatcher{Regex: "regex"}}},
+	}}
+	for _, tc := range []struct {
+		name string
+		in   *networking.RequestCookies
+		want *headermutation.RequestCookieRules
+	}{
+		{"allow", &networking.RequestCookies{Allow: in}, &headermutation.RequestCookieRules{AllowedCookies: want}},
+		{"deny", &networking.RequestCookies{Deny: in}, &headermutation.RequestCookieRules{DisallowedCookies: want}},
+		{
+			"allow and deny",
+			&networking.RequestCookies{Allow: in, Deny: in},
+			&headermutation.RequestCookieRules{AllowedCookies: want, DisallowedCookies: want},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TranslateRequestCookies(tc.in)
+			assert.NoError(t, got.ValidateAll())
+			assert.Equal(t, got, &headermutation.HeaderMutationPerRoute{
+				Mutations: &headermutation.Mutations{RequestCookieRules: tc.want},
+			})
+		})
+	}
+}
+
+func TestSupportsRequestCookies(t *testing.T) {
+	supported := &model.IstioVersion{Major: 1, Minor: 33}
+	for _, tc := range []struct {
+		name string
+		node *model.Proxy
+		want bool
+	}{
+		{"supported", &model.Proxy{IstioVersion: supported}, true},
+		{"old", &model.Proxy{IstioVersion: &model.IstioVersion{Major: 1, Minor: 32, Patch: 9}}, false},
+		{"unknown version", &model.Proxy{}, false},
+		{"proxyless gRPC", &model.Proxy{IstioVersion: supported, Metadata: &model.NodeMetadata{Generator: "grpc"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, SupportsRequestCookies(tc.node), tc.want)
+		})
 	}
 }
 

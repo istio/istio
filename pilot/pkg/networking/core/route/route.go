@@ -27,6 +27,7 @@ import (
 	cors "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
 	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	xdshttpfault "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/fault/v3"
+	headermutation "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	statefulsession "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/stateful_session/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -584,6 +585,17 @@ func TranslateRoute(
 	}
 	if in.CorsPolicy != nil {
 		out.TypedPerFilterConfig[wellknown.CORS] = protoconv.MessageToAny(TranslateCORSPolicy(node, in.CorsPolicy))
+	}
+	if in.RequestCookies != nil {
+		if SupportsRequestCookies(node) {
+			if out.TypedPerFilterConfig == nil {
+				out.TypedPerFilterConfig = make(map[string]*anypb.Any)
+			}
+			out.TypedPerFilterConfig[xdsfilters.RequestCookiesFilterName] = protoconv.MessageToAny(TranslateRequestCookies(in.RequestCookies))
+		} else {
+			log.Warnf("requestCookies of virtual service %s/%s is ignored for proxy %s (version %v): it requires Envoy-based proxies of "+
+				"Istio 1.33 or later. All request cookies will be forwarded.", virtualService.Namespace, virtualService.Name, node.ID, node.IstioVersion)
+		}
 	}
 	var statefulConfig *statefulsession.StatefulSession
 	for _, hostname := range hostnames {
@@ -1367,6 +1379,26 @@ func TranslateCORSPolicy(proxy *model.Proxy, in *networking.CorsPolicy) *cors.Co
 		out.MaxAge = strconv.FormatInt(in.MaxAge.GetSeconds(), 10)
 	}
 	return &out
+}
+
+// SupportsRequestCookies returns true if the proxy can apply the requestCookies field of a VirtualService.
+func SupportsRequestCookies(node *model.Proxy) bool {
+	return !node.IsProxylessGrpc() && node.IstioVersion != nil && node.VersionGreaterOrEqual(&model.IstioVersion{Major: 1, Minor: 33})
+}
+
+// TranslateRequestCookies translates request cookie rules to a per-route header mutation config.
+func TranslateRequestCookies(in *networking.RequestCookies) *headermutation.HeaderMutationPerRoute {
+	rules := &headermutation.RequestCookieRules{}
+	// Envoy rejects a list without patterns, so an empty list must be left unset.
+	if len(in.Allow) > 0 {
+		rules.AllowedCookies = &matcher.ListStringMatcher{Patterns: util.ConvertToEnvoyMatches(in.Allow)}
+	}
+	if len(in.Deny) > 0 {
+		rules.DisallowedCookies = &matcher.ListStringMatcher{Patterns: util.ConvertToEnvoyMatches(in.Deny)}
+	}
+	return &headermutation.HeaderMutationPerRoute{
+		Mutations: &headermutation.Mutations{RequestCookieRules: rules},
+	}
 }
 
 // GetRouteOperation returns readable route description for trace.

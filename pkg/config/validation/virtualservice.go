@@ -76,6 +76,7 @@ func validateHTTPRoute(http *networking.HTTPRoute, delegate, gatewaySemantics bo
 	}
 
 	errs = AppendValidation(errs, validateCORSPolicy(http.CorsPolicy))
+	errs = AppendValidation(errs, validateRequestCookies(http.RequestCookies))
 	errs = AppendValidation(errs, validateHTTPFaultInjection(http.Fault))
 
 	// nolint: staticcheck

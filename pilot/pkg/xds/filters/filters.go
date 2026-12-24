@@ -66,6 +66,10 @@ const (
 	// MxFilterName TCP MX is an Istio filter defined in https://github.com/istio/proxy/tree/master/source/extensions/filters/network/metadata_exchange.
 	MxFilterName = "istio.metadata_exchange"
 
+	// RequestCookiesFilterName is the header mutation filter for the requestCookies field of a VirtualService.
+	// The custom name avoids conflicts with header mutation filters that users add with an EnvoyFilter.
+	RequestCookiesFilterName = "istio.request_cookies"
+
 	// EnvoyJwtFilterName is the name of the Envoy JWT filter.
 	EnvoyJwtFilterName = "envoy.filters.http.jwt_authn"
 
@@ -178,6 +182,13 @@ var (
 		Name: util.StatefulSessionFilter,
 		ConfigType: &hcm.HttpFilter_TypedConfig{
 			TypedConfig: protoconv.MessageToAny(&statefulsession.StatefulSession{}),
+		},
+	}
+	// EmptyRequestCookiesFilter does nothing unless a route overrides it.
+	EmptyRequestCookiesFilter = &hcm.HttpFilter{
+		Name: RequestCookiesFilterName,
+		ConfigType: &hcm.HttpFilter_TypedConfig{
+			TypedConfig: protoconv.MessageToAny(&header_mutationv3.HeaderMutation{}),
 		},
 	}
 	InferencePoolExtProc = &hcm.HttpFilter{
