@@ -137,9 +137,15 @@ meshMTLS:
 
 func waitForMeshTLSParameters(t framework.TestContext, from, to echo.Instances, curves, signatures []string) {
 	t.Helper()
-	matches := func(ctx *tls.CommonTlsContext) bool {
+	// WaitForConfig treats (false, nil) as a permanent rejection, so mismatches are
+	// reported as errors to keep retrying until the updated mesh config is applied.
+	matches := func(ctx *tls.CommonTlsContext) error {
 		params := ctx.GetTlsParams()
-		return slices.Equal(params.GetEcdhCurves(), curves) && slices.Equal(params.GetSignatureAlgorithms(), signatures)
+		if !slices.Equal(params.GetEcdhCurves(), curves) || !slices.Equal(params.GetSignatureAlgorithms(), signatures) {
+			return fmt.Errorf("TLS parameters not yet applied: got curves %v, signatures %v; want curves %v, signatures %v",
+				params.GetEcdhCurves(), params.GetSignatureAlgorithms(), curves, signatures)
+		}
+		return nil
 	}
 	clusterName := fmt.Sprintf("outbound|%d||%s", to.Config().Ports.MustForName(httpMTLS).ServicePort, to.Config().ClusterLocalFQDN())
 	for _, w := range from.WorkloadsOrFail(t) {
@@ -162,7 +168,10 @@ func waitForMeshTLSParameters(t framework.TestContext, from, to echo.Instances, 
 						if err := c.GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
 							return false, err
 						}
-						return matches(ctx.CommonTlsContext), nil
+						if err := matches(ctx.CommonTlsContext); err != nil {
+							return false, fmt.Errorf("cluster %s: %v", clusterName, err)
+						}
+						return true, nil
 					}
 				}
 			}
@@ -196,14 +205,17 @@ func waitForMeshTLSParameters(t framework.TestContext, from, to echo.Instances, 
 						if err := chain.GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
 							return false, err
 						}
-						if !matches(ctx.CommonTlsContext) {
-							return false, nil
+						if err := matches(ctx.CommonTlsContext); err != nil {
+							return false, fmt.Errorf("listener %s: %v", l.Name, err)
 						}
 						found = true
 					}
 				}
 			}
-			return found, nil
+			if !found {
+				return false, fmt.Errorf("no inbound filter chain found for port %d", to.Config().Ports.MustForName(httpMTLS).WorkloadPort)
+			}
+			return true, nil
 		})
 	}
 }
