@@ -15,13 +15,15 @@ This document provides an overview of `istioctl`, including its command structur
 ## Implementation Architecture
 
 1. **Command Structure**: Built using the Cobra library, `istioctl` organizes commands hierarchically (root command, subcommands, flags).
-2. **Configuration Sources**: Commands can read from live clusters, local files, stdin, or URLs.
+2. **Configuration Sources**: Commands can read from live clusters, local files, or stdin.
 3. **Execution Flow**: Each command parses input, loads configuration, performs the requested operation, and outputs results to stdout or files.
 
 ### Key Relationships
 - Subcommands are registered in the root command (`istioctl/cmd/root.go`).
-- Each subcommand implements its logic in a dedicated package under `istioctl/cmd/`.
-- Shared utilities and analyzers are in `istioctl/pkg/`.
+- Subcommand logic lives in packages under `istioctl/pkg/` (e.g. `analyze`, `proxyconfig`, `tag`, `waypoint`, `precheck`); `istioctl/cmd/` holds the root command and `istioctl/cmd/istioctl/main.go`.
+- `install`, `upgrade`, `uninstall` and `manifest` are implemented in `operator/cmd/mesh/`.
+- The analyzers themselves live in `pkg/config/analysis/analyzers/`.
+- Less stable commands are grouped under `istioctl experimental`, (aliases `x`, `exp`); `seeExperimentalCmd` in `root.go` registers root-level stubs (e.g. `authz`) that only return an error pointing to the experimental command.
 
 ## Code Implementation
 
@@ -31,28 +33,27 @@ This document provides an overview of `istioctl`, including its command structur
 // From istioctl/cmd/root.go
 rootCmd := &cobra.Command{
     Use:   "istioctl",
-    Short: "Istio control interface",
+    Short: "Istio control interface.",
 }
 
-rootCmd.AddCommand(
-    install.NewCommand(),
-    analyze.NewCommand(),
-    proxyconfig.NewCommand(),
-    ... // other subcommands
-)
+rootCmd.AddCommand(proxyconfig.ProxyConfig(ctx))
+rootCmd.AddCommand(analyze.Analyze(ctx))
+rootCmd.AddCommand(mesh.InstallCmd(ctx))
+... // other subcommands
 ```
 
 ### Reading Configuration Sources
 
 - **Kubernetes Cluster**: Most commands default to reading from the current kubeconfig context.
-- **YAML Files**: Many commands accept `-f` or `--filename` to read from local files or directories.
-- **Stdin**: Use `-f -` to read from standard input.
-- **URLs**: Some commands accept URLs as input sources for manifests or configs.
+- **YAML Files**: `istioctl analyze` takes files or directories as positional arguments; `install`, `manifest generate` and `validate` use `-f`/`--filename`.
+- **Stdin**: Use `-` (e.g. `istioctl analyze -`) or `-f -` to read from standard input.
+- **URLs**: Not supported as input; `analyze`, `validate`, `install` and `manifest generate` read only local paths or stdin.
 
 #### Example: Analyzing a Local File
 
 ```bash
-istioctl analyze -f my-config.yaml
+istioctl analyze my-config.yaml
+istioctl analyze --use-kube=false my-config.yaml   # without contacting a cluster
 ```
 
 #### Example: Analyzing Live Cluster State
@@ -61,17 +62,19 @@ istioctl analyze -f my-config.yaml
 istioctl analyze -A
 ```
 
-#### Example: Installing from a Profile URL
+#### Example: Installing with a Profile and Overrides
 
 ```bash
-istioctl install --set profile=demo --set values.global.hub=myrepo
+istioctl install --set profile=demo --set values.global.hub=myrepo --skip-confirmation
 ```
 
 ## Key Interfaces/Models
 
 - Cobra command structure: `istioctl/cmd/root.go`, `istioctl/cmd/`
-- Analyzer framework: `istioctl/pkg/analyze/`
-- Input readers: `istioctl/pkg/util/filename.go`, `istioctl/pkg/util/kubernetes.go`
+- Analyze command: `istioctl/pkg/analyze/analyze.go`; analyzer framework: `pkg/config/analysis/`
+- Install/upgrade/uninstall: `operator/cmd/mesh/`
+- CLI context and kube client (kubeconfig/context flags): `istioctl/pkg/cli/`
+- Shared helpers: `istioctl/pkg/util/`
 
 ## Example Use Cases
 
