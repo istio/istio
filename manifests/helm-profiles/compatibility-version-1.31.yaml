@@ -1,0 +1,4 @@
+pilot:
+  env:
+    # 1.33 behavioral changes
+    AMBIENT_ENABLE_WAYPOINT_CANONICAL_SERVICES: "false"
