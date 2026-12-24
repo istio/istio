@@ -23,5 +23,9 @@ spec:
         valuesObject:
           profile: ambient
           revision: 1-31-6
-          cniBinDir: "/home/kubernetes/bin"
+          platform: gke
+          # Argo CD strips "-gke" from the kube version it gives helm, so the chart cannot detect GKE. Set the path by hand.
+          # It must sit under cni: so it wins over the cni.cniBinDir: "" in the gke profile.
+          cni:
+            cniBinDir: "/home/kubernetes/bin"
       chart: cni

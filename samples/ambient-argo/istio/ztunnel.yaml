@@ -15,9 +15,8 @@ spec:
       valuesObject:
         # ztunnel connects to istiod-<revision>, so this must be a real revision and not a tag.
         revision: 1-31-6
-        # GKE only allows the system-node-critical priority class in namespaces with a matching quota.
-        resourceQuotas:
-          enabled: true
+        # The gke profile adds the quota GKE needs for the system-node-critical priority class.
+        platform: gke
   destination:
     name: ambient-cluster
     namespace: istio-system

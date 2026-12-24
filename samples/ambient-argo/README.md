@@ -22,7 +22,7 @@ kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/re
 kubectl apply --server-side -f https://raw.githubusercontent.com/istio/istio/1.32.2/manifests/charts/base/files/crd-all.gen.yaml
 ```
 
-The CNI application sets `cniBinDir` for GKE.  On other platforms, change or remove it in [./istio/cni.yaml](./istio/cni.yaml).
+The CNI and ztunnel applications set `platform: gke`, and the CNI application also sets `cni.cniBinDir` for GKE.  On other platforms, change or remove these settings in [./istio/cni.yaml](./istio/cni.yaml) and [./istio/ztunnel.yaml](./istio/ztunnel.yaml).
 
 To deploy Istio, supporting software, and the bookinfo sample application, copy this folder to the root of your repo and run:
 
@@ -84,7 +84,7 @@ This reference architecture provides the tools to declaratively manage your Isti
 
 In a phased model, there is generally a single version of Istio available in the cluster.  When a new version becomes available, the phases are moved one at a time to the new version, in order, until all phases have upgraded to the new model.  The phased model supports any number of phases based on the needs of your platform.
 
-In a channel model, multiple versions of Istio are available for use by application developers at any point in time, based on their requirements for risk profile and new features or bugfixes.  For example, at the time of this writing, the stable tag or channel is using Istio 1.31.6, while the rapid channel is using Istio 1.32.2.  Under the channel model, these versions would be updated in-place as new patch releases are produced for various bugs or security concerns.  Then, when moving to Istio 1.33, the rapid channel will be moved to point to version 1.33.x, while the stable version will be moved to point to 1.32.x (where x is the latest patch result at that time).  Because Istio releases are supported until two subsequent minor versions are shipiped (ie 1.31 will be supported until several weeks after 1.33 ships), this reference architecture uses only two channels, though more are possible.
+In a channel model, multiple versions of Istio are available for use by application developers at any point in time, based on their requirements for risk profile and new features or bugfixes.  For example, at the time of this writing, the stable tag or channel is using Istio 1.31.6, while the rapid channel is using Istio 1.32.2.  Under the channel model, these versions would be updated in-place as new patch releases are produced for various bugs or security concerns.  Then, when moving to Istio 1.33, the rapid channel will be moved to point to version 1.33.x, while the stable version will be moved to point to 1.32.x (where x is the latest patch result at that time).  Because Istio releases are supported until two subsequent minor versions are shipped (ie 1.31 will be supported until several weeks after 1.33 ships), this reference architecture uses only two channels, though more are possible.
 
 ![strategy diagram][strategies]
 
