@@ -1427,6 +1427,31 @@ func TestWorkloadInstances(t *testing.T) {
 		expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", nil, nil)
 	})
 
+	t.Run("Service selects WorkloadEntry: update workloadEntry labels", func(t *testing.T) {
+		s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{})
+		makeService(t, s.KubeClient().Kube(), service)
+		otherLabels := map[string]string{"app": "bar"}
+		otherService := service.DeepCopy()
+		otherService.Name = "other-service"
+		otherService.Spec.Selector = otherLabels
+		otherService.Spec.ClusterIP = "9.9.9.8"
+		makeService(t, s.KubeClient().Kube(), otherService)
+
+		check := func(weLabels map[string]string, endpoints, otherEndpoints []string) {
+			t.Helper()
+			newWE := workloadEntry.DeepCopy()
+			newWE.Spec.(*networking.WorkloadEntry).Labels = weLabels
+			makeIstioObject(t, s.Store(), newWE)
+			expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", endpoints, nil)
+			expectEndpoints(t, s, "outbound|80||other-service.namespace.svc.cluster.local", otherEndpoints, nil)
+		}
+		check(labels, []string{"2.3.4.5:80"}, nil)
+		check(otherLabels, nil, []string{"2.3.4.5:80"})
+		check(labels, []string{"2.3.4.5:80"}, nil)
+		check(nil, nil, nil)
+		check(otherLabels, nil, []string{"2.3.4.5:80"})
+	})
+
 	t.Run("Service selects WorkloadEntry: health status", func(t *testing.T) {
 		for _, flags := range []struct{ auto, global bool }{{false, false}, {true, false}, {false, true}} {
 			t.Run(fmt.Sprintf("auto=%v/global=%v", flags.auto, flags.global), func(t *testing.T) {

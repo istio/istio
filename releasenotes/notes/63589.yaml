@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63589
+releaseNotes:
+  - |
+    **Fixed** an issue where changing or removing the labels of a `WorkloadEntry` did not remove its endpoint from
+    Kubernetes `Service`s that no longer select it, so traffic could still be sent to it.
