@@ -17,6 +17,7 @@ package core
 import (
 	"math"
 	"strconv"
+	"sync/atomic"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/config/common/matcher/v3"
@@ -73,7 +74,7 @@ func (cb *ClusterBuilder) applyTrafficPolicy(service *model.Service, opts buildC
 			applyLoadBalancer(
 				service, opts.mutable.cluster, loadBalancer, opts.port, cb.locality,
 				cb.proxyLabels, opts.mesh, opts.mutable.dnsWrappedLocalityLbEndpoints,
-				cb.proxyType, cb.proxyID, enableSelfDiscovery,
+				cb.proxyType, cb.proxyID, enableSelfDiscovery, cb.selfDiscoveryWarned,
 			)
 		}
 		if opts.clusterMode != SniDnatClusterMode {
@@ -341,6 +342,7 @@ func applyLoadBalancer(
 	proxyType model.NodeType,
 	proxyID string,
 	enableSelfDiscovery bool,
+	selfDiscoveryWarned *atomic.Bool,
 ) {
 	// DFP clusters (DYNAMIC_DNS ServiceEntries) use CLUSTER_PROVIDED LB policy
 	if c.LbPolicy == cluster.Cluster_CLUSTER_PROVIDED {
@@ -366,7 +368,7 @@ func applyLoadBalancer(
 	}
 	lbSettings.ApplyToCluster(
 		c, wrappedLocalityLbEndpoints, locality, proxyLabels,
-		proxyType == model.Waypoint, proxyID, enableSelfDiscovery,
+		proxyType == model.Waypoint, proxyID, enableSelfDiscovery, selfDiscoveryWarned,
 	)
 
 	if c.GetType() == cluster.Cluster_ORIGINAL_DST {

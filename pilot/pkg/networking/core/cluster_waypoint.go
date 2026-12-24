@@ -207,7 +207,10 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 		connectionPool.Http = nil
 		cb.applyConnectionPool(mesh, localCluster, connectionPool, retryBudget)
 		applyOutlierDetection(svc, localCluster.cluster, outlierDetection)
-		applyLoadBalancer(svc, localCluster.cluster, loadBalancer, &port, cb.locality, cb.proxyLabels, mesh, nil, cb.proxyType, cb.proxyID, false)
+		applyLoadBalancer(
+			svc, localCluster.cluster, loadBalancer, &port, cb.locality, cb.proxyLabels, mesh, nil,
+			cb.proxyType, cb.proxyID, false, cb.selfDiscoveryWarned,
+		)
 
 		// TODO: Decide if we want to support this
 		if localCluster.cluster.GetType() == cluster.Cluster_ORIGINAL_DST {
@@ -228,7 +231,10 @@ func (cb *ClusterBuilder) buildWaypointInboundVIPCluster(
 
 	// Unless the svc resolution type is DynamicDNS, we apply the LB settings
 	if svc.Resolution != model.DynamicDNS {
-		applyLoadBalancer(svc, localCluster.cluster, loadBalancer, &port, cb.locality, cb.proxyLabels, mesh, nil, cb.proxyType, cb.proxyID, false)
+		applyLoadBalancer(
+			svc, localCluster.cluster, loadBalancer, &port, cb.locality, cb.proxyLabels, mesh, nil,
+			cb.proxyType, cb.proxyID, false, cb.selfDiscoveryWarned,
+		)
 	}
 
 	// Setup EDS config after apply LoadBalancer, since it can impact the result
