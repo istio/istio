@@ -245,7 +245,7 @@ func (wh *Webhook) validate(request *kube.AdmissionRequest) *kube.AdmissionRespo
 		return toAdmissionResponse(fmt.Errorf("configuration is invalid: %v", err))
 	}
 
-	if reason, err := checkFields(request.Object.Raw, request.Kind.Kind, request.Namespace, obj.Name); err != nil {
+	if reason, err := checkFields(request.Object.Raw, s, request.Kind.Kind, request.Namespace, obj.Name); err != nil {
 		reportValidationFailed(request, reason, isDryRun)
 		return toAdmissionResponse(err)
 	}
@@ -269,7 +269,7 @@ func toKubeWarnings(warn validation.Warning) []string {
 	return []string{warn.Error()}
 }
 
-func checkFields(raw []byte, kind string, namespace string, name string) (string, error) {
+func checkFields(raw []byte, s resource.Schema, kind string, namespace string, name string) (string, error) {
 	trial := make(map[string]json.RawMessage)
 	if err := json.Unmarshal(raw, &trial); err != nil {
 		scope.Infof("cannot decode configuration fields: %v", err)
@@ -282,6 +282,18 @@ func checkFields(raw []byte, kind string, namespace string, name string) (string
 				key, kind, namespace, name)
 			return reasonInvalidConfig, fmt.Errorf("unknown field %q on %s resource %s/%s",
 				key, kind, namespace, name)
+		}
+	}
+
+	if rawSpec, ok := trial["spec"]; ok {
+		spec := make(map[string]any)
+		if err := json.Unmarshal(rawSpec, &spec); err != nil {
+			scope.Infof("cannot decode spec fields: %v", err)
+			return reasonYamlDecodeError, fmt.Errorf("cannot decode spec fields: %v", err)
+		}
+		if err := crd.CheckSpecOneofs(s, spec); err != nil {
+			scope.Infof("configuration is invalid: %v on %s resource %s/%s", err, kind, namespace, name)
+			return reasonInvalidConfig, fmt.Errorf("configuration is invalid: %v", err)
 		}
 	}
 

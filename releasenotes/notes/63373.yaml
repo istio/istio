@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: extensibility
+issue:
+- 63373
+releaseNotes:
+- |
+  **Fixed** the validation webhook, `istioctl validate` and `istioctl analyze` accepting a `TrafficExtension` that sets more than one of `wasm`, `lua` or `dynamicModule` while only one was applied. Such specs are now rejected.
