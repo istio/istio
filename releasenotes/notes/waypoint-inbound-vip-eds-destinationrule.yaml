@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** waypoints applying a `DestinationRule` whose `workloadSelector` matches the waypoint itself.
+    EDS, routes, and TCP filters now resolve the `DestinationRule` for attached services with the same
+    inbound lookup as CDS, which ignores workload selectors.
