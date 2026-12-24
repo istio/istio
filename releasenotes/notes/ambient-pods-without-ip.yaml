@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 57674
+  - 60969
+
+releaseNotes:
+  - |
+    **Fixed** an issue in ambient mode where a pod had no network connectivity until Kubernetes reported its IP, for
+    example while a `postStart` hook was running or a later container image was still being pulled.
