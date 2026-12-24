@@ -356,6 +356,7 @@ type orcaEchoServer struct {
 	proto.UnimplementedEchoTestServiceServer
 	version     string
 	utilization float64
+	locality    string
 }
 
 func (s *orcaEchoServer) Echo(ctx context.Context, _ *proto.EchoRequest) (*proto.EchoResponse, error) {
@@ -371,6 +372,41 @@ func TestBackendUtilization(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("cannot use 127.0.0.2-255 on OSX without manual setup")
 	}
+	t.Run("single locality", func(t *testing.T) {
+		testBackendUtilization(t, "", []*orcaEchoServer{
+			{version: "idle", utilization: 0.1},
+			{version: "busy", utilization: 0.9},
+		}, map[string]int{
+			// The weights are 100/0.1 and 100/0.9, a 9:1 split.
+			"idle": 90,
+			"busy": 10,
+		})
+	})
+	t.Run("locality weights", func(t *testing.T) {
+		testBackendUtilization(t, `
+      localityLbSetting:
+        distribute:
+        - from: "*"
+          to:
+            region1: 40
+            region2: 60
+`, []*orcaEchoServer{
+			{version: "region1-idle", utilization: 0.1, locality: "region1"},
+			{version: "region1-busy", utilization: 0.9, locality: "region1"},
+			{version: "region2-busy", utilization: 0.9, locality: "region2"},
+		}, map[string]int{
+			// The utilization only decides the 9:1 split inside region1. If it decided the split between
+			// the regions as well, this would be about 82, 9 and 9.
+			"region1-idle": 36,
+			"region1-busy": 4,
+			"region2-busy": 60,
+		})
+	})
+}
+
+// testBackendUtilization sends requests to the given backends until the share of each one, in
+// percent, is close to want. extraConfig is appended to the load balancer settings.
+func testBackendUtilization(t *testing.T, extraConfig string, backends []*orcaEchoServer, want map[string]int) {
 	tt := newConfigGenTest(t, xds.FakeOptions{
 		KubernetesObjectString: `
 apiVersion: v1
@@ -401,14 +437,10 @@ spec:
     loadBalancer:
       backendUtilization:
         weightStabilizationPeriod: 0.1s
-        weightUpdatePeriod: 0.1s
-`,
+        weightUpdatePeriod: 0.1s` + extraConfig,
 	})
 
-	for i, s := range []*orcaEchoServer{
-		{version: "idle", utilization: 0.1},
-		{version: "busy", utilization: 0.9},
-	} {
+	for i, s := range backends {
 		ip := fmt.Sprintf("127.0.0.%d", i+1)
 		lis, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
 		if err != nil {
@@ -420,6 +452,7 @@ spec:
 		t.Cleanup(srv.Stop)
 
 		we := makeWE(echoCfg{version: s.version}, ip, lis.Addr().(*net.TCPAddr).Port)
+		we.Spec.(*networking.WorkloadEntry).Locality = s.locality
 		if _, err := tt.ds.Env().Create(we); err != nil {
 			t.Fatalf("failed to create config %v: %v", we.Name, err)
 		}
@@ -428,18 +461,19 @@ spec:
 	cw := tt.dialEcho("xds:///echo-app.default.svc.cluster.local:7072")
 	retry.UntilSuccessOrFail(t, func() error {
 		distribution := map[string]int{}
-		for i := 0; i < 100; i++ {
+		for i := 0; i < 1000; i++ {
 			res, err := cw.Echo(context.Background(), &proto.EchoRequest{Message: "needle"})
 			if err != nil {
 				return err
 			}
 			distribution[res.RawContent]++
 		}
-		// The weights are 100/0.1 and 100/0.9, a 9:1 split.
-		if err := expectAlmost(distribution["idle"], 90); err != nil {
-			return err
+		for version, percent := range want {
+			if err := expectAlmost(distribution[version]/10, percent); err != nil {
+				return fmt.Errorf("%s: %v (distribution: %v)", version, err, distribution)
+			}
 		}
-		return expectAlmost(distribution["busy"], 10)
+		return nil
 	}, retry.Timeout(20*time.Second), retry.Delay(100*time.Millisecond))
 }
 
