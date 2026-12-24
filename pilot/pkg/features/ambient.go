@@ -73,6 +73,11 @@ var (
 	EnableAmbientMultiNetwork = registerAmbient("AMBIENT_ENABLE_MULTI_NETWORK", false, false,
 		"If true, the multi-network functionality will be enabled.")
 
+	EnableAmbientWaypointCanonicalServices = env.Register("AMBIENT_ENABLE_WAYPOINT_CANONICAL_SERVICES", true,
+		"If true, a waypoint serves every service bound to it when services in different namespaces share a hostname. "+
+			"The canonical service of a hostname keeps its cluster and filter chain names, and the names of the others "+
+			"include their namespace. If false, a waypoint serves one service per hostname.").Get()
+
 	EnableAmbientBaggage = registerAmbient("AMBIENT_ENABLE_BAGGAGE", false, false,
 		"If true, enables waypoints to use baggage header to discover and propagate peer metadata for metrics.")
 
