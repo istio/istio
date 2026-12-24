@@ -4,9 +4,9 @@ This repo contains a reference architecture for operating Istio Ambient Mesh wit
 
 ## :boom: DISCLAIMER
 
-Istio Ambient Mesh is still in Alpha, and is not suitable for production use.  Likewise, this reference architecture is of Alpha quality, and includes several rough edges, including:
- * Cluster-Scoped upgrades cause known traffic loss, and have wide blast radius.
- * The tag chart is forked from the primary istio repo, and needs to be merged and published
+Istio Ambient Mesh has been generally available since Istio 1.24, but this reference architecture is of Alpha quality, and includes several rough edges, including:
+ * Cluster-Scoped upgrades have a wide blast radius, and upgrading ztunnel in place can reset long-lived connections.
+ * The tag chart is forked from the primary istio repo
  * CRDs are not currently upgraded
 
 ## Getting Started
@@ -15,13 +15,22 @@ This reference architecture assumes that you have an ArgoCD installation with:
  * A [connected cluster](https://argo-cd.readthedocs.io/en/stable/user-guide/commands/argocd_cluster/) named `ambient-cluster`
  * A connection to your repository (for private repos)
 
+The applications do not install any CRDs.  Install the Gateway API and Istio CRDs in `ambient-cluster` first:
+
+```bash
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/istio/istio/1.32.2/manifests/charts/base/files/crd-all.gen.yaml
+```
+
+The CNI application sets `cniBinDir` for GKE.  On other platforms, change or remove it in [./istio/cni.yaml](./istio/cni.yaml).
+
 To deploy Istio, supporting software, and the bookinfo sample application, copy this folder to the root of your repo and run:
 
 ```bash
-read -p 'Please enter the URL to your repo:'
+read -p 'Please enter the URL to your repo:' NEW_REPO
 OLD_REPO='{repo-placeholder}'
 find . \( -type d -name .git -prune \) -o -type f -name '*.yaml' -print0 | xargs -0 sed -i s,$OLD_REPO,$NEW_REPO,g
-argocd create application -f meta-application.json
+argocd app create -f meta-application.yaml
 ```
 
 ## Repository Layout
@@ -65,7 +74,9 @@ As in sidecar mode, every control plane installation may (and should) include a 
 
 Tags also identify control planes, but unlike revisions, tags are mutable references to revisions.  When an Istio Gateway (waypoint, ingress, or egress) references a particular tag, a dataplane is created using the version of the tag reference, and connects to the control plane indicated by the tag.  In this way, gateways can be organized into channels, or distinct groups which will be upgraded concurrently, without any involvement from the AppDev who owns the gateway.
 
-In this reference architecture, three tags are used: stable, rapid, and default (the default tag will manage any gateways which do not use the `istio.io/rev` label).  In the example application, we have included an ingress gateway on the default tag, and two waypoints for the reviews and details services, which use the rapid and stable tags.  At the time of writing, the rapid revision points to revision 1-19-3, while the stable and default revisions point to revision 1-18-5.  The tags definitions can be found at [./istio/tags.yaml](./istio/tags.yaml).
+In this reference architecture, three tags are used: stable, rapid, and default (the default tag will manage any gateways which do not use the `istio.io/rev` label).  In the example application, we have included an ingress gateway on the default tag, and two waypoints for the reviews and details services, which use the rapid and stable tags.  At the time of writing, the rapid revision points to revision 1-32-2, while the stable and default revisions point to revision 1-31-6.  The tags definitions can be found at [./istio/tags.yaml](./istio/tags.yaml).
+
+The CNI and ztunnel are cluster-scoped, so there is only one version of each.  They stay on the stable version, because the data plane must not be newer than the control plane it connects to.  ztunnel connects to `istiod-<revision>` and does not resolve tags, so [./istio/ztunnel.yaml](./istio/ztunnel.yaml) names the revision directly.  When you move the stable tag, update the CNI and ztunnel applications too, before you remove the old control plane.
 
 ## Upgrade Planning
 
@@ -73,7 +84,7 @@ This reference architecture provides the tools to declaratively manage your Isti
 
 In a phased model, there is generally a single version of Istio available in the cluster.  When a new version becomes available, the phases are moved one at a time to the new version, in order, until all phases have upgraded to the new model.  The phased model supports any number of phases based on the needs of your platform.
 
-In a channel model, multiple versions of Istio are available for use by application developers at any point in time, based on their requirements for risk profile and new features or bugfixes.  For example, at the time of this writing, the stable tag or channel is using Istio 1.18.5, while the rapid channel is using Istio 1.19.3.  Under the channel model, these versions would be updated in-place as new patch releases are produced for various bugs or security concerns.  Then, when Istio 1.20.0 ships (ETA late November 2023), the rapid channel will be moved to point to version 1.20.0, while the stable version will be moved to point to 1.19.x (where x is the latest patch result at that time).  Because Istio releases are supported until two subsequent minor versions are shipiped (ie 1.18 will be supported until several weeks after 1.20 ships), this reference architecture uses only two channels, though more are possible.
+In a channel model, multiple versions of Istio are available for use by application developers at any point in time, based on their requirements for risk profile and new features or bugfixes.  For example, at the time of this writing, the stable tag or channel is using Istio 1.31.6, while the rapid channel is using Istio 1.32.2.  Under the channel model, these versions would be updated in-place as new patch releases are produced for various bugs or security concerns.  Then, when moving to Istio 1.33, the rapid channel will be moved to point to version 1.33.x, while the stable version will be moved to point to 1.32.x (where x is the latest patch result at that time).  Because Istio releases are supported until two subsequent minor versions are shipiped (ie 1.31 will be supported until several weeks after 1.33 ships), this reference architecture uses only two channels, though more are possible.
 
 ![strategy diagram][strategies]
 

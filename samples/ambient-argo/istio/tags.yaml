@@ -25,9 +25,8 @@ spec:
         base:
           tags:
             default:
-              revision: "1-18-5"
+              revision: "1-31-6"
             stable:
-              revision: "1-18-5"
+              revision: "1-31-6"
             rapid:
-              revision: "1-19-3"
-          istiodservice: "1-18-5" # This can be removed once ztunnel is on 1.20
+              revision: "1-32-2"
