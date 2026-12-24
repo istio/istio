@@ -332,8 +332,8 @@ func (s *KubeSource) parseContent(r *collection.Schemas, name, yamlText string) 
 				scope.Debugf("Failed to parse yaml chunk: %v", string(chunk))
 				errs = multierror.Append(errs, e)
 			}
-			continue
 		}
+		// keep resources parsed before the error, e.g. valid items of a List
 		resources = append(resources, chunkResources...)
 	}
 
@@ -375,14 +375,21 @@ func (s *KubeSource) parseChunk(r *collection.Schemas, name string, lineNum int,
 		if err != nil {
 			return resources, fmt.Errorf("failed extracting resource chunks from list yaml chunk: %w", err)
 		}
+		var errs error
 		for _, resourceChunk := range resourceChunks {
 			lr, err := s.parseChunk(r, name, resourceChunk.lineNum+lineNum, resourceChunk.yamlChunk)
 			if err != nil {
-				return resources, fmt.Errorf("failed parsing resource chunk: %w", err)
+				var uerr *unknownSchemaError
+				if errors.As(err, &uerr) {
+					scope.Debugf("skipping unknown resource chunk in list %s: %s", name, uerr.Error())
+				} else {
+					errs = multierror.Append(errs, fmt.Errorf("failed parsing resource chunk: %w", err))
+				}
+				continue
 			}
 			resources = append(resources, lr...)
 		}
-		return resources, nil
+		return resources, errs
 	}
 
 	if groupVersionKind.Empty() {

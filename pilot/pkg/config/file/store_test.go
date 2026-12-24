@@ -82,6 +82,32 @@ spec:
 `))
 }
 
+func TestListKeepsValidItems(t *testing.T) {
+	g := NewWithT(t)
+	src := NewKubeSource(collections.Istio)
+	assert.Error(t, src.ApplyContent("test", `kind: List
+apiVersion: v1
+items:
+- apiVersion: networking.istio.io/v1
+  kind: DestinationRule
+  metadata:
+    name: valid
+  spec:
+    host: productpage
+- apiVersion: extensions.istio.io/v1alpha1
+  kind: TrafficExtension
+  metadata:
+    name: te
+  spec:
+    lua:
+      inlineCode: "function envoy_on_request(h) end"
+    wasm:
+      url: oci://example.com/wasm:latest
+`))
+	g.Expect(src.Get(gvk.DestinationRule, "valid", "")).NotTo(BeNil())
+	g.Expect(src.Get(gvk.TrafficExtension, "te", "")).To(BeNil())
+}
+
 func TestUnknownSchema(t *testing.T) {
 	src := NewKubeSource(collections.Istio)
 	assert.NoError(t, src.ApplyContent("test", `apiVersion: networking.istio.io/v1
