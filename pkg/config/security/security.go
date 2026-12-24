@@ -362,6 +362,36 @@ var ValidECDHCurves = sets.New(
 	"X25519MLKEM768",
 )
 
+// ValidSignatureAlgorithms contains a list of all signature algorithms supported in
+// Gateway.server.tls.signatureAlgorithms and MeshConfig.TlsDefaults.signatureAlgorithms.
+// Source: kSignatureAlgorithmNames in BoringSSL's ssl/ssl_privkey.cc, without the legacy TLS 1.0-1.1 entries:
+// https://github.com/google/boringssl/blob/0.20260929.0/ssl/ssl_privkey.cc#L506-L524
+var ValidSignatureAlgorithms = sets.New(
+	"rsa_pkcs1_sha256",
+	"rsa_pkcs1_sha384",
+	"rsa_pkcs1_sha512",
+	"ecdsa_secp256r1_sha256",
+	"ecdsa_secp384r1_sha384",
+	"ecdsa_secp521r1_sha512",
+	"rsa_pss_rsae_sha256",
+	"rsa_pss_rsae_sha384",
+	"rsa_pss_rsae_sha512",
+	"ed25519",
+	"rsa_pkcs1_sha1",
+	"ecdsa_sha1",
+	"mldsa44",
+	"mldsa65",
+	"mldsa87",
+)
+
+// MLDSASignatureAlgorithms are the ML-DSA names in ValidSignatureAlgorithms. Proxies older than 1.31.2
+// ship a BoringSSL that does not know them.
+var MLDSASignatureAlgorithms = sets.New(
+	"mldsa44",
+	"mldsa65",
+	"mldsa87",
+)
+
 func IsValidCipherSuite(cs string) bool {
 	if cs == "" || cs == "ALL" {
 		return true
@@ -379,6 +409,10 @@ func IsValidECDHCurve(cs string) bool {
 		return true
 	}
 	return ValidECDHCurves.Contains(cs)
+}
+
+func IsValidSignatureAlgorithm(alg string) bool {
+	return ValidSignatureAlgorithms.Contains(alg)
 }
 
 // IsInvalidALPNProtocol reports whether the given ALPN protocol name cannot be advertised as-is by
@@ -433,6 +467,31 @@ func FilterCipherSuites(suites []string) []string {
 		} else if log.DebugEnabled() {
 			log.Debugf("ignoring unsupported cipherSuite: %q", s)
 		}
+	}
+	return ret
+}
+
+// FilterSignatureAlgorithms filters out invalid and duplicated signature algorithms which would lead Envoy to NACKing.
+func FilterSignatureAlgorithms(algs []string) []string {
+	if len(algs) == 0 {
+		return nil
+	}
+	ret := make([]string, 0, len(algs))
+	seen := sets.New[string]()
+	for _, a := range algs {
+		if !IsValidSignatureAlgorithm(a) {
+			if log.DebugEnabled() {
+				log.Debugf("ignoring unsupported signature algorithm: %q", a)
+			}
+			continue
+		}
+		if seen.InsertContains(a) {
+			if log.DebugEnabled() {
+				log.Debugf("ignoring duplicated signature algorithm: %q", a)
+			}
+			continue
+		}
+		ret = append(ret, a)
 	}
 	return ret
 }

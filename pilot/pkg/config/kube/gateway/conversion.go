@@ -69,6 +69,7 @@ import (
 const (
 	addressTypeOverride    = "networking.istio.io/address-type"
 	gatewayTLSCipherSuites = "gateway.istio.io/tls-cipher-suites"
+	gatewayTLSSigAlgs      = "gateway.istio.io/tls-signature-algorithms"
 )
 
 func sortConfigByCreationTime(configs []config.Config) {
@@ -2583,6 +2584,12 @@ func buildTLS(
 		ciphers := security.FilterCipherSuites(slices.Map(strings.Split(string(opts), ","), strings.TrimSpace))
 		if len(ciphers) > 0 {
 			out.CipherSuites = ciphers
+		}
+	}
+	if opts := tls.Options[gatewayTLSSigAlgs]; opts != "" {
+		algs := security.FilterSignatureAlgorithms(slices.Map(strings.Split(string(opts), ","), strings.TrimSpace))
+		if len(algs) > 0 {
+			out.SignatureAlgorithms = algs
 		}
 	}
 	return out, nil

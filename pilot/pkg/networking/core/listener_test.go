@@ -4316,6 +4316,22 @@ func TestApplyDownstreamTLSDefaults(t *testing.T) {
 			},
 		},
 		{
+			name: "SignatureAlgorithms are applied, invalid ones dropped",
+			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+				SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512", "bogus", "ecdsa_secp256r1_sha256"},
+			},
+			expected: &tls.TlsParameters{
+				SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512", "ecdsa_secp256r1_sha256"},
+			},
+		},
+		{
+			name: "only invalid SignatureAlgorithms leave params unset",
+			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+				SignatureAlgorithms: []string{"bogus"},
+			},
+			expected: nil,
+		},
+		{
 			name: "CipherSuites are applied",
 			tlsDefaults: &meshconfig.MeshConfig_TLSConfig{
 				CipherSuites: []string{"ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES128-GCM-SHA256"},
@@ -4342,11 +4358,120 @@ func TestApplyDownstreamTLSDefaults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := &tls.CommonTlsContext{}
-			applyDownstreamTLSDefaults(tt.tlsDefaults, ctx)
+			applyDownstreamTLSDefaults(tt.tlsDefaults, ctx, &model.IstioVersion{Major: 1, Minor: 33})
 
 			if diff := cmp.Diff(tt.expected, ctx.TlsParams, protocmp.Transform()); diff != "" {
 				t.Errorf("TlsParams mismatch (-want +got):\n%s", diff)
 			}
+		})
+	}
+}
+
+func TestSignatureAlgorithmsForProxy(t *testing.T) {
+	in := []string{"mldsa65", "ecdsa_secp256r1_sha256", "bogus", "mldsa87"}
+	cases := []struct {
+		name     string
+		in       []string
+		version  *model.IstioVersion
+		expected []string
+	}{
+		{
+			name:     "new proxy keeps ML-DSA",
+			in:       in,
+			version:  &model.IstioVersion{Major: 1, Minor: 31, Patch: 2},
+			expected: []string{"mldsa65", "ecdsa_secp256r1_sha256", "mldsa87"},
+		},
+		{
+			name:     "old proxy drops ML-DSA",
+			in:       in,
+			version:  &model.IstioVersion{Major: 1, Minor: 31, Patch: 1},
+			expected: []string{"ecdsa_secp256r1_sha256"},
+		},
+		{
+			name:     "nil version drops ML-DSA",
+			in:       in,
+			expected: []string{"ecdsa_secp256r1_sha256"},
+		},
+		{
+			// A proxy that reports no version parses to MaxIstioVersion and counts as the latest.
+			name:     "unparsed version keeps ML-DSA",
+			in:       in,
+			version:  model.ParseIstioVersion(""),
+			expected: []string{"mldsa65", "ecdsa_secp256r1_sha256", "mldsa87"},
+		},
+		{
+			name:     "only ML-DSA on old proxy is empty",
+			in:       []string{"mldsa44"},
+			version:  &model.IstioVersion{Major: 1, Minor: 30},
+			expected: []string{},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, signatureAlgorithmsForProxy(tt.in, tt.version), tt.expected)
+		})
+	}
+}
+
+func TestListenerTLSContextSignatureAlgorithms(t *testing.T) {
+	meshDefault := []string{"ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256"}
+	newProxy := &model.IstioVersion{Major: 1, Minor: 33}
+	oldProxy := &model.IstioVersion{Major: 1, Minor: 30}
+	cases := []struct {
+		name     string
+		mode     networking.ServerTLSSettings_TLSmode
+		server   []string
+		version  *model.IstioVersion
+		expected []string
+	}{
+		{
+			name:     "mesh default is used when the server has no list",
+			mode:     networking.ServerTLSSettings_SIMPLE,
+			version:  newProxy,
+			expected: meshDefault,
+		},
+		{
+			name:     "server list overrides the mesh default",
+			mode:     networking.ServerTLSSettings_MUTUAL,
+			server:   []string{"ecdsa_secp521r1_sha512", "rsa_pss_rsae_sha256"},
+			version:  newProxy,
+			expected: []string{"ecdsa_secp521r1_sha512", "rsa_pss_rsae_sha256"},
+		},
+		{
+			name:     "server list with only invalid names keeps the mesh default",
+			mode:     networking.ServerTLSSettings_OPTIONAL_MUTUAL,
+			server:   []string{"bogus", "ECDSA+SHA256"},
+			version:  newProxy,
+			expected: meshDefault,
+		},
+		{
+			name:     "server list with only ML-DSA on an old proxy keeps the mesh default",
+			mode:     networking.ServerTLSSettings_MUTUAL,
+			server:   []string{"mldsa65"},
+			version:  oldProxy,
+			expected: meshDefault,
+		},
+		{
+			name:     "ISTIO_MUTUAL ignores both lists",
+			mode:     networking.ServerTLSSettings_ISTIO_MUTUAL,
+			server:   []string{"ecdsa_secp521r1_sha512"},
+			version:  newProxy,
+			expected: nil,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			push := &model.PushContext{Mesh: &meshconfig.MeshConfig{
+				TlsDefaults: &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: meshDefault},
+			}}
+			proxy := &model.Proxy{IstioVersion: tt.version, Metadata: &model.NodeMetadata{}}
+			serverTLS := &networking.ServerTLSSettings{
+				Mode:                tt.mode,
+				CredentialName:      "cred",
+				SignatureAlgorithms: tt.server,
+			}
+			ctx := BuildListenerTLSContext(serverTLS, proxy, push, istionetworking.TransportProtocolTCP, false)
+			assert.Equal(t, ctx.CommonTlsContext.GetTlsParams().GetSignatureAlgorithms(), tt.expected)
 		})
 	}
 }
