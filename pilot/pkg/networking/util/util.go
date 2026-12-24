@@ -952,6 +952,7 @@ func shadowCopyPortTrafficPolicy(portTrafficPolicy *networking.TrafficPolicy_Por
 	ret.OutlierDetection = portTrafficPolicy.OutlierDetection
 	ret.Tls = portTrafficPolicy.Tls
 	ret.RetryBudget = portTrafficPolicy.RetryBudget
+	ret.AdmissionControl = portTrafficPolicy.AdmissionControl
 	return ret
 }
 

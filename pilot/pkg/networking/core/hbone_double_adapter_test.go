@@ -240,7 +240,7 @@ func TestHBONEDoubleAdapterPairing(t *testing.T) {
 							}
 							policy := util.MergeSubsetTrafficPolicy(tt.policy, nil, port)
 							destinationRule := model.ConvertConsolidatedDestRule(&dr, nil)
-							c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, subset, cg.PushContext().Mesh, policy, destinationRule)
+							c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, waypointVIPClusterKind(subset), "", cg.PushContext().Mesh, policy, destinationRule)
 						} else {
 							c = xdstest.ExtractClusters(cg.Clusters(proxy))[model.BuildSubsetKey(direction, subset, svc.Hostname, port.Port)]
 						}
