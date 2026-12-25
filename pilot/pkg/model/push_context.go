@@ -1584,6 +1584,8 @@ func (ps *PushContext) updateContext(
 	}
 
 	if servicesChanged {
+		// A service that lost an alias must be pushed too, and only the previous push still knows about it.
+		oldPushContext.markPreviousAliasTargets(pushReq.ConfigsUpdated)
 		// Services have changed. initialize service registry
 		ps.initServiceRegistry(env, pushReq.ConfigsUpdated)
 	} else {
@@ -1785,6 +1787,32 @@ func (ps *PushContext) addServiceAccounts(s *Service, accounts sets.String) {
 		hostname:  s.Hostname,
 		namespace: s.Attributes.Namespace,
 	}] = sets.SortedList(spiffe.ExpandWithTrustDomains(accounts, ps.Mesh.TrustDomainAliases))
+}
+
+// markPreviousAliasTargets adds the services that the updated aliases pointed to in this push context to configsUpdated.
+// resolveServiceAliases only finds the current target, so an alias that was deleted or now points elsewhere
+// would stay in the routes of its previous target.
+func (ps *PushContext) markPreviousAliasTargets(configsUpdated sets.Set[ConfigKey]) {
+	updatedAliases := sets.New[NamespacedHostname]()
+	for key := range configsUpdated {
+		if key.Kind != kind.ServiceEntry {
+			continue
+		}
+		s := ps.ServiceIndex.HostnameAndNamespace[host.Name(key.Name)][key.Namespace]
+		if s != nil && s.Resolution == Alias {
+			updatedAliases.Insert(NamespacedHostname{Hostname: s.Hostname, Namespace: key.Namespace})
+		}
+	}
+	if updatedAliases.IsEmpty() {
+		return
+	}
+	for hostname, byNamespace := range ps.ServiceIndex.HostnameAndNamespace {
+		for namespace, s := range byNamespace {
+			if slices.ContainsFunc(s.Attributes.Aliases, updatedAliases.Contains) {
+				configsUpdated.Insert(ConfigKey{Kind: kind.ServiceEntry, Name: hostname.String(), Namespace: namespace})
+			}
+		}
+	}
 }
 
 // resolveServiceAliases sets the Aliases attributes on all services. The incoming Service's will just have AliasFor set,
