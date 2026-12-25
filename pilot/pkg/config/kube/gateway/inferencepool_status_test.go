@@ -34,6 +34,7 @@ import (
 	"istio.io/istio/pilot/pkg/status"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/kube/krt"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/test"
 )
 
@@ -77,6 +78,43 @@ func TestInferencePoolStatusReconciliation(t *testing.T) {
 					Reason:  string(inferencev1.InferencePoolReasonAccepted),
 					Message: "Referenced by an HTTPRoute",
 				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should add the parent gateway of a listenerset to inferencepool status",
+			givens: []runtime.Object{
+				NewGateway("main-gateway", InNamespace(GatewayTestNS), WithGatewayClass("istio")),
+				NewListenerSet("team-listeners", AppTestNS, "main-gateway", GatewayTestNS),
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, "Accepted", "Accepted"),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				require.Len(t, status.Parents, 1, "Expected one parent reference")
+				assert.Equal(t, "Gateway", string(status.Parents[0].ParentRef.Kind))
+				assert.Equal(t, "main-gateway", string(status.Parents[0].ParentRef.Name))
+				assert.Equal(t, GatewayTestNS, string(status.Parents[0].ParentRef.Namespace))
+				assertConditionContains(t, status.Parents[0].Conditions, metav1.Condition{
+					Type:   string(inferencev1.InferencePoolConditionAccepted),
+					Status: metav1.ConditionTrue,
+					Reason: string(inferencev1.InferencePoolReasonAccepted),
+				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should not add a parentRef for a listenerset that does not exist",
+			givens: []runtime.Object{
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				assert.Empty(t, status.Parents, "ParentRefs should be empty")
 			},
 		},
 		{
@@ -581,6 +619,22 @@ func WithParentRefAndStatus(name, namespace, controllerName string) Option {
 	}
 }
 
+// WithListenerSetParent turns the parents of an HTTPRoute into references to ListenerSets.
+func WithListenerSetParent() Option {
+	return func(obj client.Object) {
+		hr, ok := obj.(*gatewayv1.HTTPRoute)
+		if !ok {
+			return
+		}
+		for i := range hr.Spec.ParentRefs {
+			hr.Spec.ParentRefs[i].Kind = ptr.Of(gatewayv1.Kind(gvk.ListenerSet.Kind))
+		}
+		for i := range hr.Status.Parents {
+			hr.Status.Parents[i].ParentRef.Kind = ptr.Of(gatewayv1.Kind(gvk.ListenerSet.Kind))
+		}
+	}
+}
+
 func WithRouteParentCondition(conditionType string, status metav1.ConditionStatus, reason, message string) Option {
 	return func(obj client.Object) {
 		hr, ok := obj.(*gatewayv1.HTTPRoute)
@@ -732,6 +786,25 @@ func NewGateway(name string, opts ...Option) *gatewayv1.Gateway {
 		opt(gw)
 	}
 	return gw
+}
+
+func NewListenerSet(name, namespace, gatewayName, gatewayNamespace string) *gatewayv1.ListenerSet {
+	return &gatewayv1.ListenerSet{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: gvk.ListenerSet.GroupVersion(),
+			Kind:       gvk.ListenerSet.Kind,
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayv1.ListenerSetSpec{
+			ParentRef: gatewayv1.ParentGatewayReference{
+				Name:      gatewayv1.ObjectName(gatewayName),
+				Namespace: ptr.Of(gatewayv1.Namespace(gatewayNamespace)),
+			},
+		},
+	}
 }
 
 func NewHTTPRoute(name string, opts ...Option) *gatewayv1.HTTPRoute {
