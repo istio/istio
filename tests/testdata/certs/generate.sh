@@ -168,6 +168,9 @@ openssl genrsa -out "${WD}/mountedcerts-client/key.pem" 2048
 openssl req -new -sha256 -key "${WD}/mountedcerts-client/key.pem" -out "${WD}/mountedcerts-client.csr" -subj "/CN=client.mounted-certs.svc.cluster.local" -config "${WD}/mountedcerts-client.conf"
 openssl x509 -req -in "${WD}/mountedcerts-client.csr" -CA "${WD}/pilot/root-cert.pem" -CAkey "${WD}/pilot/ca-key.pem" -CAcreateserial -out "${WD}/mountedcerts-client/cert-chain.pem" -days 100000 -extensions v3_req -extfile "${WD}/mountedcerts-client.conf"
 
+# generate a CRL with no revoked certificates
+openssl ca -gencrl -out "${WD}/empty.crl" -config "${WD}/crl.conf"
+
 # revoke one of the server certificates for CRL testing purpose
 openssl ca -config "${WD}/crl.conf" -revoke "${WD}/dns/cert-chain.pem"
 openssl ca -gencrl -out "${WD}/ca.crl" -config "${WD}/crl.conf"
