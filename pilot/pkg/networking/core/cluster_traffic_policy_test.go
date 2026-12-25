@@ -25,6 +25,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	lbcommon "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
 	proxyprotocol "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -511,6 +512,58 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 			MetricNamesForComputingUtilization: []string{"named_metrics.foo", "named_metrics.bar"},
 		})
 	})
+
+	outOfBandReporting := []struct {
+		name string
+		oob  *networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting
+		want *clientsidewrr.ClientSideWeightedRoundRobin
+	}{
+		{
+			// The period is left unset, so that Envoy applies its own default of 10s, which matches the
+			// one documented in the Istio API.
+			name: "defaults",
+			oob:  &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{},
+			want: &clientsidewrr.ClientSideWeightedRoundRobin{},
+		},
+		{
+			name: "reporting period",
+			oob: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+				ReportingPeriod: durationpb.New(30 * time.Second),
+			},
+			want: &clientsidewrr.ClientSideWeightedRoundRobin{
+				OobReportingPeriod: durationpb.New(30 * time.Second),
+			},
+		},
+		{
+			name: "port and authority",
+			oob: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+				Port:      9001,
+				Authority: "orca.example.com",
+			},
+			want: &clientsidewrr.ClientSideWeightedRoundRobin{
+				OobReportingConfig: &lbcommon.OrcaOobReportingConfig{
+					PortValue: 9001,
+					Authority: "orca.example.com",
+				},
+			},
+		},
+	}
+	for _, test := range outOfBandReporting {
+		t.Run("out-of-band reporting with "+test.name, func(t *testing.T) {
+			c := &cluster.Cluster{CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
+			lb := &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{OutOfBandReporting: test.oob},
+				},
+			}
+			applyLoadBalancer(nil, c, lb, &model.Port{Protocol: protocol.HTTP}, nil, nil, &meshconfig.MeshConfig{}, nil,
+				model.SidecarProxy, "", false, nil)
+
+			test.want.EnableOobLoadReport = &wrappers.BoolValue{Value: true}
+			test.want.ErrorUtilizationPenalty = &wrappers.FloatValue{Value: 0}
+			assert.Equal(t, unmarshalPolicy(t, c), test.want)
+		})
+	}
 
 	// Envoy rejects a cluster combining load_balancing_policy with any of the partial
 	// common_lb_config fields:

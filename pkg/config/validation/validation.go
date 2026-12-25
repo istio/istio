@@ -1361,6 +1361,26 @@ func validateLoadBalancer(settings *networking.LoadBalancerSettings, outlier *ne
 			scope.Warnf(warn)
 			errs = AppendValidation(errs, WrapWarning(errors.New(warn)))
 		}
+		if oob := bu.GetOutOfBandReporting(); oob != nil {
+			if p := oob.GetReportingPeriod(); p != nil {
+				if err := agent.ValidateDuration(p); err != nil {
+					errs = AppendValidation(errs, fmt.Errorf("outOfBandReporting.reportingPeriod: %v", err))
+				}
+			}
+			if p := oob.GetPort(); p != 0 {
+				if err := agent.ValidatePort(int(p)); err != nil {
+					errs = AppendValidation(errs, fmt.Errorf("outOfBandReporting.port: %v", err))
+				}
+			}
+			// The longest DNS name, a colon and the longest port. This matches the limit in the CRD.
+			if len(oob.GetAuthority()) > 259 {
+				errs = AppendValidation(errs, fmt.Errorf("outOfBandReporting.authority must not be longer than 259 characters"))
+			}
+			// Envoy rejects the whole cluster if the authority holds any of these.
+			if strings.ContainsAny(oob.GetAuthority(), "\x00\r\n") {
+				errs = AppendValidation(errs, fmt.Errorf("outOfBandReporting.authority must not contain NUL, CR or LF characters"))
+			}
+		}
 		for _, name := range bu.GetMetricNamesForComputingUtilization() {
 			if name == "" {
 				errs = AppendValidation(errs, fmt.Errorf("metricNamesForComputingUtilization entries must not be empty"))
