@@ -1049,6 +1049,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
@@ -1568,6 +1591,30 @@ spec:
                                         items:
                                           type: string
                                         type: array
+                                      outOfBandReporting:
+                                        description: If set, load reports are requested
+                                          from each endpoint over a separate long-lived
+                                          gRPC stream, so that weights do not depend
+                                          on the rate or the length of requests.
+                                        properties:
+                                          authority:
+                                            description: The `:authority` header sent
+                                              when requesting load reports.
+                                            maxLength: 259
+                                            type: string
+                                          port:
+                                            description: The port of each endpoint
+                                              that serves the load reports, for backends
+                                              that expose the ORCA service on a separate
+                                              port.
+                                            maximum: 65535
+                                            minimum: 1
+                                            type: integer
+                                          reportingPeriod:
+                                            description: How often to request a load
+                                              report from each endpoint.
+                                            type: string
+                                        type: object
                                       weightExpirationPeriod:
                                         description: If an endpoint stops reporting
                                           utilization metrics for this long, its reported
@@ -2299,6 +2346,29 @@ spec:
                             items:
                               type: string
                             type: array
+                          outOfBandReporting:
+                            description: If set, load reports are requested from each
+                              endpoint over a separate long-lived gRPC stream, so
+                              that weights do not depend on the rate or the length
+                              of requests.
+                            properties:
+                              authority:
+                                description: The `:authority` header sent when requesting
+                                  load reports.
+                                maxLength: 259
+                                type: string
+                              port:
+                                description: The port of each endpoint that serves
+                                  the load reports, for backends that expose the ORCA
+                                  service on a separate port.
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              reportingPeriod:
+                                description: How often to request a load report from
+                                  each endpoint.
+                                type: string
+                            type: object
                           weightExpirationPeriod:
                             description: If an endpoint stops reporting utilization
                               metrics for this long, its reported weight is discarded
@@ -2806,6 +2876,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
@@ -3678,6 +3771,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
@@ -4197,6 +4313,30 @@ spec:
                                         items:
                                           type: string
                                         type: array
+                                      outOfBandReporting:
+                                        description: If set, load reports are requested
+                                          from each endpoint over a separate long-lived
+                                          gRPC stream, so that weights do not depend
+                                          on the rate or the length of requests.
+                                        properties:
+                                          authority:
+                                            description: The `:authority` header sent
+                                              when requesting load reports.
+                                            maxLength: 259
+                                            type: string
+                                          port:
+                                            description: The port of each endpoint
+                                              that serves the load reports, for backends
+                                              that expose the ORCA service on a separate
+                                              port.
+                                            maximum: 65535
+                                            minimum: 1
+                                            type: integer
+                                          reportingPeriod:
+                                            description: How often to request a load
+                                              report from each endpoint.
+                                            type: string
+                                        type: object
                                       weightExpirationPeriod:
                                         description: If an endpoint stops reporting
                                           utilization metrics for this long, its reported
@@ -4928,6 +5068,29 @@ spec:
                             items:
                               type: string
                             type: array
+                          outOfBandReporting:
+                            description: If set, load reports are requested from each
+                              endpoint over a separate long-lived gRPC stream, so
+                              that weights do not depend on the rate or the length
+                              of requests.
+                            properties:
+                              authority:
+                                description: The `:authority` header sent when requesting
+                                  load reports.
+                                maxLength: 259
+                                type: string
+                              port:
+                                description: The port of each endpoint that serves
+                                  the load reports, for backends that expose the ORCA
+                                  service on a separate port.
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              reportingPeriod:
+                                description: How often to request a load report from
+                                  each endpoint.
+                                type: string
+                            type: object
                           weightExpirationPeriod:
                             description: If an endpoint stops reporting utilization
                               metrics for this long, its reported weight is discarded
@@ -5435,6 +5598,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
@@ -6307,6 +6493,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
@@ -6826,6 +7035,30 @@ spec:
                                         items:
                                           type: string
                                         type: array
+                                      outOfBandReporting:
+                                        description: If set, load reports are requested
+                                          from each endpoint over a separate long-lived
+                                          gRPC stream, so that weights do not depend
+                                          on the rate or the length of requests.
+                                        properties:
+                                          authority:
+                                            description: The `:authority` header sent
+                                              when requesting load reports.
+                                            maxLength: 259
+                                            type: string
+                                          port:
+                                            description: The port of each endpoint
+                                              that serves the load reports, for backends
+                                              that expose the ORCA service on a separate
+                                              port.
+                                            maximum: 65535
+                                            minimum: 1
+                                            type: integer
+                                          reportingPeriod:
+                                            description: How often to request a load
+                                              report from each endpoint.
+                                            type: string
+                                        type: object
                                       weightExpirationPeriod:
                                         description: If an endpoint stops reporting
                                           utilization metrics for this long, its reported
@@ -7557,6 +7790,29 @@ spec:
                             items:
                               type: string
                             type: array
+                          outOfBandReporting:
+                            description: If set, load reports are requested from each
+                              endpoint over a separate long-lived gRPC stream, so
+                              that weights do not depend on the rate or the length
+                              of requests.
+                            properties:
+                              authority:
+                                description: The `:authority` header sent when requesting
+                                  load reports.
+                                maxLength: 259
+                                type: string
+                              port:
+                                description: The port of each endpoint that serves
+                                  the load reports, for backends that expose the ORCA
+                                  service on a separate port.
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              reportingPeriod:
+                                description: How often to request a load report from
+                                  each endpoint.
+                                type: string
+                            type: object
                           weightExpirationPeriod:
                             description: If an endpoint stops reporting utilization
                               metrics for this long, its reported weight is discarded
@@ -8064,6 +8320,29 @@ spec:
                                   items:
                                     type: string
                                   type: array
+                                outOfBandReporting:
+                                  description: If set, load reports are requested
+                                    from each endpoint over a separate long-lived
+                                    gRPC stream, so that weights do not depend on
+                                    the rate or the length of requests.
+                                  properties:
+                                    authority:
+                                      description: The `:authority` header sent when
+                                        requesting load reports.
+                                      maxLength: 259
+                                      type: string
+                                    port:
+                                      description: The port of each endpoint that
+                                        serves the load reports, for backends that
+                                        expose the ORCA service on a separate port.
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    reportingPeriod:
+                                      description: How often to request a load report
+                                        from each endpoint.
+                                      type: string
+                                  type: object
                                 weightExpirationPeriod:
                                   description: If an endpoint stops reporting utilization
                                     metrics for this long, its reported weight is
