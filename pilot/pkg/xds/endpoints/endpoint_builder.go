@@ -102,7 +102,7 @@ func NewEndpointBuilder(clusterName string, proxy *model.Proxy, push *model.Push
 	svc := push.ServiceForHostname(proxy, hostname)
 	var dr *model.ConsolidatedDestRule
 	if svc != nil {
-		dr = proxy.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, proxy, svc.Hostname)
+		dr = DestinationRuleForCluster(proxy, dir, svc.Hostname)
 	}
 
 	return *NewCDSEndpointBuilder(
@@ -110,6 +110,19 @@ func NewEndpointBuilder(clusterName string, proxy *model.Proxy, push *model.Push
 		dir, subsetName, hostname, port,
 		svc, dr,
 	)
+}
+
+// DestinationRuleForCluster returns the DestinationRule whose policy CDS applies to the cluster.
+// Waypoint inbound-vip clusters resolve the rule as inbound, which ignores workload selectors.
+func DestinationRuleForCluster(proxy *model.Proxy, dir model.TrafficDirection, hostname host.Name) *model.ConsolidatedDestRule {
+	if dir == model.TrafficDirectionInboundVIP {
+		if proxy.IsAmbientEastWestGateway() {
+			// East-west gateways build inbound-vip clusters without a DestinationRule.
+			return nil
+		}
+		return proxy.SidecarScope.DestinationRule(model.TrafficDirectionInbound, proxy, hostname)
+	}
+	return proxy.SidecarScope.DestinationRule(model.TrafficDirectionOutbound, proxy, hostname)
 }
 
 // NewCDSEndpointBuilder allows setting some fields directly when we already
