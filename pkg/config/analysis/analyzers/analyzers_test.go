@@ -230,6 +230,9 @@ var testGrid = []testCase{
 			{msg.ReferencedResourceNotFound, "Gateway defaultgateway-bogusCredentialName"},
 			{msg.ReferencedResourceNotFound, "Gateway customgateway-wrongnamespace"},
 			{msg.ReferencedResourceNotFound, "Gateway bogusgateway"},
+			{msg.ReferencedResourceNotFound, "Gateway k8sgw-wrong-uri-namespace"},
+			{msg.ReferencedResourceNotFound, "Gateway k8sgw-malformed-uri"},
+			{msg.InvalidGatewayCredential, "Gateway gateway-ns/k8sgw-invalid-uri"},
 		},
 	},
 	{
@@ -1301,6 +1304,32 @@ func TestAnalyzersHaveDescription(t *testing.T) {
 	for _, a := range All() {
 		g.Expect(a.Metadata().Description).ToNot(Equal(""))
 	}
+}
+
+// A kubernetes-gateway:// credential should report the Gateway's own namespace, not the selected Pod or Secret namespace.
+func TestGatewaySecretURIGatewayNamespace(t *testing.T) {
+	g := NewWithT(t)
+	tc := testCase{
+		name:       "gatewaySecretURIGatewayNamespace",
+		inputFiles: []string{"testdata/gateway-secrets.yaml"},
+		analyzer:   &gateway.SecretAnalyzer{},
+	}
+	sa, err := setupAnalyzerForCase(tc, nil)
+	g.Expect(err).ToNot(HaveOccurred())
+	result, err := runAnalyzer(sa)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	found := false
+	for _, m := range result.Messages {
+		if m.Type != msg.InvalidGatewayCredential {
+			continue
+		}
+		found = true
+		g.Expect(m.String()).To(ContainSubstring("Gateway k8sgw-invalid-uri in namespace gateway-ns"))
+		g.Expect(m.String()).ToNot(ContainSubstring("istio-system"))
+		g.Expect(m.String()).ToNot(ContainSubstring("secret-ns"))
+	}
+	g.Expect(found).To(BeTrue())
 }
 
 func setupAnalyzerForCase(tc testCase, cr local.CollectionReporterFn) (*local.IstiodAnalyzer, error) {
