@@ -50,6 +50,7 @@ const (
 	EnableAmbientDetectionRetry       = "enable-ambient-detection-retry"
 
 	NativeNftables = "native-nftables"
+	KubeletCgroup  = "kubelet-cgroup"
 
 	// Repair
 	RepairEnabled            = "repair-enabled"
@@ -87,6 +88,7 @@ const (
 	ReadinessPort                      = "8000"
 	ServiceAccountPath                 = "/var/run/secrets/kubernetes.io/serviceaccount"
 	SelfNetNSPath                      = "/proc/self/ns/net"
+	SelfCgroupNSPath                   = "/proc/self/ns/cgroup"
 	DefaultIstioOwnedCNIConfigFilename = "02-istio-cni.conflist"
 	IstioOwnedPreviousConfigFilename   = ".istio-owned-previous"
 )
