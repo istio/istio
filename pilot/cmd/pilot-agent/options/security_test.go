@@ -16,9 +16,13 @@ package options
 
 import (
 	"os"
+	"strings"
 	"testing"
 
+	meshconfig "istio.io/api/mesh/v1alpha1"
+	common_features "istio.io/istio/pkg/features"
 	"istio.io/istio/pkg/security"
+	"istio.io/istio/pkg/test"
 )
 
 func TestCheckGkeWorkloadCertificate(t *testing.T) {
@@ -133,6 +137,86 @@ func TestExtractCAHeadersFromEnv(t *testing.T) {
 				if o.CAHeaders[k] != v {
 					t.Errorf("expected CA header %s to be %s, got %s", k, v, o.CAHeaders[k])
 				}
+			}
+		})
+	}
+}
+
+func TestNewSecurityOptionsWorkloadKeyAlgorithm(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "invalid", value: "DSA_1024", wantErr: true},
+		{name: "valid", value: "ML_DSA_65"},
+		{name: "empty", value: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := workloadKeyAlgorithmEnv
+			workloadKeyAlgorithmEnv = tt.value
+			t.Cleanup(func() { workloadKeyAlgorithmEnv = orig })
+
+			o, err := NewSecurityOptions(&meshconfig.ProxyConfig{DiscoveryAddress: "istiod:15012"}, 0, "")
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "ML_DSA_65") {
+					t.Fatalf("want error listing valid values, got %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if o.WorkloadKeyAlgorithm != tt.value {
+				t.Fatalf("WorkloadKeyAlgorithm = %q, want %q", o.WorkloadKeyAlgorithm, tt.value)
+			}
+		})
+	}
+}
+
+func TestNewSecurityOptionsWorkloadKeyAlgorithmRejects(t *testing.T) {
+	cryptomb := &meshconfig.PrivateKeyProvider{
+		Provider: &meshconfig.PrivateKeyProvider_Cryptomb{Cryptomb: &meshconfig.PrivateKeyProvider_CryptoMb{}},
+	}
+
+	tests := []struct {
+		name     string
+		value    string
+		policy   string
+		provider *meshconfig.PrivateKeyProvider
+		wantErr  string
+	}{
+		{name: "mldsa fips-140-2", value: "ML_DSA_65", policy: common_features.FIPS_140_2, wantErr: "TLS 1.3"},
+		{name: "mldsa fips-140-3", value: "ML_DSA_44", policy: common_features.FIPS_140_3, wantErr: "TLS 1.3"},
+		{name: "mldsa private key provider", value: "ML_DSA_87", provider: cryptomb, wantErr: "private key provider"},
+		{name: "ecdsa fips-140-2", value: "ECDSA_P256", policy: common_features.FIPS_140_2},
+		{name: "rsa private key provider", value: "RSA_2048", provider: cryptomb},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := workloadKeyAlgorithmEnv
+			workloadKeyAlgorithmEnv = tt.value
+			t.Cleanup(func() { workloadKeyAlgorithmEnv = orig })
+			test.SetForTest(t, &common_features.CompliancePolicy, tt.policy)
+
+			pc := &meshconfig.ProxyConfig{DiscoveryAddress: "istiod:15012", PrivateKeyProvider: tt.provider}
+			_, err := NewSecurityOptions(pc, 0, "")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
 			}
 		})
 	}
