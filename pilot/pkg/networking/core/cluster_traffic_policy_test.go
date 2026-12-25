@@ -25,6 +25,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	lbcommon "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
 	proxyprotocol "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -479,10 +480,15 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 		}
 		return got
 	}
+	apply := func(c *cluster.Cluster, bu *networking.LoadBalancerSettings_BackendUtilizationLB) {
+		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings{
+			LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{BackendUtilization: bu},
+		})
+	}
 
 	t.Run("empty config only sets the error utilization penalty", func(t *testing.T) {
 		c := &cluster.Cluster{CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
-		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
+		apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
 
 		// Envoy defaults the penalty to 1.0 while the Istio API defaults it to 0, so it is always
 		// set explicitly. Every other field is left unset so Envoy applies its own defaults, which
@@ -495,7 +501,7 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 
 	t.Run("all fields are translated", func(t *testing.T) {
 		c := &cluster.Cluster{CommonLbConfig: &cluster.Cluster_CommonLbConfig{}}
-		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{
+		apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{
 			WeightStabilizationPeriod:          durationpb.New(20 * time.Second),
 			WeightExpirationPeriod:             durationpb.New(5 * time.Minute),
 			WeightUpdatePeriod:                 durationpb.New(500 * time.Millisecond),
@@ -540,7 +546,7 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 	for name, common := range conflicting {
 		t.Run("clears conflicting "+name, func(t *testing.T) {
 			c := &cluster.Cluster{CommonLbConfig: common}
-			applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
+			apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
 
 			assert.Equal(t, c.CommonLbConfig.GetLocalityConfigSpecifier(), nil)
 			assert.Equal(t, c.CommonLbConfig.GetConsistentHashingLbConfig(), nil)
@@ -555,7 +561,7 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 				RingHashLbConfig: &cluster.Cluster_RingHashLbConfig{},
 			},
 		}
-		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
+		apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
 
 		assert.Equal(t, c.LbConfig, nil)
 	})
@@ -567,7 +573,7 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 				HealthyPanicThreshold: &xdstype.Percent{Value: 0},
 			},
 		}
-		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
+		apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
 
 		if c.CommonLbConfig.GetHealthyPanicThreshold() == nil {
 			t.Error("expected HealthyPanicThreshold to be preserved")
@@ -576,10 +582,55 @@ func TestApplyBackendUtilizationLoadBalancer(t *testing.T) {
 
 	t.Run("nil CommonLbConfig is safe", func(t *testing.T) {
 		c := &cluster.Cluster{}
-		applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
+		apply(c, &networking.LoadBalancerSettings_BackendUtilizationLB{})
 
 		assert.Equal(t, unmarshalPolicy(t, c).GetErrorUtilizationPenalty(), &wrappers.FloatValue{Value: 0})
 	})
+
+	warmups := []struct {
+		name   string
+		warmup *networking.WarmupConfiguration
+		want   *lbcommon.SlowStartConfig
+	}{
+		{
+			name: "warmup",
+			warmup: &networking.WarmupConfiguration{
+				Duration:       durationpb.New(30 * time.Second),
+				MinimumPercent: &wrappers.DoubleValue{Value: 20},
+				Aggression:     &wrappers.DoubleValue{Value: 1.5},
+			},
+			want: &lbcommon.SlowStartConfig{
+				SlowStartWindow:  durationpb.New(30 * time.Second),
+				MinWeightPercent: &xdstype.Percent{Value: 20},
+				Aggression:       &core.RuntimeDouble{DefaultValue: 1.5, RuntimeKey: "("},
+			},
+		},
+		{
+			name:   "warmup with defaults",
+			warmup: &networking.WarmupConfiguration{Duration: durationpb.New(30 * time.Second)},
+			want: &lbcommon.SlowStartConfig{
+				SlowStartWindow:  durationpb.New(30 * time.Second),
+				MinWeightPercent: &xdstype.Percent{Value: 10},
+				Aggression:       &core.RuntimeDouble{DefaultValue: 1, RuntimeKey: "("},
+			},
+		},
+	}
+	for _, test := range warmups {
+		t.Run(test.name+" is translated", func(t *testing.T) {
+			c := &cluster.Cluster{}
+			applyBackendUtilizationLoadBalancer(c, &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{},
+				},
+				Warmup: test.warmup,
+			})
+
+			assert.Equal(t, unmarshalPolicy(t, c), &clientsidewrr.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: &wrappers.FloatValue{Value: 0},
+				SlowStartConfig:         test.want,
+			})
+		})
+	}
 
 	t.Run("applied through applyLoadBalancer", func(t *testing.T) {
 		c := &cluster.Cluster{
