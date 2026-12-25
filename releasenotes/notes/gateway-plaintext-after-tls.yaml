@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 58700
+releaseNotes:
+- |
+  **Fixed** an issue where a plaintext Gateway server could be added to a port and bind already used by TLS servers, causing subsequent compatible TLS servers to be skipped. Conflicting plaintext servers are now rejected before changing the merged gateway state.
