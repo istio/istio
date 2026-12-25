@@ -67,7 +67,10 @@ func (d *Debouncer[T]) Run(ch chan T, stopCh <-chan struct{}, debounceMinInterva
 		case <-freeCh:
 			free = true
 			pushWorker()
-		case r := <-ch:
+		case r, ok := <-ch:
+			if !ok {
+				return
+			}
 
 			lastConfigUpdateTime = time.Now()
 			if debouncedEvents == 0 {
