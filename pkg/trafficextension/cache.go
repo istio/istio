@@ -18,17 +18,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -40,16 +44,16 @@ const (
 	sha256SchemePrefix = "sha256:"
 )
 
-// Cache models a Wasm module cache.
+// Cache stores downloaded Wasm and DynamicModule binaries.
 type Cache interface {
 	Get(url string, opts GetOptions) (string, error)
 	Cleanup()
 }
 
-// LocalFileCache for downloaded Wasm modules. Currently it stores the Wasm module as local file.
+// LocalFileCache stores downloaded Wasm and DynamicModule binaries as local files.
 type LocalFileCache struct {
-	// Map from Wasm module checksum to cache entry.
-	modules map[moduleKey]*cacheEntry
+	wasmModules    map[moduleKey]*cacheEntry
+	dynamicModules map[moduleKey]*cacheEntry
 	// Map from tagged URL to checksum
 	checksums map[string]*checksumEntry
 	// http fetcher fetches Wasm module with HTTP get.
@@ -85,7 +89,8 @@ type moduleKey struct {
 
 type cacheKey struct {
 	moduleKey
-	downloadURL string
+	dynamicModule bool
+	downloadURL   string
 	// Resource name of WasmPlugin resource. This should be a fully-qualified name.
 	resourceName string
 	// Resource version of WasmPlugin resource. Even though PullPolicy is Always,
@@ -137,18 +142,19 @@ func (o cacheOptions) allowInsecure(host string) bool {
 	return o.allowAllInsecureRegistries || o.InsecureRegistries.Contains(host)
 }
 
-// NewLocalFileCache create a new Wasm module cache which downloads and stores Wasm module files locally.
+// NewLocalFileCache creates a cache that downloads and stores extension binaries locally.
 func NewLocalFileCache(dir string, options Options) *LocalFileCache {
 	trafficextensionLog.Debugf("LocalFileCache is created with the option\n%#v", options)
 
 	cacheOptions := cacheOptions{Options: options}
 	cache := &LocalFileCache{
-		httpFetcher:  NewHTTPFetcher(options.HTTPRequestTimeout, options.HTTPRequestMaxRetries),
-		modules:      make(map[moduleKey]*cacheEntry),
-		checksums:    make(map[string]*checksumEntry),
-		dir:          dir,
-		cacheOptions: cacheOptions.sanitize(),
-		stopChan:     make(chan struct{}),
+		httpFetcher:    NewHTTPFetcher(options.HTTPRequestTimeout, options.HTTPRequestMaxRetries),
+		wasmModules:    make(map[moduleKey]*cacheEntry),
+		dynamicModules: make(map[moduleKey]*cacheEntry),
+		checksums:      make(map[string]*checksumEntry),
+		dir:            dir,
+		cacheOptions:   cacheOptions.sanitize(),
+		stopChan:       make(chan struct{}),
 	}
 
 	go func() {
@@ -181,21 +187,22 @@ func shouldIgnoreResourceVersion(pullPolicy PullPolicy, u *url.URL) bool {
 	}
 }
 
-func getModulePath(baseDir string, mkey moduleKey) (string, error) {
-	sha := sha256.Sum256([]byte(mkey.name))
+func getModulePath(baseDir string, key cacheKey) (string, error) {
+	sha := sha256.Sum256([]byte(key.name))
 	hashedName := hex.EncodeToString(sha[:])
 	moduleDir := filepath.Join(baseDir, hashedName)
 	if err := os.Mkdir(moduleDir, 0o755); err != nil && !os.IsExist(err) {
 		return "", err
 	}
-	return filepath.Join(moduleDir, fmt.Sprintf("%s.wasm", mkey.checksum)), nil
+	return filepath.Join(moduleDir, fmt.Sprintf("%s%s", key.checksum, moduleSuffix(key.dynamicModule))), nil
 }
 
-// Get returns path the local Wasm module file.
+// Get returns the path to the local extension binary.
 func (c *LocalFileCache) Get(downloadURL string, opts GetOptions) (string, error) {
-	// Construct Wasm cache key with downloading URL and provided checksum of the module.
+	// Construct extension cache key with downloading URL and provided checksum of the module.
 	key := cacheKey{
-		downloadURL: downloadURL,
+		downloadURL:   downloadURL,
+		dynamicModule: opts.DynamicModule,
 		moduleKey: moduleKey{
 			name:     moduleNameFromURL(downloadURL),
 			checksum: opts.Checksum,
@@ -215,7 +222,7 @@ func (c *LocalFileCache) Get(downloadURL string, opts GetOptions) (string, error
 func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry, error) {
 	u, err := url.Parse(key.downloadURL)
 	if err != nil {
-		return nil, fmt.Errorf("fail to parse Wasm module fetch url: %s, error: %v", key.downloadURL, err)
+		return nil, fmt.Errorf("fail to parse %s module fetch url: %s, error: %v", moduleKind(opts.DynamicModule), key.downloadURL, err)
 	}
 
 	// First check if the cache entry is already downloaded and policy does not require to pull always.
@@ -234,10 +241,10 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 	defer cancel()
 	switch u.Scheme {
 	case "http", "https":
-		// Download the Wasm module with http fetcher.
-		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure)
+		// Download the module with http fetcher.
+		b, err = c.httpFetcher.Fetch(ctx, key.downloadURL, insecure, maxBinarySize(opts.DynamicModule), opts.DynamicModule)
 		if err != nil {
-			incRemoteFetch(wasmExtensionType, downloadFailure)
+			incRemoteFetch(extensionTypeForModule(opts.DynamicModule), downloadFailure)
 			return nil, err
 		}
 
@@ -246,7 +253,8 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		dChecksum = hex.EncodeToString(sha[:])
 	case "oci":
 		imgFetcherOps := ImageFetcherOption{
-			Insecure: insecure,
+			Insecure:      insecure,
+			DynamicModule: opts.DynamicModule,
 		}
 		if opts.PullSecret != nil {
 			imgFetcherOps.PullSecret = opts.PullSecret
@@ -255,11 +263,11 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		fetcher := NewImageFetcher(ctx, imgFetcherOps)
 		binaryFetcher, dChecksum, err = fetcher.PrepareFetch(u.Host + u.Path)
 		if err != nil {
-			incRemoteFetch(wasmExtensionType, manifestFailure)
-			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
+			incRemoteFetch(extensionTypeForModule(opts.DynamicModule), manifestFailure)
+			return nil, fmt.Errorf("could not fetch %s OCI image: %v", moduleKind(opts.DynamicModule), err)
 		}
 	default:
-		return nil, fmt.Errorf("unsupported Wasm module downloading URL scheme: %v", u.Scheme)
+		return nil, fmt.Errorf("unsupported %s module downloading URL scheme: %v", moduleKind(opts.DynamicModule), u.Scheme)
 	}
 
 	if key.checksum == "" {
@@ -269,24 +277,27 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 			return ce, nil
 		}
 	} else if dChecksum != key.checksum {
-		incRemoteFetch(wasmExtensionType, checksumMismatch)
+		incRemoteFetch(extensionTypeForModule(opts.DynamicModule), checksumMismatch)
 		return nil, fmt.Errorf("module downloaded from %v has checksum %v, which does not match: %v", key.downloadURL, dChecksum, key.checksum)
 	}
 
 	if binaryFetcher != nil {
 		b, err = binaryFetcher()
 		if err != nil {
-			incRemoteFetch(wasmExtensionType, downloadFailure)
-			return nil, fmt.Errorf("could not fetch Wasm binary: %v", err)
+			incRemoteFetch(extensionTypeForModule(opts.DynamicModule), downloadFailure)
+			return nil, fmt.Errorf("could not fetch %s binary: %v", moduleKind(opts.DynamicModule), err)
 		}
 	}
 
-	if !isValidWasmBinary(b) {
-		incRemoteFetch(wasmExtensionType, fetchFailure)
+	if !isValidModule(opts.DynamicModule, b) {
+		incRemoteFetch(extensionTypeForModule(opts.DynamicModule), fetchFailure)
+		if opts.DynamicModule {
+			return nil, fmt.Errorf("fetched DynamicModule binary from %s is not a shared library for linux/%s", key.downloadURL, runtime.GOARCH)
+		}
 		return nil, fmt.Errorf("fetched Wasm binary from %s is invalid", key.downloadURL)
 	}
 
-	incRemoteFetch(wasmExtensionType, fetchSuccess)
+	incRemoteFetch(extensionTypeForModule(opts.DynamicModule), fetchSuccess)
 
 	key.checksum = dChecksum
 	return c.addEntry(key, b)
@@ -301,16 +312,23 @@ func (c *LocalFileCache) updateChecksum(key cacheKey) bool {
 	// If OCI URL having a tag or just http/https URL, we need to update checksum.
 	needChecksumUpdate := !strings.HasPrefix(key.downloadURL, ociURLPrefix) || !strings.Contains(key.downloadURL, "@")
 	if needChecksumUpdate {
-		ce := c.checksums[key.downloadURL]
+		ce := c.checksums[key.checksumURL()]
 		if ce == nil {
 			ce = new(checksumEntry)
 			ce.resourceVersionByResource = make(map[string]string)
-			c.checksums[key.downloadURL] = ce
+			c.checksums[key.checksumURL()] = ce
 		}
 		ce.checksum = key.checksum
 		ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
 	}
 	return needChecksumUpdate
+}
+
+func (c *LocalFileCache) modulesForType(dynamicModule bool) map[moduleKey]*cacheEntry {
+	if dynamicModule {
+		return c.dynamicModules
+	}
+	return c.wasmModules
 }
 
 // addEntry adds a wasmModule to cache with cacheKey, writes the module to the local file system,
@@ -321,16 +339,17 @@ func (c *LocalFileCache) addEntry(key cacheKey, wasmModule []byte) (*cacheEntry,
 	needChecksumUpdate := c.updateChecksum(key)
 
 	// Check if the module has already been added. If so, avoid writing the file again.
-	if ce, ok := c.modules[key.moduleKey]; ok {
+	modules := c.modulesForType(key.dynamicModule)
+	if ce, ok := modules[key.moduleKey]; ok {
 		// Update last touched time.
 		ce.last = time.Now()
 		if needChecksumUpdate {
-			ce.referencingURLs.Insert(key.downloadURL)
+			ce.referencingURLs.Insert(key.checksumURL())
 		}
 		return ce, nil
 	}
 
-	modulePath, err := getModulePath(c.dir, key.moduleKey)
+	modulePath, err := getModulePath(c.dir, key)
 	if err != nil {
 		return nil, err
 	}
@@ -345,10 +364,10 @@ func (c *LocalFileCache) addEntry(key cacheKey, wasmModule []byte) (*cacheEntry,
 		referencingURLs: sets.New[string](),
 	}
 	if needChecksumUpdate {
-		ce.referencingURLs.Insert(key.downloadURL)
+		ce.referencingURLs.Insert(key.checksumURL())
 	}
-	c.modules[key.moduleKey] = &ce
-	recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
+	modules[key.moduleKey] = &ce
+	c.recordCacheEntriesByType()
 	return &ce, nil
 }
 
@@ -359,7 +378,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 	c.mux.Lock()
 	defer func() {
 		c.mux.Unlock()
-		incCacheLookup(wasmExtensionType, cacheHit)
+		incCacheLookup(extensionTypeForModule(key.dynamicModule), cacheHit)
 	}()
 
 	if len(key.checksum) == 0 && strings.HasPrefix(key.downloadURL, ociURLPrefix) {
@@ -376,7 +395,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 	if len(key.checksum) == 0 {
 		// If no checksum, try the checksum cache.
 		// If the image was pulled before, there should be a checksum of the most recently pulled image.
-		if ce, found := c.checksums[key.downloadURL]; found {
+		if ce, found := c.checksums[key.checksumURL()]; found {
 			if ignoreResourceVersion || key.resourceVersion == ce.resourceVersionByResource[key.resourceName] {
 				// Update checksum
 				key.checksum = ce.checksum
@@ -386,7 +405,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 		}
 	}
 
-	if ce, ok := c.modules[key.moduleKey]; ok {
+	if ce, ok := c.modulesForType(key.dynamicModule)[key.moduleKey]; ok {
 		// Update last touched time.
 		ce.last = time.Now()
 		cacheHit = true
@@ -396,7 +415,7 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 	return nil, key.checksum
 }
 
-// Purge periodically clean up the stale Wasm modules local file and the cache map.
+// purge periodically removes expired modules from disk and the cache.
 func (c *LocalFileCache) purge() {
 	ticker := time.NewTicker(c.PurgeInterval)
 	defer ticker.Stop()
@@ -404,22 +423,9 @@ func (c *LocalFileCache) purge() {
 		select {
 		case <-ticker.C:
 			c.mux.Lock()
-			for k, m := range c.modules {
-				if !m.expired(c.ModuleExpiry) {
-					continue
-				}
-				// The module has not be touched for expiry duration, delete it from the map as well as the local dir.
-				if err := os.Remove(m.modulePath); err != nil {
-					trafficextensionLog.Errorf("failed to purge Wasm module %v: %v", m.modulePath, err)
-				} else {
-					for downloadURL := range m.referencingURLs {
-						delete(c.checksums, downloadURL)
-					}
-					delete(c.modules, k)
-					trafficextensionLog.Debugf("successfully removed stale Wasm module %v", m.modulePath)
-				}
-			}
-			recordCacheEntries(wasmExtensionType, float64(len(c.modules)))
+			c.purgeExpiredModules(c.wasmModules, "Wasm")
+			c.purgeExpiredModules(c.dynamicModules, "DynamicModule")
+			c.recordCacheEntriesByType()
 			c.mux.Unlock()
 		case <-c.stopChan:
 			// Currently this will only happen in test.
@@ -428,7 +434,25 @@ func (c *LocalFileCache) purge() {
 	}
 }
 
-// Expired returns true if the module has not been touched for Wasm module Expiry.
+// purgeExpiredModules removes expired entries while the caller holds c.mux.
+func (c *LocalFileCache) purgeExpiredModules(modules map[moduleKey]*cacheEntry, kind string) {
+	for key, entry := range modules {
+		if !entry.expired(c.ModuleExpiry) {
+			continue
+		}
+		if err := os.Remove(entry.modulePath); err != nil {
+			trafficextensionLog.Errorf("failed to purge %s module %v: %v", kind, entry.modulePath, err)
+			continue
+		}
+		for downloadURL := range entry.referencingURLs {
+			delete(c.checksums, downloadURL)
+		}
+		delete(modules, key)
+		trafficextensionLog.Debugf("successfully removed stale %s module %v", kind, entry.modulePath)
+	}
+}
+
+// Expired returns true if the module has not been touched for ModuleExpiry.
 func (ce *cacheEntry) expired(expiry time.Duration) bool {
 	now := time.Now()
 	return now.Sub(ce.last) > expiry
@@ -439,4 +463,81 @@ var wasmMagicNumber = []byte{0x00, 0x61, 0x73, 0x6d}
 func isValidWasmBinary(in []byte) bool {
 	// Wasm file header is 8 bytes (magic number + version).
 	return len(in) >= 8 && bytes.Equal(in[:4], wasmMagicNumber)
+}
+
+// isValidModule checks b against the binary format of the extension type.
+func isValidModule(dynamic bool, b []byte) bool {
+	if dynamic {
+		return isValidDynamicModule(b)
+	}
+	return isValidWasmBinary(b)
+}
+
+// maxBinarySize returns the configured size limit for the extension type.
+func maxBinarySize(dynamic bool) int64 {
+	if dynamic {
+		return features.MaxDynamicModuleBinarySizeBytes
+	}
+	return features.MaxWasmBinarySizeBytes
+}
+
+// moduleKind names the extension type in logs and errors.
+func moduleKind(dynamic bool) string {
+	if dynamic {
+		return "DynamicModule"
+	}
+	return "Wasm"
+}
+
+func moduleSuffix(dynamic bool) string {
+	if dynamic {
+		return ".so"
+	}
+	return ".wasm"
+}
+
+func (key cacheKey) checksumURL() string {
+	if key.dynamicModule {
+		return key.downloadURL + "#istio-dynamic-module"
+	}
+	return key.downloadURL
+}
+
+// dynamicModuleMachines maps runtime.GOARCH to the ELF machine type a dynamic module must match.
+var dynamicModuleMachines = map[string]elf.Machine{
+	"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64, "arm": elf.EM_ARM,
+	"ppc64le": elf.EM_PPC64, "s390x": elf.EM_S390, "riscv64": elf.EM_RISCV,
+}
+
+// Check the fixed ELF header only. Parsing ELF sections can decompress metadata
+// unrelated to platform validation.
+func isValidDynamicModule(b []byte) bool {
+	machine, ok := dynamicModuleMachines[runtime.GOARCH]
+	class := elf.ELFCLASS64
+	headerSize := binary.Size(elf.Header64{})
+	if runtime.GOARCH == "arm" {
+		class = elf.ELFCLASS32
+		headerSize = binary.Size(elf.Header32{})
+	}
+	data := elf.ELFDATA2LSB
+	if runtime.GOARCH == "s390x" {
+		data = elf.ELFDATA2MSB
+	}
+	if !ok || len(b) < headerSize || string(b[:len(elf.ELFMAG)]) != elf.ELFMAG {
+		return false
+	}
+	if elf.Class(b[elf.EI_CLASS]) != class || elf.Data(b[elf.EI_DATA]) != data || elf.Version(b[elf.EI_VERSION]) != elf.EV_CURRENT {
+		return false
+	}
+	// Both ELF classes place e_type, e_machine and e_version immediately after e_ident.
+	fields := b[elf.EI_NIDENT:]
+	return elf.Type(binary.NativeEndian.Uint16(fields)) == elf.ET_DYN &&
+		elf.Machine(binary.NativeEndian.Uint16(fields[2:])) == machine &&
+		binary.NativeEndian.Uint32(fields[4:]) == uint32(elf.EV_CURRENT)
+}
+
+// recordCacheEntriesByType records separate counts for each extension type. The caller holds c.mux.
+func (c *LocalFileCache) recordCacheEntriesByType() {
+	recordCacheEntries(wasmExtensionType, float64(len(c.wasmModules)))
+	recordCacheEntries(dynamicModuleExtensionType, float64(len(c.dynamicModules)))
 }

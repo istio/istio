@@ -9455,3 +9455,40 @@ func TestValidateAuthorizationPolicyMixedHTTPRouteTargetRefs(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDynamicModule(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		url, sha        string
+		pluginName      string
+		imagePullSecret string
+		valid           bool
+	}{
+		{name: "oci", url: "oci://registry/module:v1", valid: true},
+		{name: "oci with port", url: "oci://registry:5000/module:v1", valid: true},
+		{name: "no scheme", url: "127.0.0.1:5000/module:v1", valid: true},
+		{name: "file", url: "file:///lib/module.so", valid: true},
+		{name: "https", url: "https://registry/module.so", valid: true},
+		{name: "empty url", url: "", valid: false},
+		{name: "unsupported scheme", url: "ftp://registry/module.so", valid: false},
+		{name: "invalid sha", url: "oci://registry/module:v1", sha: "invalid", valid: false},
+		{name: "pluginName at limit", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 256), valid: true},
+		{name: "pluginName too long", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 257), valid: false},
+		{name: "imagePullSecret at limit", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 253), valid: true},
+		{name: "imagePullSecret too long", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 254), valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{
+				DynamicModule: &extensions.DynamicModuleConfig{
+					Url:             tc.url,
+					Sha256:          tc.sha,
+					PluginName:      tc.pluginName,
+					ImagePullSecret: tc.imagePullSecret,
+				},
+			}}})
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+		})
+	}
+}

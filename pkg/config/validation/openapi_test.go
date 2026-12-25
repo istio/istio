@@ -109,6 +109,12 @@ func compareCRDandWebhookValidation(t *testing.T, fuzz bool, item string, v *crd
 			// Even strict mode in json processing is not enough as it is case insensitive.
 			t.Skip(openAPI)
 		}
+		if openAPI != nil && strings.Contains(openAPI.Error(), "schema (oneOf). Found") &&
+			strings.Contains(openAPI.Error(), "valid alternatives") {
+			// Protobuf oneof decoding retains only one field, so the webhook cannot
+			// detect multiple alternatives in the original JSON. The CRD rejects them.
+			t.Skip(openAPI)
+		}
 		if (openAPI != nil) && strings.Contains(openAPI.Error(), "EnvoyFilter") {
 			// EnvoyFilter has CEL validation never implement in webhook.
 			t.Skip(openAPI)

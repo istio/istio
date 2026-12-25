@@ -23,7 +23,8 @@ import (
 // Const strings for label value.
 const (
 	// Extension type label values.
-	wasmExtensionType = "wasm"
+	wasmExtensionType          = "wasm"
+	dynamicModuleExtensionType = "dynamic_module"
 
 	// For remote fetch metric.
 	fetchSuccess     = "success"
@@ -105,6 +106,13 @@ var (
 	)
 )
 
+func extensionTypeForModule(dynamicModule bool) string {
+	if dynamicModule {
+		return dynamicModuleExtensionType
+	}
+	return wasmExtensionType
+}
+
 // recordCacheEntries records the cache size. The deprecated wasm_ metric is only recorded for Wasm extensions.
 func recordCacheEntries(extensionType string, entries float64) {
 	trafficExtensionCacheEntries.With(extensionTypeTag.Value(extensionType)).Record(entries)
@@ -137,11 +145,10 @@ func incConfigConversion(extensionType, result string) {
 	}
 }
 
-// recordConfigConversionDuration records the conversion time in milliseconds. The deprecated wasm_ metric is only
-// recorded for Wasm extensions.
-func recordConfigConversionDuration(extensionType string, millis float64) {
-	trafficExtensionConfigConversionDuration.With(extensionTypeTag.Value(extensionType)).Record(millis)
-	if extensionType == wasmExtensionType {
-		wasmConfigConversionDuration.Record(millis)
-	}
+// recordConfigConversionDuration records the time in milliseconds spent converting one ECDS response. A response
+// can mix extension types, so the metric has no extension_type label, and the deprecated wasm_ metric is recorded
+// for every response, as it was before the rename.
+func recordConfigConversionDuration(millis float64) {
+	trafficExtensionConfigConversionDuration.Record(millis)
+	wasmConfigConversionDuration.Record(millis)
 }

@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 
-	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/channels"
 	"istio.io/istio/pkg/istio-agent/metrics"
 	"istio.io/istio/pkg/model"
@@ -262,20 +261,14 @@ func (p *XdsProxy) handleUpstreamDeltaResponse(con *ProxyConnection) {
 			}
 			switch resp.TypeUrl {
 			case model.ExtensionConfigurationType:
-				if features.WasmRemoteLoadConversion {
-					// If Wasm remote load conversion feature is enabled, rewrite and send.
-					go p.deltaRewriteAndForward(con, resp, func(resp *discovery.DeltaDiscoveryResponse) {
-						// Forward the response using the thread of `handleUpstreamResponse`
-						// to prevent concurrent access to forwardToEnvoy
-						select {
-						case forwardEnvoyCh <- resp:
-						case <-con.stopChan:
-						}
-					})
-				} else {
-					// Otherwise, forward ECDS resource update directly to Envoy.
-					forwardDeltaToEnvoy(con, resp)
-				}
+				go p.deltaRewriteAndForward(con, resp, func(resp *discovery.DeltaDiscoveryResponse) {
+					// Forward the response using the thread of `handleUpstreamResponse`
+					// to prevent concurrent access to forwardToEnvoy
+					select {
+					case forwardEnvoyCh <- resp:
+					case <-con.stopChan:
+					}
+				})
 			default:
 				forwardDeltaToEnvoy(con, resp)
 			}
@@ -294,7 +287,11 @@ func (p *XdsProxy) deltaRewriteAndForward(con *ProxyConnection, resp *discovery.
 	}
 
 	if err := trafficextension.MaybeConvertExtensionConfig(resources, p.extensionCache); err != nil {
-		proxyLog.Debugf("sending NACK for ECDS resources %+v, err: %+v", resp.Resources, err)
+		// Log names only: resources can carry agent-only fields such as image pull secrets.
+		if proxyLog.DebugEnabled() {
+			proxyLog.WithLabels("resources", slices.Map(resp.Resources, (*discovery.Resource).GetName)).
+				Debugf("sending NACK for ECDS resources, err: %v", err)
+		}
 		con.sendDeltaRequest(&discovery.DeltaDiscoveryRequest{
 			TypeUrl:       resp.TypeUrl,
 			ResponseNonce: resp.Nonce,

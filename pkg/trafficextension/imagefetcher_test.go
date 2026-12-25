@@ -42,6 +42,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+
+	"istio.io/istio/pilot/pkg/features"
+	"istio.io/istio/pkg/test"
 )
 
 func TestImageFetcherOption_useDefaultKeyChain(t *testing.T) {
@@ -590,6 +593,33 @@ func TestExtractOCIArtifactImage(t *testing.T) {
 			t.Fatal("extractOCIArtifactImage should fail due to invalid number of layers")
 		}
 	})
+}
+
+func TestExtractOCIArtifactImageRejectsOversizedBinary(t *testing.T) {
+	wasmLayer, err := random.Layer(1000, "application/vnd.module.wasm.content.layer.v1+wasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configLayer, err := random.Layer(1000, "application/vnd.module.wasm.config.v1+json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := mutate.Append(empty.Image, mutate.Addendum{Layer: wasmLayer}, mutate.Addendum{Layer: configLayer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, err := wasmLayer.Size()
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.SetForTest(t, &features.MaxWasmBinarySizeBytes, size-1)
+	if _, err := extractOCIArtifactImage(img); !errors.Is(err, errModuleTooLarge) {
+		t.Fatalf("expected a too large error, got %v", err)
+	}
+	test.SetForTest(t, &features.MaxWasmBinarySizeBytes, size)
+	if _, err := extractOCIArtifactImage(img); err != nil {
+		t.Fatalf("binary at the limit rejected: %v", err)
+	}
 }
 
 func TestExtractWasmPluginBinary(t *testing.T) {

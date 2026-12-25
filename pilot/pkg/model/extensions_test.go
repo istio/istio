@@ -22,8 +22,10 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	wasmextensions "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"k8s.io/apimachinery/pkg/types"
 
 	extensions "istio.io/api/extensions/v1alpha1"
+	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/networking"
 	"istio.io/istio/pkg/config"
@@ -268,7 +270,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 			wantNil: false,
 		},
 		{
-			desc: "neither wasm nor lua set",
+			desc: "no filter config set",
 			config: config.Config{
 				Meta: config.Meta{
 					Name:      "test-neither",
@@ -277,7 +279,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 				Spec: &extensions.TrafficExtension{},
 			},
 			wantNil:    true,
-			wantErrLog: "neither wasm nor lua is set",
+			wantErrLog: "none of wasm, lua or dynamicModule is set",
 		},
 		{
 			desc: "lua code empty",
@@ -677,6 +679,89 @@ func TestMatchListener(t *testing.T) {
 			if tc.want != got {
 				t.Errorf("MatchListener got %v want %v", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestDynamicModuleWrapper(t *testing.T) {
+	wrap := func(module *extensions.DynamicModuleConfig) *TrafficExtensionWrapper {
+		return convertToTrafficExtensionWrapper(config.Config{
+			Meta: config.Meta{Name: "native", Namespace: "ns"},
+			Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: module}},
+		})
+	}
+	for _, typ := range []extensions.PluginType{extensions.PluginType_HTTP, extensions.PluginType_NETWORK} {
+		t.Run(typ.String(), func(t *testing.T) {
+			wrapper := wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: "pull", Type: typ})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			assert.Equal(t, wrapper.GetDynamicModule().ImagePullSecret, "kubernetes://ns/pull")
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeAny), true)
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeHTTP), typ == extensions.PluginType_HTTP)
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeNetwork), typ == extensions.PluginType_NETWORK)
+		})
+	}
+	t.Run("schemeless IP registry with port", func(t *testing.T) {
+		wrapper := wrap(&extensions.DynamicModuleConfig{Url: "127.0.0.1:5000/native:v1"})
+		if wrapper == nil {
+			t.Fatal("missing wrapper")
+		}
+		filter, err := wrapper.BuildHTTPDynamicModuleFilter(nil)
+		assert.NoError(t, err)
+		assert.Equal(t, filter.GetDynamicModuleConfig().GetModule().GetRemote().GetHttpUri().GetUri(), "oci://127.0.0.1:5000/native:v1")
+	})
+	for name, url := range map[string]string{"missing URL": "", "invalid URL": "http://foo\x7fbar"} {
+		t.Run(name, func(t *testing.T) {
+			if wrap(&extensions.DynamicModuleConfig{Url: url}) != nil {
+				t.Fatalf("expected Pilot to discard URL %q", url)
+			}
+		})
+	}
+	t.Run("invalid image pull secret is dropped", func(t *testing.T) {
+		wrapper := wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: "configmap://name"})
+		if wrapper == nil {
+			t.Fatal("missing wrapper")
+		}
+		assert.Equal(t, wrapper.GetDynamicModule().ImagePullSecret, "")
+	})
+}
+
+func TestDynamicModuleProxyVersionGate(t *testing.T) {
+	dynamicModule := &TrafficExtensionWrapper{Name: "native", Namespace: "ns", TrafficExtension: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: "oci://registry/native:v1"}},
+	}}
+	wasm := &TrafficExtensionWrapper{Name: "wasm", Namespace: "ns", TrafficExtension: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: "oci://registry/wasm:v1"}},
+	}}
+	ps := NewPushContext()
+	ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+	ps.trafficExtensionsByNamespace = map[string][]*TrafficExtensionWrapper{"ns": {dynamicModule, wasm}}
+	names := []types.NamespacedName{{Namespace: "ns", Name: "native"}, {Namespace: "ns", Name: "wasm"}}
+	for _, tc := range []struct {
+		name    string
+		version *IstioVersion
+		want    []string
+	}{
+		{"old proxy", &IstioVersion{Major: 1, Minor: 32, Patch: 5}, []string{"wasm"}},
+		{"supported proxy", &IstioVersion{Major: 1, Minor: 33, Patch: 0}, []string{"native", "wasm"}},
+		{"newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, []string{"native", "wasm"}},
+		{"unknown version", ParseIstioVersion(""), []string{"wasm"}},
+		{"unparseable version", ParseIstioVersion("unknown"), []string{"wasm"}},
+		{"nil version", nil, []string{"wasm"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := &Proxy{ConfigNamespace: "ns", IstioVersion: tc.version, Metadata: &NodeMetadata{}}
+			var byName []string
+			for _, f := range ps.TrafficExtensionsByName(proxy, names) {
+				byName = append(byName, f.Name)
+			}
+			assert.Equal(t, byName, tc.want)
+			var byListener []string
+			for _, f := range ps.TrafficExtensions(proxy)[extensions.TrafficExtension_UNSPECIFIED] {
+				byListener = append(byListener, f.Name)
+			}
+			assert.Equal(t, byListener, tc.want)
 		})
 	}
 }

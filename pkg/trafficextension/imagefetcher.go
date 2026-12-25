@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/docker/cli/cli/config/configfile"
@@ -46,6 +47,7 @@ import (
 // Basically, this supports fetching and unpackaging three types of container images containing a Wasm binary.
 
 type ImageFetcherOption struct {
+	DynamicModule bool
 	// TODO(mathetake) Add signature verification stuff.
 	PullSecret []byte
 	Insecure   bool
@@ -63,7 +65,8 @@ func (o ImageFetcherOption) String() string {
 }
 
 type ImageFetcher struct {
-	fetchOpts []remote.Option
+	dynamicModule bool
+	fetchOpts     []remote.Option
 	// allowInsecureHTTPDowngrade mirrors ImageFetcherOption.Insecure: whether the operator has
 	// explicitly allowlisted this registry (via TRAFFIC_EXTENSION_INSECURE_REGISTRIES) to be accessed without
 	// transport security. This is what gates PrepareFetch's HTTPS-to-HTTP retry.
@@ -192,6 +195,7 @@ func NewImageFetcher(ctx context.Context, opt ImageFetcherOption) *ImageFetcher 
 
 	return &ImageFetcher{
 		fetchOpts:                  append(fetchOpts, remote.WithContext(ctx)),
+		dynamicModule:              opt.DynamicModule,
 		allowInsecureHTTPDowngrade: opt.Insecure,
 	}
 }
@@ -205,9 +209,7 @@ func shouldRetryPlaintext(allowInsecureHTTPDowngrade bool, fetchErr error) bool 
 	return allowInsecureHTTPDowngrade && fetchErr != nil && strings.Contains(fetchErr.Error(), "server gave HTTP response")
 }
 
-// PrepareFetch is the entrypoint for fetching Wasm binary from Wasm Image Specification compatible images.
-// Wasm binary is not fetched immediately, but returned by `binaryFetcher` function, which is returned by PrepareFetch.
-// By this way, we can have another chance to check cache with `actualDigest` without downloading the OCI image.
+// PrepareFetch resolves the digest used by the cache and returns a function that fetches the binary on a cache miss.
 func (o *ImageFetcher) PrepareFetch(url string) (binaryFetcher func() ([]byte, error), actualDigest string, err error) {
 	ref, err := name.ParseReference(url)
 	if err != nil {
@@ -235,7 +237,17 @@ func (o *ImageFetcher) PrepareFetch(url string) (binaryFetcher func() ([]byte, e
 		return binaryFetcher, actualDigest, err
 	}
 
-	// Fetch image.
+	if o.dynamicModule {
+		// The top-level digest identifies the native module in this agent's cache.
+		// Resolve its platform manifest and config only if the binary is needed.
+		return func() ([]byte, error) {
+			img, err := nativeImage(desc, runtime.GOARCH)
+			if err != nil {
+				return nil, fmt.Errorf("could not fetch image: %w", err)
+			}
+			return extractDynamicModule(img)
+		}, desc.Digest.Hex, nil
+	}
 	img, err := desc.Image()
 	if err != nil {
 		err = fmt.Errorf("could not fetch image: %v", err)
@@ -372,34 +384,37 @@ func extractWasmPluginBinary(r io.Reader) ([]byte, error) {
 	// The target file name for Wasm binary.
 	// https://github.com/solo-io/wasm/blob/master/spec/spec-compat.md#specification
 	const wasmPluginFileName = "plugin.wasm"
+	b, err := readPluginFromTar(gr, wasmPluginFileName, features.MaxWasmBinarySizeBytes)
+	if err == io.EOF {
+		return nil, fmt.Errorf("%s not found in the archive", wasmPluginFileName)
+	}
+	return b, err
+}
 
-	// Search for the file walking through the archive.
-
-	tr := tar.NewReader(io.LimitReader(gr, features.MaxWasmBinarySizeBytes))
+// readPluginFromTar returns the first matching file, or io.EOF if the archive ends before a match.
+func readPluginFromTar(r io.Reader, filename string, maxSize int64) ([]byte, error) {
+	tr := tar.NewReader(io.LimitReader(r, maxSize))
 	for {
 		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		} else if err != nil {
+		if err != nil {
 			return nil, err
 		}
 
-		if filepath.Base(h.Name) == wasmPluginFileName {
+		if filepath.Base(h.Name) == filename {
 			// archive/tar only rejects a negative Size for regular files, so a header-only
 			// entry can declare any size. Bound it before it is used as an allocation size.
-			if h.Size < 0 || h.Size > features.MaxWasmBinarySizeBytes {
-				return nil, fmt.Errorf("%s declares an invalid size %d", wasmPluginFileName, h.Size)
+			if h.Size < 0 || h.Size > maxSize {
+				return nil, fmt.Errorf("%s declares an invalid size %d", filename, h.Size)
 			}
 
 			ret := make([]byte, h.Size)
 			_, err := io.ReadFull(tr, ret)
 			if err != nil {
-				return nil, fmt.Errorf("failed to read %s: %v", wasmPluginFileName, err)
+				return nil, fmt.Errorf("failed to read %s: %v", filename, err)
 			}
 			return ret, nil
 		}
 	}
-	return nil, fmt.Errorf("%s not found in the archive", wasmPluginFileName)
 }
 
 // extractOCIArtifactImage extracts the Wasm binary from the
@@ -446,9 +461,9 @@ func extractOCIArtifactImage(img v1.Image) ([]byte, error) {
 	defer r.Close()
 
 	// Just read it since the content is already a raw Wasm binary as mentioned above.
-	ret, err := io.ReadAll(io.LimitReader(r, features.MaxWasmBinarySizeBytes))
+	ret, err := readAllWithLimit(r, features.MaxWasmBinarySizeBytes)
 	if err != nil {
-		return nil, fmt.Errorf("could not extract wasm binary: %v", err)
+		return nil, fmt.Errorf("could not extract wasm binary: %w", err)
 	}
 	return ret, nil
 }
@@ -492,4 +507,73 @@ func (k *wasmKeyChain) Resolve(target authn.Resource) (authn.Authenticator, erro
 		RegistryToken: cfg.RegistryToken,
 	}
 	return authn.FromConfig(authConfig), nil
+}
+
+// Bound the config blob read by ConfigFile when checking native image platforms.
+const maxDynamicModuleConfigSize = 1 << 20
+
+// nativeImage rejects absent platform metadata and mismatches, including single manifests.
+func nativeImage(desc *remote.Descriptor, arch string) (v1.Image, error) {
+	var img v1.Image
+	var err error
+	if desc.MediaType.IsIndex() {
+		index, e := desc.ImageIndex()
+		if e != nil {
+			return nil, e
+		}
+		manifest, e := index.IndexManifest()
+		if e != nil {
+			return nil, e
+		}
+		for _, candidate := range manifest.Manifests {
+			if candidate.Platform != nil && candidate.Platform.OS == "linux" && candidate.Platform.Architecture == arch {
+				img, err = index.Image(candidate.Digest)
+				break
+			}
+		}
+		if img == nil && err == nil {
+			return nil, fmt.Errorf("no dynamic module image for linux/%s", arch)
+		}
+	} else {
+		img, err = desc.Image()
+	}
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := img.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	if size := manifest.Config.Size; size < 0 || size > maxDynamicModuleConfigSize {
+		return nil, fmt.Errorf("invalid dynamic module image config size %d (limit %d bytes)", size, maxDynamicModuleConfigSize)
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.OS != "linux" || cfg.Architecture != arch {
+		return nil, fmt.Errorf("dynamic module image platform %s/%s does not match linux/%s", cfg.OS, cfg.Architecture, arch)
+	}
+	return img, nil
+}
+
+// Images package plugin.so in the final tar layer, analogous to Wasm's plugin.wasm.
+func extractDynamicModule(img v1.Image) ([]byte, error) {
+	layers, err := img.Layers()
+	if err != nil {
+		return nil, err
+	}
+	if len(layers) == 0 {
+		return nil, fmt.Errorf("dynamic module image has no layers")
+	}
+	r, err := layers[len(layers)-1].Uncompressed()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	b, err := readPluginFromTar(r, "plugin.so", features.MaxDynamicModuleBinarySizeBytes)
+	if err == io.EOF {
+		return nil, fmt.Errorf("plugin.so not found in final image layer")
+	}
+	return b, err
 }
