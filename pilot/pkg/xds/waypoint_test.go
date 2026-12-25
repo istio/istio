@@ -32,11 +32,14 @@ import (
 	rbactcp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/rbac/v3"
 	snidfp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/sni_dynamic_forward_proxy/v3"
 	upstream "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"istio.io/api/label"
@@ -57,6 +60,7 @@ import (
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/kube/kclient/clienttest"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
@@ -791,6 +795,102 @@ func TestIngressUseWaypoint(t *testing.T) {
 			assert.Equal(t, c.LoadBalancingPolicy == nil, true)
 			listeners := d.Listeners(ingressProxy)
 			assert.Equal(t, xdstest.ExtractListener("connect_originate", listeners) != nil, true)
+		})
+	}
+}
+
+// TestIngressUseWaypointEndpointUpdate verifies that ingress gateways get new EDS for a service behind a waypoint when the
+// waypoint's EndpointSlice changes after the Pod event was already pushed.
+func TestIngressUseWaypointEndpointUpdate(t *testing.T) {
+	podIPs := map[string]string{"waypoint-a": "3.0.0.1", "waypoint-b": "3.0.0.2"}
+	waypointPod := func(name string) string {
+		return fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: default
+  labels:
+    gateway.networking.k8s.io/gateway-name: waypoint
+spec: {}
+status:
+  phase: Running
+  conditions:
+  - status: "True"
+    type: Ready
+  podIP: %s
+  podIPs:
+  - ip: %s
+`, name, podIPs[name], podIPs[name])
+	}
+	waypointSlice := func(podNames ...string) *discoveryv1.EndpointSlice {
+		slice := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "waypoint",
+				Namespace: "default",
+				Labels:    map[string]string{discoveryv1.LabelServiceName: "waypoint"},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Ports:       []discoveryv1.EndpointPort{{Name: ptr.Of("mesh"), Port: ptr.Of(int32(15008))}},
+		}
+		for _, name := range podNames {
+			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{
+				Addresses: []string{podIPs[name]},
+				TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name, Namespace: "default"},
+			})
+		}
+		return slice
+	}
+	// Attached to the same waypoint, but ingress gateways bypass it.
+	bypassServiceEntry := strings.NewReplacer("name: app\n", "name: bypass\n", "app.com", "bypass.com", "1.2.3.4", "1.2.3.5",
+		"ingress-use-waypoint: \"true\"", "ingress-use-waypoint: \"false\"").Replace(appServiceEntry)
+	const (
+		appCluster    = "outbound|80||app.com"
+		bypassCluster = "outbound|80||bypass.com"
+		endpointA     = "connect_originate;1.2.3.4:80;3.0.0.1:15008"
+		endpointB     = "connect_originate;1.2.3.4:80;3.0.0.2:15008"
+	)
+
+	for _, tt := range []struct {
+		name    string
+		gateway string
+	}{
+		{name: "hostname waypoint", gateway: waypointGateway},
+		{
+			name: "IP waypoint",
+			gateway: strings.NewReplacer("type: Hostname", "type: IPAddress",
+				"value: waypoint.default.svc.cluster.local", "value: 3.0.0.0").Replace(waypointGateway),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableHBONESend, true)
+			test.SetForTest(t, &features.EnableAmbientMultiNetwork, false)
+			d, _ := setupWaypointTest(t, tt.gateway, waypointSvc, appServiceEntry, bypassServiceEntry,
+				waypointPod("waypoint-a"), waypointPod("waypoint-b"))
+			endpointSlices := clienttest.NewWriter[*discoveryv1.EndpointSlice](t, d.KubeClient())
+			endpointSlices.Create(waypointSlice("waypoint-a", "waypoint-b"))
+			retry.UntilOrFail(t, func() bool {
+				_, f := d.Env().EndpointIndex.ShardsForService("waypoint.default.svc.cluster.local", "default")
+				return f
+			}, retry.Timeout(5*time.Second))
+			d.EnsureSynced(t)
+
+			readEndpoints := func(resp *discovery.DiscoveryResponse) map[string][]string {
+				eps := xdstest.ExtractLoadAssignments(xdstest.UnmarshalClusterLoadAssignment(t, resp.Resources))
+				for _, e := range eps {
+					slices.Sort(e)
+				}
+				return eps
+			}
+			ads := d.ConnectADS().WithType(v3.EndpointType).WithID("router~3.0.0.3~ingress.default~default.svc.cluster.local")
+			resp := ads.RequestResponseAck(t, &discovery.DiscoveryRequest{ResourceNames: []string{appCluster, bypassCluster}})
+			assert.Equal(t, readEndpoints(resp)[appCluster], []string{endpointA, endpointB})
+
+			// The Pod event is pushed before the EndpointSlice catches up, so it still has both endpoints.
+			clienttest.NewWriter[*corev1.Pod](t, d.KubeClient()).Delete("waypoint-b", "default")
+			assert.Equal(t, readEndpoints(ads.ExpectResponse(t)), map[string][]string{appCluster: {endpointA, endpointB}})
+
+			endpointSlices.Update(waypointSlice("waypoint-a"))
+			assert.Equal(t, readEndpoints(ads.ExpectResponse(t)), map[string][]string{appCluster: {endpointA}})
 		})
 	}
 }
