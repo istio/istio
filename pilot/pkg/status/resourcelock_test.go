@@ -16,7 +16,9 @@ package status
 
 import (
 	"context"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ import (
 
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -195,4 +198,71 @@ func TestWorkerPoolSkipsStaleGeneration(t *testing.T) {
 	workers.Push(stale, c, nil)
 
 	g.Consistently(wrote, 100*time.Millisecond).ShouldNot(Receive())
+}
+
+// blockedPool returns a pool whose first task stays in get until release is called, and the names it got, in order.
+func blockedPool(t *testing.T, maxWorkers uint) (wp *WorkerPool, started chan struct{}, release func(), got func() []string) {
+	t.Helper()
+	started = make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var names []string
+	wp = NewWorkerPool(func(*config.Config) {}, func(r Resource) *config.Config {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-unblock
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		names = append(names, r.Name)
+		return nil
+	}, maxWorkers).(*WorkerPool)
+	release = sync.OnceFunc(func() { close(unblock) })
+	t.Cleanup(release)
+	return wp, started, release, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(names)
+	}
+}
+
+func (wp *WorkerPool) workers() uint {
+	wp.lock.Lock()
+	defer wp.lock.Unlock()
+	return wp.workerCount
+}
+
+func TestWorkerPoolContinuesPastDeletedTask(t *testing.T) {
+	wp, started, release, got := blockedPool(t, 1)
+	ctl := &Controller{fn: func(Manipulator, any) {}}
+	wp.Push(Resource{Name: "r1"}, ctl, nil)
+	<-started
+	wp.Push(Resource{Name: "r2"}, ctl, nil)
+	wp.Push(Resource{Name: "r3"}, ctl, nil)
+	wp.Delete(Resource{Name: "r2"})
+	release()
+
+	// r3 was queued behind the deleted r2, and nothing else is pushed to start another worker.
+	retry.UntilOrFail(t, func() bool { return slices.Equal(got(), []string{"r1", "r3"}) }, retry.Timeout(time.Second*5))
+	retry.UntilOrFail(t, func() bool { return wp.workers() == 0 }, retry.Timeout(time.Second*5))
+}
+
+func TestWorkerPoolFreesWorkerWhenTasksAreInProgress(t *testing.T) {
+	wp, started, release, got := blockedPool(t, 2)
+	ctl := &Controller{fn: func(Manipulator, any) {}}
+	wp.Push(Resource{Name: "r1"}, ctl, nil)
+	<-started
+	// r1 changes while it is being written. The second worker finds nothing else to do and exits.
+	wp.Push(Resource{Name: "r1"}, ctl, nil)
+	retry.UntilOrFail(t, func() bool { return wp.workers() == 1 }, retry.Timeout(time.Second*5))
+
+	// Its slot must be free for r2 while r1 is still blocked.
+	wp.Push(Resource{Name: "r2"}, ctl, nil)
+	retry.UntilOrFail(t, func() bool { return slices.Equal(got(), []string{"r2"}) }, retry.Timeout(time.Second*5))
+	release()
+	retry.UntilOrFail(t, func() bool { return slices.Equal(got(), []string{"r2", "r1", "r1"}) }, retry.Timeout(time.Second*5))
+	retry.UntilOrFail(t, func() bool { return wp.workers() == 0 }, retry.Timeout(time.Second*5))
 }
