@@ -208,7 +208,7 @@ messages:
   - name: "NoServerCertificateVerificationDestinationLevel"
     code: IST0128
     level: Warning
-    description: "No caCertificates are set in DestinationRule, this results in no verification of presented server certificate."
+    description: "No caCertificates are set in DestinationRule. Unless credentialName or caCertCredentialName supplies the CA, or insecureSkipVerify is set, the presented server certificate is verified against the system CA. Without a workloadSelector, sidecars ignore caCertCredentialName and a Secret credentialName: SIMPLE then uses the system CA, and MUTUAL with a Secret credentialName fails."
     template: "DestinationRule %s in namespace %s has TLS mode set to %s but no caCertificates are set to validate server identity for host: %s"
     args:
       - name: destinationrule
@@ -223,7 +223,7 @@ messages:
   - name: "NoServerCertificateVerificationPortLevel"
     code: IST0129
     level: Warning
-    description: "No caCertificates are set in DestinationRule, this results in no verification of presented server certificate for traffic to a given port."
+    description: "No caCertificates are set in DestinationRule for traffic to a given port. Unless credentialName or caCertCredentialName supplies the CA, or insecureSkipVerify is set, the presented server certificate is verified against the system CA. Without a workloadSelector, sidecars ignore caCertCredentialName and a Secret credentialName: SIMPLE then uses the system CA, and MUTUAL with a Secret credentialName fails."
     template: "DestinationRule %s in namespace %s has TLS mode set to %s but no caCertificates are set to validate server identity for host: %s at port %s"
     args:
       - name: destinationrule
