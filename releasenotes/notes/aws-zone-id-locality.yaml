@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+- |
+  **Added** `PILOT_ENABLE_AWS_ZONE_ID` to use the `topology.k8s.aws/zone-id` node label as the zone
+  in Kubernetes workload locality for sidecar and ambient modes. Zone IDs identify the same physical
+  zone across AWS accounts. The option is disabled by default.
+
+  Before you enable the option, check that all AWS nodes have the label (EKS 1.30+ sets it), and
+  update `DestinationRule` and `WorkloadEntry` configuration that names zones.
