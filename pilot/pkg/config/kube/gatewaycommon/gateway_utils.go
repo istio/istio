@@ -20,9 +20,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	klabels "k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"istio.io/istio/pilot/pkg/features"
+	"istio.io/istio/pkg/config/schema/gvk"
+	"istio.io/istio/pkg/kube/krt"
+	"istio.io/istio/pkg/ptr"
 )
 
 const (
@@ -75,6 +79,32 @@ func IsManaged(gw *gatewayv1.GatewaySpec) bool {
 		return true
 	}
 	return false
+}
+
+// RouteParentGateway returns the Gateway that a route's parentRef attaches to. A ListenerSet is resolved to its parent
+// Gateway. It returns false if the ListenerSet does not exist.
+func RouteParentGateway(
+	ctx krt.HandlerContext,
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
+	parentRef gatewayv1.ParentReference,
+	routeNamespace string,
+) (types.NamespacedName, bool) {
+	parent := types.NamespacedName{
+		Namespace: string(ptr.NonEmptyOrDefault(ptr.OrEmpty(parentRef.Namespace), gatewayv1.Namespace(routeNamespace))),
+		Name:      string(parentRef.Name),
+	}
+	if NormalizeReference(parentRef.Group, parentRef.Kind, gvk.KubernetesGateway) != gvk.ListenerSet {
+		return parent, true
+	}
+	listenerSet := ptr.Flatten(krt.FetchOne(ctx, listenerSets, krt.FilterKey(parent.String())))
+	if listenerSet == nil {
+		return types.NamespacedName{}, false
+	}
+	gatewayRef := listenerSet.Spec.ParentRef
+	return types.NamespacedName{
+		Namespace: string(ptr.NonEmptyOrDefault(ptr.OrEmpty(gatewayRef.Namespace), gatewayv1.Namespace(listenerSet.Namespace))),
+		Name:      string(gatewayRef.Name),
+	}, true
 }
 
 // NamespaceNameLabel represents that label added automatically to namespaces is newer Kubernetes clusters

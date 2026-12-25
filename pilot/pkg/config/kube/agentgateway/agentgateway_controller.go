@@ -350,6 +350,7 @@ func (c *Controller) buildResourceCollections(opts krt.OptionsBuilder) {
 		c.inputs.Services,
 		c.inputs.HTTPRoutes,
 		c.inputs.Gateways,
+		c.inputs.ListenerSets,
 		httpRoutesByInferencePool,
 		opts,
 	)

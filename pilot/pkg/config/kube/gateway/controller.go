@@ -306,6 +306,7 @@ func NewController(
 		inputs.Services,
 		inputs.HTTPRoutes,
 		inputs.Gateways,
+		inputs.ListenerSets,
 		httpRoutesByInferencePool,
 		c,
 		opts,
