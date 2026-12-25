@@ -182,6 +182,55 @@ func TestIsValidSubsetKey(t *testing.T) {
 	}
 }
 
+func TestWorkloadInstanceResourceName(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		kind     workloadKind
+		endpoint *IstioEndpoint
+		want     string
+	}{
+		{
+			name:     "pod in first cluster",
+			kind:     PodKind,
+			endpoint: &IstioEndpoint{Locality: Locality{ClusterID: "first"}},
+			want:     "first/Pod/default/test",
+		},
+		{
+			name:     "pod in second cluster",
+			kind:     PodKind,
+			endpoint: &IstioEndpoint{Locality: Locality{ClusterID: "second"}},
+			want:     "second/Pod/default/test",
+		},
+		{
+			name:     "workload entry in first cluster",
+			kind:     WorkloadEntryKind,
+			endpoint: &IstioEndpoint{Locality: Locality{ClusterID: "first"}},
+			want:     "first/WorkloadEntry/default/test",
+		},
+		{
+			name:     "empty cluster",
+			kind:     PodKind,
+			endpoint: &IstioEndpoint{},
+			want:     "/Pod/default/test",
+		},
+		{
+			name: "nil endpoint",
+			kind: PodKind,
+			want: "/Pod/default/test",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wi := &WorkloadInstance{
+				Kind:      tt.kind,
+				Namespace: "default",
+				Name:      "test",
+				Endpoint:  tt.endpoint,
+			}
+			assert.Equal(t, wi.ResourceName(), tt.want)
+		})
+	}
+}
+
 func TestWorkloadInstanceEqual(t *testing.T) {
 	exampleInstance := &WorkloadInstance{
 		Endpoint: &IstioEndpoint{
