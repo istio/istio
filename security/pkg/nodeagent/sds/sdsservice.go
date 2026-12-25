@@ -35,7 +35,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/durationpb"
 
 	mesh "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pilot/pkg/features"
@@ -332,7 +331,7 @@ func toEnvoySecret(s *security.SecretItem, caRootPath string, pkpConf *mesh.Priv
 		case *mesh.PrivateKeyProvider_Cryptomb:
 			crypto := pkpConf.GetCryptomb()
 			msg := protoconv.MessageToAny(&cryptomb.CryptoMbPrivateKeyMethodConfig{
-				PollDelay: durationpb.New(time.Duration(crypto.GetPollDelay().Nanos)),
+				PollDelay: crypto.GetPollDelay(),
 				PrivateKey: &core.DataSource{
 					Specifier: &core.DataSource_InlineBytes{
 						InlineBytes: s.PrivateKey,
@@ -358,7 +357,7 @@ func toEnvoySecret(s *security.SecretItem, caRootPath string, pkpConf *mesh.Priv
 		case *mesh.PrivateKeyProvider_Qat:
 			qatConf := pkpConf.GetQat()
 			msg := protoconv.MessageToAny(&qat.QatPrivateKeyMethodConfig{
-				PollDelay: durationpb.New(time.Duration(qatConf.GetPollDelay().Nanos)),
+				PollDelay: qatConf.GetPollDelay(),
 				PrivateKey: &core.DataSource{
 					Specifier: &core.DataSource_InlineBytes{
 						InlineBytes: s.PrivateKey,
