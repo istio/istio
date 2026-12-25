@@ -948,6 +948,16 @@ func applyPrometheusMerge(pod *corev1.Pod, mesh *meshconfig.MeshConfig) error {
 			}
 		}
 		scrape := getPrometheusScrapeConfiguration(pod)
+		// The legacy prometheus.io/port annotation may hold the name of a container port, but the agent only accepts numbers.
+		if _, err := strconv.Atoi(scrape.Port); errors.Is(err, strconv.ErrSyntax) && scrape.Port != "" && len(scrape.Targets) == 0 {
+			if port, found := findNamedPort(pod, scrape.Port); found {
+				scrape.Port = strconv.Itoa(int(port))
+			} else {
+				log.WithLabels("pod", pod.Namespace+"/"+potentialPodName(pod.ObjectMeta)).
+					Warnf("Application metrics will not be merged: prometheus.io/port %q does not match the name of any container port", scrape.Port)
+				scrape = status.PrometheusScrapeConfiguration{}
+			}
+		}
 		// When scrape-targets are present, set legacy Port/Path from the first target so that
 		// old agents (which don't know about Targets) can still scrape the primary endpoint.
 		if len(scrape.Targets) > 0 {
@@ -1002,6 +1012,32 @@ func applyPrometheusMerge(pod *corev1.Pod, mesh *meshconfig.MeshConfig) error {
 	}
 
 	return nil
+}
+
+// findNamedPort returns the number of the first TCP container port with the given name.
+// Init containers are only searched if they are native sidecars, as others are not running when the pod is scraped.
+func findNamedPort(pod *corev1.Pod, name string) (int32, bool) {
+	containers := slices.Clone(pod.Spec.Containers)
+	for _, c := range pod.Spec.InitContainers {
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			containers = append(containers, c)
+		}
+	}
+	for _, c := range containers {
+		// Skip sidecar container.
+		if c.Name == ProxyContainerName {
+			continue
+		}
+		for _, p := range c.Ports {
+			if p.Protocol == corev1.ProtocolUDP || p.Protocol == corev1.ProtocolSCTP {
+				continue
+			}
+			if p.Name == name {
+				return p.ContainerPort, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // getPrometheusScrape respect prometheus scrape config

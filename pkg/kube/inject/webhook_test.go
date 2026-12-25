@@ -60,7 +60,9 @@ import (
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/multicluster"
 	"istio.io/istio/pkg/monitoring/monitortest"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 )
 
 const yamlSeparator = "\n---"
@@ -1615,6 +1617,148 @@ func TestApplyPrometheusMergeScrapeTargets(t *testing.T) {
 			t.Errorf("prometheus.io/path = %q, want /stats/prometheus", got)
 		}
 	})
+}
+
+func TestApplyPrometheusMergeLegacyPort(t *testing.T) {
+	meshCfg := mesh.DefaultMeshConfig()
+	agentPort := strconv.Itoa(int(meshCfg.GetDefaultConfig().GetStatusPort()))
+
+	container := func(name string, ports ...corev1.ContainerPort) corev1.Container {
+		return corev1.Container{Name: name, Ports: ports}
+	}
+	port := func(name string, number int32, protocol corev1.Protocol) corev1.ContainerPort {
+		return corev1.ContainerPort{Name: name, ContainerPort: number, Protocol: protocol}
+	}
+	exporter := container("exporter", port("metrics", 9100, corev1.ProtocolTCP))
+	nativeSidecar := exporter
+	nativeSidecar.RestartPolicy = ptr.Of(corev1.ContainerRestartPolicyAlways)
+
+	cases := []struct {
+		name           string
+		port           string
+		scrapeTargets  string
+		initContainers []corev1.Container
+		containers     []corev1.Container
+		// wantConfig is the scrape configuration passed to the agent. If empty, only the proxy metrics are served.
+		wantConfig string
+		wantErr    string
+	}{
+		{
+			name:       "number",
+			port:       "9100",
+			wantConfig: `{"scrape":"true","path":"","port":"9100"}`,
+		},
+		{
+			name:    "number out of range",
+			port:    "70000",
+			wantErr: `invalid port "70000"`,
+		},
+		{
+			name:    "number too large to parse",
+			port:    "99999999999999999999",
+			wantErr: `invalid port "99999999999999999999"`,
+		},
+		{
+			name:       "name",
+			port:       "metrics",
+			containers: []corev1.Container{container("app"), exporter},
+			wantConfig: `{"scrape":"true","path":"","port":"9100"}`,
+		},
+		{
+			name:       "name of a port without protocol",
+			port:       "metrics",
+			containers: []corev1.Container{container("app", port("metrics", 8080, ""))},
+			wantConfig: `{"scrape":"true","path":"","port":"8080"}`,
+		},
+		{
+			name:       "name used by several containers",
+			port:       "metrics",
+			containers: []corev1.Container{container("app", port("metrics", 8080, corev1.ProtocolTCP)), exporter},
+			wantConfig: `{"scrape":"true","path":"","port":"8080"}`,
+		},
+		{
+			name:       "name also used by a UDP port",
+			port:       "metrics",
+			containers: []corev1.Container{container("app", port("metrics", 8080, corev1.ProtocolUDP)), exporter},
+			wantConfig: `{"scrape":"true","path":"","port":"9100"}`,
+		},
+		{
+			name:           "name of a native sidecar port",
+			port:           "metrics",
+			initContainers: []corev1.Container{nativeSidecar},
+			wantConfig:     `{"scrape":"true","path":"","port":"9100"}`,
+		},
+		{
+			name:           "name of an init container port",
+			port:           "metrics",
+			initContainers: []corev1.Container{exporter},
+		},
+		{
+			name: "name of a proxy port",
+			port: "http-envoy-prom",
+		},
+		{
+			name:       "name of a reserved port",
+			port:       "admin",
+			containers: []corev1.Container{container("app", port("admin", 15000, corev1.ProtocolTCP))},
+			wantErr:    "port 15000 is reserved for Istio",
+		},
+		{
+			name:       "unknown name",
+			port:       "unknown",
+			containers: []corev1.Container{exporter},
+		},
+		{
+			name:       "list of numbers",
+			port:       "8080,9100",
+			containers: []corev1.Container{exporter},
+		},
+		{
+			name:          "unknown name with scrape-targets",
+			port:          "unknown",
+			scrapeTargets: "9100:/metrics",
+			wantConfig:    `{"scrape":"true","path":"/metrics","port":"9100","targets":[{"port":"9100","path":"/metrics"}]}`,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					"prometheus.io/scrape": "true",
+					"prometheus.io/port":   tt.port,
+				}},
+				Spec: corev1.PodSpec{
+					InitContainers: tt.initContainers,
+					Containers:     append(tt.containers, container(ProxyContainerName, port("http-envoy-prom", 15090, corev1.ProtocolTCP))),
+				},
+			}
+			if tt.scrapeTargets != "" {
+				pod.Annotations["prometheus.istio.io/scrape-targets"] = tt.scrapeTargets
+			}
+
+			err := applyPrometheusMerge(pod, meshCfg)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			assert.NoError(t, err)
+
+			assert.Equal(t, pod.Annotations, map[string]string{
+				"prometheus.io/scrape": "true",
+				"prometheus.io/port":   agentPort,
+				"prometheus.io/path":   "/stats/prometheus",
+			})
+			var gotConfig string
+			for _, env := range FindSidecar(pod).Env {
+				if env.Name == status.PrometheusScrapingConfig.Name {
+					gotConfig = env.Value
+				}
+			}
+			assert.Equal(t, gotConfig, tt.wantConfig)
+		})
+	}
 }
 
 // TestApplySecurePrometheusAnnotation verifies that applySecurePrometheusAnnotation
