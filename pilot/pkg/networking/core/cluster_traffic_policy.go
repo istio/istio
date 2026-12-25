@@ -24,6 +24,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	lbcommon "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
 	proxyprotocol "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	http "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	matchertype "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
@@ -673,6 +674,16 @@ func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.Load
 		// Envoy defaults this to 1.0 while the Istio API defaults it to 0 (disabled), so it must
 		// always be set explicitly.
 		ErrorUtilizationPenalty: &wrapperspb.FloatValue{Value: float32(bu.GetErrorUtilizationPenaltyPercent()) / 100.0},
+	}
+	if oob := bu.GetOutOfBandReporting(); oob != nil {
+		cswrr.EnableOobLoadReport = wrapperspb.Bool(true)
+		cswrr.OobReportingPeriod = oob.GetReportingPeriod()
+		if oob.GetPort() != 0 || oob.GetAuthority() != "" {
+			cswrr.OobReportingConfig = &lbcommon.OrcaOobReportingConfig{
+				PortValue: oob.GetPort(),
+				Authority: oob.GetAuthority(),
+			}
+		}
 	}
 
 	// `lb_policy` is ignored by Envoy whenever `load_balancing_policy` is set, but it is an enum

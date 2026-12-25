@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+issue:
+  - 63585
+releaseNotes:
+  - |
+    **Added** support for out-of-band load reports in the `backendUtilization` load balancer policy, with the new
+    `outOfBandReporting` field in `DestinationRule`. When it is set, Envoy proxies request ORCA load reports from the backends
+    over a separate gRPC stream. `port` and `authority` can be set to collect the reports from a separate port.

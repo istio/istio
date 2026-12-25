@@ -48,6 +48,8 @@ github.com/alecthomas/repr v0.4.0 h1:GhI2A8MACjfegCPVq9f1FLvIBS+DrQ2KQBFZP1iFzXc
 github.com/alecthomas/repr v0.4.0/go.mod h1:Fr0507jx4eOXV7AlPV6AVZLYrLIuIeSOWtW57eE/O/4=
 github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b h1:mimo19zliBX/vSQ6PWWSL9lK8qwHozUj03+zLoEB8O0=
 github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b/go.mod h1:fvzegU4vN3H1qMT+8wDmzjAcDONcgo2/SZ/TyfdUOFs=
+github.com/altaiezior/istio-api v0.0.0-20261224163738-a347a1459a9f h1:7ppKpc0iQ+UsxRrGhM1z34vmPkONCKS8JiLxWVPfG/0=
+github.com/altaiezior/istio-api v0.0.0-20261224163738-a347a1459a9f/go.mod h1:+brQWcBHoROuyA6fv8rbgg8Kfn0RCGuqoY0duCMuSLA=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
@@ -606,8 +608,6 @@ gotest.tools/v3 v3.5.1 h1:EENdUnS3pdur5nybKYIh2Vfgc8IUNBjxDPSjtiJcOzU=
 gotest.tools/v3 v3.5.1/go.mod h1:isy3WKz7GK6uNw/sbHzfKBLvlvXwUyV06n6brMxxopU=
 helm.sh/helm/v4 v4.3.3 h1:vg9PIJylWMmDbodbGctjtV+BOwRk+wzXLcJvRvCecGA=
 helm.sh/helm/v4 v4.3.3/go.mod h1:BJQR7djmSuM0wKBYqrU+UQAoaLagLPF8MaZ5cIiYv4k=
-istio.io/api v1.32.0-alpha.0.0.20261225020905-36521c27e233 h1:gD+jKoOzcobehBTscNr7JH+g4XGzNSvkV1VYkxFkqmA=
-istio.io/api v1.32.0-alpha.0.0.20261225020905-36521c27e233/go.mod h1:+brQWcBHoROuyA6fv8rbgg8Kfn0RCGuqoY0duCMuSLA=
 istio.io/client-go v1.32.0-alpha.0.0.20261225021404-6823427256d3 h1:TWC5NTJmhIliWALNdWBayaoDqmuMuRB3I9ZVVkcOj4k=
 istio.io/client-go v1.32.0-alpha.0.0.20261225021404-6823427256d3/go.mod h1:nAeOnXximxrsjzOduJ+nVGYW8Ihz2ooj2PhMVqK4qzc=
 k8s.io/api v0.37.2 h1:PnxqnUFy93jr2GcpWDkKOm8wfy25kT9wa572MuQS8oc=
