@@ -346,7 +346,7 @@ func convertServiceEntryToInstances(
 	out := make([]*WorkloadServiceInstance, 0, len(serviceEntry.Ports)*endpointsNum)
 	if hostnameToServiceInstance {
 		// The endpoint comes from the ServiceEntry itself, like inline endpoints, which are WorkloadEntry kind.
-		uidPrefix := workloadServiceInstanceUIDPrefix(model.WorkloadEntryKind.String(), cfg.Namespace, cfg.Name, service)
+		uidPrefix := workloadServiceInstanceUIDPrefix(model.WorkloadEntryKind.String()+"/"+cfg.Namespace+"/"+cfg.Name, service)
 		for _, servicePort := range service.Ports {
 			// Note: only convert the hostname to service instance if WorkloadSelector is not set
 			// when service entry has discovery type DNS and no endpoints.
@@ -383,7 +383,7 @@ func convertServiceEntryToInstances(
 				Name:      cfg.Name + "-" + strconv.Itoa(i),
 			}
 			wli := convertWorkloadEntryToWorkloadInstance(ctx, endpoint, meta, meshConfig, cfg.Namespace, clusterID, networkIDFn)
-			out = appendWorkloadInstanceToInstances(out, wli, service)
+			out = appendWorkloadInstanceToInstances(out, wli, service, "")
 		}
 	}
 	return out
@@ -405,7 +405,7 @@ func getTLSModeFromWorkloadEntry(wle *networking.WorkloadEntry) string {
 // The workload instance has no service or service-port association, so create one instance per service port.
 func convertWorkloadInstanceToInstances(workloadInstance *model.WorkloadInstance, service *model.Service) []*WorkloadServiceInstance {
 	out := make([]*WorkloadServiceInstance, 0, len(service.Ports))
-	return appendWorkloadInstanceToInstances(out, workloadInstance, service)
+	return appendWorkloadInstanceToInstances(out, workloadInstance, service, workloadInstance.ResourceName())
 }
 
 // appendWorkloadInstanceToInstances appends one instance per service port to out.
@@ -413,6 +413,7 @@ func appendWorkloadInstanceToInstances(
 	out []*WorkloadServiceInstance,
 	workloadInstance *model.WorkloadInstance,
 	service *model.Service,
+	workloadKey string,
 ) []*WorkloadServiceInstance {
 	// unix addresses can only happen on workload entries which have only one address
 	addrs := workloadInstance.Endpoint.Addresses
@@ -420,7 +421,12 @@ func appendWorkloadInstanceToInstances(
 	if unixAddress {
 		addrs = []string{strings.TrimPrefix(addrs[0], model.UnixAddressPrefix)}
 	}
-	uidPrefix := workloadServiceInstanceUIDPrefix(workloadInstance.Kind.String(), workloadInstance.Namespace, workloadInstance.Name, service)
+	// Preserve the kind-first order used to select DNS round-robin endpoints.
+	workloadUID := workloadInstance.Kind.String() + "/" + workloadInstance.Namespace + "/" + workloadInstance.Name
+	if clusterID := workloadInstance.Endpoint.Locality.ClusterID; workloadKey != "" && clusterID != "" {
+		workloadUID += "/" + clusterID.String()
+	}
+	uidPrefix := workloadServiceInstanceUIDPrefix(workloadUID, service)
 	for _, servicePort := range service.Ports {
 		var targetPort uint32
 		// priority level: unixAddress > we.ports > se.port.targetPort > se.port.number
@@ -445,6 +451,7 @@ func appendWorkloadInstanceToInstances(
 
 		instance := &WorkloadServiceInstance{
 			UID:         workloadServiceInstanceUID(uidPrefix, servicePort),
+			workloadKey: workloadKey,
 			Namespace:   workloadInstance.Namespace,
 			Name:        workloadInstance.Name,
 			Endpoint:    ep,
@@ -463,8 +470,8 @@ func appendWorkloadInstanceToInstances(
 // The endpoint is deliberately left out: a workload yields exactly one endpoint per service port, so it
 // adds nothing to uniqueness, and keeping the address out makes an address change an update of the
 // same instance rather than a delete and add.
-func workloadServiceInstanceUIDPrefix(kind, namespace, name string, service *model.Service) string {
-	return kind + "/" + namespace + "/" + name + "/" + service.ResourceName() + "/"
+func workloadServiceInstanceUIDPrefix(workloadKey string, service *model.Service) string {
+	return workloadKey + "/" + service.ResourceName() + "/"
 }
 
 func workloadServiceInstanceUID(prefix string, servicePort *model.Port) string {
@@ -624,8 +631,9 @@ func serviceInstances(
 			n += len(s.Ports)
 		}
 		res := make([]*WorkloadServiceInstance, 0, n)
+		workloadKey := wi.ResourceName()
 		for _, s := range selectedServices {
-			res = appendWorkloadInstanceToInstances(res, wi, s)
+			res = appendWorkloadInstanceToInstances(res, wi, s, workloadKey)
 		}
 		return res
 	}, opts.WithName("outputs/WorkloadServiceInstances")...)
