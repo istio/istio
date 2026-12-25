@@ -54,12 +54,12 @@ func GatewayClassesCollection(
 	krt.Collection[GatewayClass],
 ) {
 	return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj *gatewayv1.GatewayClass) (*gatewayv1.GatewayClassStatus, *GatewayClass) {
-		_, known := ClassInfos[obj.Spec.ControllerName]
+		classInfo, known := ClassInfos[obj.Spec.ControllerName]
 		if !known {
 			return nil, nil
 		}
 		status := obj.Status.DeepCopy()
-		status = GetClassStatus(status, obj.Generation)
+		status = GetClassStatus(status, classInfo, obj.Generation)
 		return status, &GatewayClass{
 			Name:       obj.Name,
 			Controller: obj.Spec.ControllerName,

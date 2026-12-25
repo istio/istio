@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/gateway-api/pkg/features"
 	"sigs.k8s.io/yaml"
 
-	"istio.io/istio/pilot/pkg/config/kube/gateway"
+	"istio.io/istio/pilot/pkg/config/kube/gatewaycommon"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/test/env"
@@ -98,7 +98,7 @@ func TestGatewayConformance(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			supportedFeatures := gateway.SupportedFeatures.Clone().
+			supportedFeatures := gatewaycommon.SupportedFeatures.Clone().
 				Delete(features.MeshClusterIPMatchingFeature) // https://github.com/istio/istio/issues/44702
 
 			// Standard-only selection goes through SkipTests, leaving supportedFeatures to
