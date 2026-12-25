@@ -24,6 +24,7 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	lbcommon "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
 	proxyprotocol "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	http "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	matchertype "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
@@ -387,7 +388,7 @@ func applyLoadBalancer(
 	// `load_balancing_policy` rather than the `lb_policy` enum, so handle it before the
 	// simple LB policies and return early.
 	if lb.GetBackendUtilization() != nil {
-		applyBackendUtilizationLoadBalancer(c, lb.GetBackendUtilization())
+		applyBackendUtilizationLoadBalancer(c, lb)
 		return
 	}
 
@@ -503,6 +504,20 @@ func setWarmup(warmup *networking.WarmupConfiguration) *cluster.Cluster_SlowStar
 		SlowStartWindow:  warmup.Duration,
 		Aggression:       &core.RuntimeDouble{DefaultValue: aggression, RuntimeKey: "("},
 		MinWeightPercent: &xdstype.Percent{Value: minWeightPercent},
+	}
+}
+
+// buildSlowStartConfig translates the warmup configuration for the extension based load balancing
+// policies. It returns nil if warmup is not set.
+func buildSlowStartConfig(warmup *networking.WarmupConfiguration) *lbcommon.SlowStartConfig {
+	if warmup == nil {
+		return nil
+	}
+	slowStart := setWarmup(warmup)
+	return &lbcommon.SlowStartConfig{
+		SlowStartWindow:  slowStart.GetSlowStartWindow(),
+		Aggression:       slowStart.GetAggression(),
+		MinWeightPercent: slowStart.GetMinWeightPercent(),
 	}
 }
 
@@ -655,7 +670,7 @@ func applyOutlierDetectionErrorCodes(mc *clusterWrapper, codes []uint32) {
 // be configured through the extension based `load_balancing_policy` field.
 // TODO(wbpcode): We should consider to migrate all load balancing policies to use the extension based
 // `load_balancing_policy` field because the legacy `lb_policy` enum will be deprecated.
-func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.LoadBalancerSettings_BackendUtilizationLB) {
+func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, lb *networking.LoadBalancerSettings) {
 	// Envoy rejects a cluster that combines `load_balancing_policy` with any of the partial
 	// `common_lb_config` fields, so drop them. `zone_aware_lb_config` and
 	// `locality_weighted_lb_config` share the `locality_config_specifier` oneof, while
@@ -665,11 +680,13 @@ func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.Load
 		c.CommonLbConfig.ConsistentHashingLbConfig = nil
 	}
 
+	bu := lb.GetBackendUtilization()
 	cswrr := &clientsidewrr.ClientSideWeightedRoundRobin{
 		BlackoutPeriod:                     bu.GetWeightStabilizationPeriod(),
 		WeightExpirationPeriod:             bu.GetWeightExpirationPeriod(),
 		WeightUpdatePeriod:                 bu.GetWeightUpdatePeriod(),
 		MetricNamesForComputingUtilization: bu.GetMetricNamesForComputingUtilization(),
+		SlowStartConfig:                    buildSlowStartConfig(lb.GetWarmup()),
 		// Envoy defaults this to 1.0 while the Istio API defaults it to 0 (disabled), so it must
 		// always be set explicitly.
 		ErrorUtilizationPenalty: &wrapperspb.FloatValue{Value: float32(bu.GetErrorUtilizationPenaltyPercent()) / 100.0},
