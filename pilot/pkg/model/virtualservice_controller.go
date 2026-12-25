@@ -188,8 +188,12 @@ func delegateVirtualServices(
 		exportToSet := convertExportToSet(spec.ExportTo, cfg.Namespace)
 		if len(exportToSet) == 0 {
 			// No exportTo in virtualService. Use the global default
-			defaultExportTo := krt.FetchOne(ctx, defaultExportTo).Set
-			exportToSet = copyDefaultExportToSet(defaultExportTo, cfg.Namespace)
+			defaultExportTo := krt.FetchOne(ctx, defaultExportTo)
+			if defaultExportTo == nil {
+				// The DefaultExportTo singleton is computed asynchronously; we will be recomputed once it is ready.
+				return nil
+			}
+			exportToSet = copyDefaultExportToSet(defaultExportTo.Set, cfg.Namespace)
 		}
 
 		return &DelegateVirtualService{
@@ -219,6 +223,9 @@ func defaultExportTo(
 ) krt.Singleton[DefaultExportToSet] {
 	return krt.NewSingleton(func(ctx krt.HandlerContext) *DefaultExportToSet {
 		meshCfg := krt.FetchOne(ctx, meshConfig)
+		if meshCfg == nil || meshCfg.MeshConfig == nil {
+			return nil
+		}
 
 		exports := sets.New[visibility.Instance]()
 		if meshCfg.DefaultVirtualServiceExportTo != nil {
@@ -263,8 +270,12 @@ func mergeVirtualServices(
 		if UseGatewaySemantics(cfg) {
 			exportToSet := convertExportToSet(spec.ExportTo, cfg.Namespace)
 			if len(exportToSet) == 0 {
-				defaultExportTo := krt.FetchOne(ctx, defaultExportTo).Set
-				exportToSet = copyDefaultExportToSet(defaultExportTo, cfg.Namespace)
+				defaultExportTo := krt.FetchOne(ctx, defaultExportTo)
+				if defaultExportTo == nil {
+					// The DefaultExportTo singleton is computed asynchronously; we will be recomputed once it is ready.
+					return nil
+				}
+				exportToSet = copyDefaultExportToSet(defaultExportTo.Set, cfg.Namespace)
 			}
 			return &MergedVirtualService{
 				Config:   &cfg,
@@ -277,8 +288,12 @@ func mergeVirtualServices(
 
 		exportToSet := convertExportToSet(spec.ExportTo, cfg.Namespace)
 		if len(exportToSet) == 0 {
-			defaultExportTo := krt.FetchOne(ctx, defaultExportTo).Set
-			exportToSet = copyDefaultExportToSet(defaultExportTo, cfg.Namespace)
+			defaultExportTo := krt.FetchOne(ctx, defaultExportTo)
+			if defaultExportTo == nil {
+				// The DefaultExportTo singleton is computed asynchronously; we will be recomputed once it is ready.
+				return nil
+			}
+			exportToSet = copyDefaultExportToSet(defaultExportTo.Set, cfg.Namespace)
 		}
 
 		// if this is an Ingress VS, we don't need to perform any merging

@@ -1007,3 +1007,45 @@ func TestXDSPushSuppression(t *testing.T) {
 		})
 	}
 }
+
+// TestControllerMeshConfigNotReady ensures VirtualServices processed before the mesh config (and the derived
+// DefaultExportTo singleton) is available do not crash, and are computed once it becomes available.
+func TestControllerMeshConfigNotReady(t *testing.T) {
+	stop := test.NewStop(t)
+	meshCol := krt.NewStatic[meshwatcher.MeshConfigResource](nil, true)
+	store := NewFakeStore()
+	for _, vs := range []config.Config{
+		{
+			Meta: config.Meta{Name: "root", Namespace: "default", GroupVersionKind: gvk.VirtualService},
+			Spec: &v1alpha3.VirtualService{
+				Hosts: []string{"example.org"},
+				Http:  []*v1alpha3.HTTPRoute{{Delegate: &v1alpha3.Delegate{Name: "delegate", Namespace: "default"}}},
+			},
+		},
+		{
+			Meta: config.Meta{Name: "delegate", Namespace: "default", GroupVersionKind: gvk.VirtualService},
+			Spec: &v1alpha3.VirtualService{
+				Http: []*v1alpha3.HTTPRoute{{Route: []*v1alpha3.HTTPRouteDestination{
+					{Destination: &v1alpha3.Destination{Host: "example.org"}},
+				}}},
+			},
+		},
+	} {
+		store.Create(vs)
+	}
+	controller := NewVirtualServiceController(store, VSControllerOptions{}, meshwatcher.ConfigAdapter(meshCol))
+	go store.Run(stop)
+	go controller.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced)
+	kube.WaitForCacheSync("test", stop, controller.HasSynced)
+	assert.Equal(t, len(controller.MergedVirtualServices()), 0)
+
+	meshCol.Set(&meshwatcher.MeshConfigResource{MeshConfig: &meshconfig.MeshConfig{}})
+	assert.EventuallyEqual(t, func() int {
+		merged := controller.MergedVirtualServices()
+		if len(merged) != 1 {
+			return -1
+		}
+		return len(merged[0].Spec.(*v1alpha3.VirtualService).Http)
+	}, 1)
+}

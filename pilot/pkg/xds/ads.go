@@ -594,26 +594,28 @@ func (s *DiscoveryServer) adsClientCount() int {
 	return s.numAdsClients
 }
 
-func (s *DiscoveryServer) findClientByIP(clusterID cluster.ID, ip string) *Connection {
+// findClientsByIP returns all connections for the proxy with the given cluster and IP. Uninitialized
+// connections are included: a proxy that is still initializing may have already computed its state
+// from stale data, so it must still receive the push. Pushes are only delivered after initialization.
+// Reading con.proxy here is safe even for uninitialized connections: initConnection sets the proxy,
+// including Metadata.ClusterID, before registering the connection.
+func (s *DiscoveryServer) findClientsByIP(clusterID cluster.ID, ip string) []*Connection {
 	s.adsClientsMutex.RLock()
 	defer s.adsClientsMutex.RUnlock()
 
+	var out []*Connection
 	for _, con := range s.adsClients[ip] {
-		select {
-		case <-con.InitializedCh():
-			if con.proxy.Metadata.ClusterID == clusterID {
-				return con
-			}
-		default:
+		if con.proxy.Metadata.ClusterID == clusterID {
+			out = append(out, con)
 		}
 	}
-	return nil
+	return out
 }
 
 func (s *DiscoveryServer) ProxyUpdate(clusterID cluster.ID, ip string) {
-	connection := s.findClientByIP(clusterID, ip)
+	connections := s.findClientsByIP(clusterID, ip)
 	// It is possible that the envoy has not connected to this pilot, maybe connected to another pilot
-	if connection == nil {
+	if len(connections) == 0 {
 		return
 	}
 	if log.DebugEnabled() {
@@ -626,12 +628,15 @@ func (s *DiscoveryServer) ProxyUpdate(clusterID cluster.ID, ip string) {
 	// Read the context and stamp Start under pushMu so this forced push can't carry a context older than one
 	// already delivered to the proxy; it would otherwise regress the proxy's SidecarScope.
 	s.pushMu.Lock()
-	s.pushQueue.Enqueue(connection, &model.PushRequest{
+	req := &model.PushRequest{
 		Push:   s.globalPushContext(),
 		Start:  time.Now(),
 		Reason: model.NewReasonStats(model.ProxyUpdate),
 		Forced: true,
-	})
+	}
+	for _, con := range connections {
+		s.pushQueue.Enqueue(con, req)
+	}
 	s.pushMu.Unlock()
 }
 
