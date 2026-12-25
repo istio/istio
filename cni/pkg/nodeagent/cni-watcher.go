@@ -46,6 +46,8 @@ var (
 // Just a composite of the CNI plugin add event struct + some extracted "args"
 type CNIPluginAddEvent struct {
 	Netns        string
+	ContainerID  string
+	PodUID       string
 	PodName      string
 	PodNamespace string
 	IPs          []IPConfig
@@ -185,6 +187,10 @@ func (s *CniPluginServer) ReconcileCNIAddEvent(ctx context.Context, addCmd CNIPl
 	if err != nil {
 		return err
 	}
+	// Prevent a delayed ADD from enrolling a replacement pod with the same name.
+	if addCmd.PodUID != "" && string(ambientPod.UID) != addCmd.PodUID {
+		return fmt.Errorf("pod %s/%s UID mismatch: event UID %s, cached pod UID %s", addCmd.PodNamespace, addCmd.PodName, addCmd.PodUID, ambientPod.UID)
+	}
 	log.Debugf("Pod: %s in ns: %s is enabled for ambient, adding to mesh.", addCmd.PodName, addCmd.PodNamespace)
 
 	var podIps []netip.Addr
@@ -197,7 +203,7 @@ func (s *CniPluginServer) ReconcileCNIAddEvent(ctx context.Context, addCmd CNIPl
 	}
 	// Note that we use the IP info from the CNI plugin here - the Pod struct as reported by K8S doesn't have this info
 	// yet (because the K8S control plane doesn't), so it will be empty there.
-	err = s.dataplane.AddPodToMesh(ctx, ambientPod, podIps, addCmd.Netns)
+	err = s.dataplane.AddPodToMesh(ctx, ambientPod, podIps, addCmd.Netns, addCmd.ContainerID)
 	if err != nil {
 		return err
 	}

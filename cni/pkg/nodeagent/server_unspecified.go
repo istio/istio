@@ -39,7 +39,7 @@ func (*meshDataplane) Start(ctx context.Context) {
 	return
 }
 
-func (*meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error {
+func (*meshDataplane) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs, sandboxID string) error {
 	return errNotImplemented
 }
 

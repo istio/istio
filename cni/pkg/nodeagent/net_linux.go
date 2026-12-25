@@ -110,7 +110,7 @@ func (s *NetServer) ReconcileEnrollment(ctx context.Context, ambientPods []*core
 		log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
 		log.Warn("pod is no longer in the network namespace it was enrolled in, re-enrolling it")
 		s.currentPodSnapshot.Take(uid)
-		if err := s.AddPodToMesh(ctx, pod, util.GetPodIPsIfPresent(pod), ""); err != nil {
+		if err := s.AddPodToMesh(ctx, pod, util.GetPodIPsIfPresent(pod), "", ""); err != nil {
 			errs = append(errs, &reEnrollError{pod: pod, inner: err})
 		}
 	}
@@ -153,7 +153,7 @@ func (s *NetServer) SyncHostProbeIPSet(_ *corev1.Pod, _ []netip.Addr) error {
 // Importantly, some of the failures that can occur when calling this function are retryable, and some are not.
 // If this function returns a NonRetryableError, the function call should NOT be retried.
 // Any other error indicates the function call can be retried.
-func (s *NetServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error {
+func (s *NetServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs, _ string) error {
 	log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
 	log.Info("adding pod to the mesh")
 	// make sure the cache is aware of the pod, even if we don't have the netns yet.

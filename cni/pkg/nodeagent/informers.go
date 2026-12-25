@@ -435,7 +435,7 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		}
 
 		log.Debugf("pod is now enrolled, adding to mesh")
-		if err := s.dataplane.AddPodToMesh(s.ctx, currentPod, podIPs, ""); err != nil {
+		if err := s.dataplane.AddPodToMesh(s.ctx, currentPod, podIPs, "", ""); err != nil {
 			// If this is a serious error we likely cannot recover from
 			// (iptables apply failed, etc etc) do not bother to retry by returning an error to the informer,
 			// just log and return nothing.

@@ -64,6 +64,7 @@ func TestInformerExistingPodAddedWhenNsLabeled(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Once().Return(nil)
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -110,12 +111,6 @@ func TestInformerExistingPodAddErrorRetriesIfRetryable(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
-	).Once().Return(errors.New("something failed"))
-
-	fs.On("AddPodToMesh",
-		ctx,
-		mock.IsType(pod),
-		util.GetPodIPsIfPresent(pod),
 		"",
 	).Once().Return(errors.New("something failed"))
 
@@ -123,6 +118,15 @@ func TestInformerExistingPodAddErrorRetriesIfRetryable(t *testing.T) {
 		ctx,
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
+		"",
+		"",
+	).Once().Return(errors.New("something failed"))
+
+	fs.On("AddPodToMesh",
+		ctx,
+		mock.IsType(pod),
+		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Return(nil)
 
@@ -182,6 +186,7 @@ func TestInformerExistingPodAddErrorAnnotatesWithPartialStatusOnRetry(t *testing
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Return(errors.New("something failed"))
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -238,6 +243,7 @@ func TestInformerExistingPodAddErrorDoesNotRetryIfNotRetryable(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Once().Return(ErrNonRetryableAdd)
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -292,6 +298,7 @@ func TestInformerExistingPodAddedWhenDualStack(t *testing.T) {
 		ctx,
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Once().Return(nil)
 
@@ -438,6 +445,7 @@ func TestInformerExistingPodRemovedWhenNsUnlabeled(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Once().Return(nil)
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -517,6 +525,7 @@ func TestInformerExistingPodRemovalRetriesOnFailure(t *testing.T) {
 		ctx,
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Once().Return(nil)
 
@@ -599,6 +608,7 @@ func TestInformerExistingPodRemovedWhenPodLabelRemoved(t *testing.T) {
 		ctx,
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Once().Return(nil)
 
@@ -691,6 +701,7 @@ func TestInformerJobPodRemovalRetriesOnErrorEvenIfPodTerminal(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Once().Return(nil)
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -775,6 +786,7 @@ func TestInformerJobPodRemovedWhenPodTerminates(t *testing.T) {
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
 		"",
+		"",
 	).Once().Return(nil)
 
 	_, mt := populateClientAndWaitForInformer(ctx, t, client, fs, 2, 1)
@@ -819,6 +831,7 @@ func TestInformerJobPodRemovedWhenPodTerminates(t *testing.T) {
 		ctx,
 		mock.Anything,
 		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Once().Return(nil)
 
@@ -1150,6 +1163,7 @@ func TestInformerExistingPodAddedWhenItPreExists(t *testing.T) {
 		ctx,
 		mock.IsType(pod),
 		util.GetPodIPsIfPresent(pod),
+		"",
 		"",
 	).Once().Return(nil)
 
@@ -1694,7 +1708,7 @@ func TestInformerPodInNonExcludedNsStillAdded(t *testing.T) {
 	client := kube.NewFakeClient(ns, pod)
 	fs := &fakeServer{}
 
-	fs.On("AddPodToMesh", ctx, mock.IsType(pod), util.GetPodIPsIfPresent(pod), "").Once().Return(nil)
+	fs.On("AddPodToMesh", ctx, mock.IsType(pod), util.GetPodIPsIfPresent(pod), "", "").Once().Return(nil)
 
 	// Exclude a different namespace — should not affect "normal-ns"
 	_, mt := populateClientAndWaitForInformerWithExcludes(ctx, t, client, fs, 2, 1, []string{"excluded-ns"})

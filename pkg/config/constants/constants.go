@@ -213,6 +213,12 @@ const (
 	// The presence of this annotation with this specific value indicates the pod is captured.
 	// Anything else indicates it is not.
 	AmbientRedirectionEnabled = "enabled"
+	// AmbientPodIPsCondition records addresses assigned during CNI enrollment.
+	AmbientPodIPsCondition = "ambient.istio.io/PodIPs"
+	// AmbientPodIPsSandboxSeparator separates enrolled IPs from their CNI sandbox ID.
+	AmbientPodIPsSandboxSeparator = ";sandbox="
+	// AmbientPodIPsConditionReason indicates the pod was enrolled by the ambient CNI.
+	AmbientPodIPsConditionReason = "Enrolled"
 
 	// The presence of this annotation with this specific value indicates the pod is
 	// *partially* captured but no ztunnel has accepted it for proxying yet.
