@@ -212,8 +212,8 @@ func applyDownstreamTLSDefaults(tlsDefaults *meshconfig.MeshConfig_TLSConfig, ct
 		return
 	}
 
-	if len(tlsDefaults.EcdhCurves) > 0 {
-		tlsParamsOrNew(ctx).EcdhCurves = tlsDefaults.EcdhCurves
+	if curves := security.FilterECDHCurves(tlsDefaults.EcdhCurves); len(curves) > 0 {
+		tlsParamsOrNew(ctx).EcdhCurves = curves
 	}
 	if len(tlsDefaults.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = tlsDefaults.CipherSuites
@@ -227,8 +227,8 @@ func applyServerTLSSettings(serverTLSSettings *networking.ServerTLSSettings, ctx
 	if serverTLSSettings.MinProtocolVersion != networking.ServerTLSSettings_TLS_AUTO {
 		tlsParamsOrNew(ctx).TlsMinimumProtocolVersion = convertTLSProtocol(serverTLSSettings.MinProtocolVersion)
 	}
-	if len(serverTLSSettings.EcdhCurves) > 0 {
-		tlsParamsOrNew(ctx).EcdhCurves = serverTLSSettings.EcdhCurves
+	if curves := security.FilterECDHCurves(serverTLSSettings.EcdhCurves); len(curves) > 0 {
+		tlsParamsOrNew(ctx).EcdhCurves = curves
 	}
 	if len(serverTLSSettings.CipherSuites) > 0 {
 		tlsParamsOrNew(ctx).CipherSuites = serverTLSSettings.CipherSuites
