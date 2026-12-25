@@ -424,6 +424,9 @@ type PushRequest struct {
 
 	// Forced defines that configs should be generated and pushed regardless if they have changed or not.
 	Forced bool
+
+	// envoyFilterImpacts holds the union of old and new xDS impacts for EnvoyFilters updated in this push.
+	envoyFilterImpacts map[ConfigKey]envoyFilterTypeImpacts
 }
 
 type ResourceDelta = xds.ResourceDelta
@@ -563,6 +566,8 @@ func (pr *PushRequest) Merge(other *PushRequest) *PushRequest {
 		pr.WaypointsUpdated.Merge(other.WaypointsUpdated)
 	}
 
+	pr.envoyFilterImpacts = mergeEnvoyFilterImpacts(pr.envoyFilterImpacts, other.envoyFilterImpacts)
+
 	return pr
 }
 
@@ -617,7 +622,24 @@ func (pr *PushRequest) CopyMerge(other *PushRequest) *PushRequest {
 		merged.WaypointsUpdated.Merge(other.WaypointsUpdated)
 	}
 
+	merged.envoyFilterImpacts = mergeEnvoyFilterImpacts(pr.envoyFilterImpacts, other.envoyFilterImpacts)
+
 	return merged
+}
+
+// EnvoyFilterImpact returns the xDS impact of config on proxy for this push request.
+func (pr *PushRequest) EnvoyFilterImpact(config ConfigKey, proxy *Proxy) EnvoyFilterImpact {
+	if proxy == nil || (proxy.Type != Router && proxy.Type != SidecarProxy) {
+		return EnvoyFilterImpactAll
+	}
+	if pr != nil {
+		if impacts, ok := pr.envoyFilterImpacts[config]; ok {
+			return impacts.forProxyType(proxy.Type)
+		}
+	}
+	// Impacts are recorded in updateContext; without them we cannot know the previous
+	// version of the filter, so push everything rather than guess from the current state.
+	return EnvoyFilterImpactAll
 }
 
 func (pr *PushRequest) IsRequest() bool {
@@ -1650,7 +1672,8 @@ func (ps *PushContext) updateContext(
 	}
 
 	if envoyFiltersChanged {
-		ps.initEnvoyFilters(env, changedEnvoyFilters, oldPushContext.envoyFiltersByNamespace)
+		impacts := ps.initEnvoyFilters(env, changedEnvoyFilters, oldPushContext.envoyFiltersByNamespace)
+		pushReq.envoyFilterImpacts = mergeEnvoyFilterImpacts(pushReq.envoyFilterImpacts, impacts)
 	} else {
 		ps.envoyFiltersByNamespace = oldPushContext.envoyFiltersByNamespace
 	}
@@ -2516,8 +2539,13 @@ func (ps *PushContext) TrafficExtensionsByListenerInfo(proxy *Proxy, info Listen
 	return matchedFilters
 }
 
-// pre computes envoy filters per namespace
-func (ps *PushContext) initEnvoyFilters(env *Environment, changed sets.Set[types.NamespacedName], previousIndex map[string][]*EnvoyFilterWrapper) {
+// pre computes envoy filters per namespace. For incremental updates, it returns the union of the old and new
+// xDS impacts of each changed filter.
+func (ps *PushContext) initEnvoyFilters(
+	env *Environment,
+	changed sets.Set[types.NamespacedName],
+	previousIndex map[string][]*EnvoyFilterWrapper,
+) map[ConfigKey]envoyFilterTypeImpacts {
 	if changed == nil || previousIndex == nil {
 		envoyFilterConfigs := env.List(gvk.EnvoyFilter, NamespaceAll)
 		for _, envoyFilterConfig := range envoyFilterConfigs {
@@ -2529,43 +2557,49 @@ func (ps *PushContext) initEnvoyFilters(env *Environment, changed sets.Set[types
 		for _, filters := range ps.envoyFiltersByNamespace {
 			sortEnvoyFilters(filters)
 		}
-		return
+		return nil
 	}
 
-	changedNamespaces := sets.New[string]()
+	changedByNamespace := map[string][]string{}
 	for ck := range changed {
-		changedNamespaces.Insert(ck.Namespace)
+		changedByNamespace[ck.Namespace] = append(changedByNamespace[ck.Namespace], ck.Name)
 	}
 
 	ps.envoyFiltersByNamespace = maps.Clone(previousIndex)
+	impacts := make(map[ConfigKey]envoyFilterTypeImpacts, len(changed))
 
-	for ns := range changedNamespaces {
-		envoyFilterConfigs := env.List(gvk.EnvoyFilter, ns)
-		if len(envoyFilterConfigs) == 0 {
+	for ns, names := range changedByNamespace {
+		// Only changed filters are read from the store. Unchanged filters keep their previous wrapper, even if the
+		// store already reflects a pending update or deletion, until their own event arrives. This keeps the
+		// old and new indexes differing only by changed keys, so recorded push impacts cover every change.
+		efws := make([]*EnvoyFilterWrapper, 0, len(previousIndex[ns])+len(names))
+		for _, efw := range previousIndex[ns] {
+			if changed.Contains(types.NamespacedName{Namespace: ns, Name: efw.Name}) {
+				impacts[ConfigKey{Kind: kind.EnvoyFilter, Name: efw.Name, Namespace: ns}] = efw.impacts
+				continue
+			}
+			efws = append(efws, efw)
+		}
+		for _, name := range names {
+			key := ConfigKey{Kind: kind.EnvoyFilter, Name: name, Namespace: ns}
+			// Record every changed key, even if absent from both indexes, so it does not fall back to a full push.
+			imp := impacts[key]
+			if cfg := env.ConfigStore.Get(gvk.EnvoyFilter, name, ns); cfg != nil {
+				efw := convertToEnvoyFilterWrapper(cfg)
+				efws = append(efws, efw)
+				imp = imp.merge(efw.impacts)
+			}
+			impacts[key] = imp
+		}
+		if len(efws) == 0 {
 			delete(ps.envoyFiltersByNamespace, ns)
 			continue
-		}
-
-		prevNs, ok := previousIndex[ns]
-		efws := make([]*EnvoyFilterWrapper, 0, len(envoyFilterConfigs))
-		for _, envoyFilterConfig := range envoyFilterConfigs {
-			if ok && !changed.Contains(envoyFilterConfig.NamespacedName()) {
-				// this is a changed namespace, but this specific config is not changed, we can reuse the previous
-				f := slices.FindFunc(prevNs, func(efw *EnvoyFilterWrapper) bool {
-					return efw.Name == envoyFilterConfig.Name
-				})
-				if f != nil {
-					efws = append(efws, *f)
-					continue
-				}
-			}
-			// Rebuild the envoy filter in all other cases.
-			efws = append(efws, convertToEnvoyFilterWrapper(&envoyFilterConfig))
 		}
 
 		sortEnvoyFilters(efws)
 		ps.envoyFiltersByNamespace[ns] = efws
 	}
+	return impacts
 }
 
 func sortEnvoyFilters(filters []*EnvoyFilterWrapper) {

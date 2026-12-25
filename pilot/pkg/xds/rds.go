@@ -54,7 +54,7 @@ var skippedRdsConfigs = func() sets.Set[kind.Kind] {
 }()
 
 // rdsConfigKindRelevant reports whether a single config update is relevant to RDS generation for proxy.
-func rdsConfigKindRelevant(config model.ConfigKey, proxy *model.Proxy) bool {
+func rdsConfigKindRelevant(config model.ConfigKey, proxy *model.Proxy, req *model.PushRequest) bool {
 	if config.Kind == kind.AuthorizationPolicy && proxy.Type == model.Router &&
 		features.EnableGatewayAPIHTTPRouteAuth {
 		// An AuthorizationPolicy can target an HTTPRoute, attaching RBAC config to individual
@@ -67,7 +67,26 @@ func rdsConfigKindRelevant(config model.ConfigKey, proxy *model.Proxy) bool {
 	if config.Kind == kind.Gateway {
 		return proxy.Type == model.Router || proxy.IsAmbientEastWestGateway()
 	}
+	if config.Kind == kind.EnvoyFilter {
+		return req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactRDS != 0
+	}
 	return !skippedRdsConfigs.Contains(config.Kind)
+}
+
+// onlyHeadlessMarkersForRds reports whether req has at least one ServiceEntry and otherwise only
+// EnvoyFilters that do not affect RDS, so it can be treated as a headless-only update.
+func onlyHeadlessMarkersForRds(req *model.PushRequest, proxy *model.Proxy) bool {
+	sawServiceEntry := false
+	for config := range req.ConfigsUpdated {
+		switch {
+		case config.Kind == kind.ServiceEntry:
+			sawServiceEntry = true
+		case config.Kind == kind.EnvoyFilter && !rdsConfigKindRelevant(config, proxy, req):
+		default:
+			return false
+		}
+	}
+	return sawServiceEntry
 }
 
 // rdsNeedsPush may return a new PushRequest with ConfigsUpdated filtered to only include configs that impact RDS,
@@ -88,16 +107,14 @@ func rdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	// the service hostname/port/subset (a static string), so it does not change when only
 	// endpoints change. However, if ServiceUpdate is also present, the service definition changed
 	// (ports, labels, etc.) and we need to push RDS.
-	headlessOnly := req.Reason.Has(model.HeadlessEndpointUpdate) &&
-		!req.Reason.Has(model.ServiceUpdate) &&
-		model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.ServiceEntry)
-	if headlessOnly {
+	if req.Reason.Has(model.HeadlessEndpointUpdate) && !req.Reason.Has(model.ServiceUpdate) &&
+		onlyHeadlessMarkersForRds(req, proxy) {
 		return req, false
 	}
 
 	if !features.EnableDeltaRDS {
 		for config := range req.ConfigsUpdated {
-			if rdsConfigKindRelevant(config, proxy) {
+			if rdsConfigKindRelevant(config, proxy, req) {
 				return req, true
 			}
 		}
@@ -108,7 +125,7 @@ func rdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	filtered := false
 	needsPush := false
 	for config := range req.ConfigsUpdated {
-		if rdsConfigKindRelevant(config, proxy) {
+		if rdsConfigKindRelevant(config, proxy, req) {
 			relevantUpdates.Insert(config)
 			needsPush = true
 		} else {
