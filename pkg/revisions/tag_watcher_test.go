@@ -89,6 +89,54 @@ func TestTagWatcher(t *testing.T) {
 	assert.Equal(t, tw.GetMyTags(), sets.New("revision", "tag-mwc-foo", "tag-svc-foo", "shared-tag"))
 }
 
+func TestTagWatcherIsMineWithDefaultRevisionTag(t *testing.T) {
+	c := kube.NewFakeClient()
+	tw := NewTagWatcher(c, "istio-1321", "istio-system").(*tagWatcher)
+	whs := clienttest.Wrap(t, tw.webhooks)
+	vwhs := clienttest.Wrap(t, tw.vWebhooks)
+	nss := clienttest.Wrap(t, tw.namespaces)
+	stop := test.NewStop(t)
+	c.RunAndWait(stop)
+	go tw.Run(stop)
+	kube.WaitForCacheSync("test", stop, tw.HasSynced)
+
+	nss.Create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app"}})
+	unlabeledObj := metav1.ObjectMeta{Name: "route", Namespace: "app"}
+
+	// Tag "custom-stable" points to our revision "istio-1321", and the default
+	// validating webhook selects "custom-stable" as the default revision.
+	whs.Create(makeTag("istio-1321", "custom-stable"))
+	vwhs.Create(&admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: defaultRevisionValidatingWebhookName,
+			Labels: map[string]string{
+				label.IoIstioRev.Name: "custom-stable",
+			},
+		},
+	})
+	assert.EventuallyEqual(t, func() bool { return tw.IsMine(unlabeledObj) }, true)
+
+	// If a "default" tag exists pointing to a different revision, it takes precedence.
+	whs.Create(&admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: defaultTagMutatingWebhookName,
+			Labels: map[string]string{
+				label.IoIstioRev.Name: "other-rev",
+				label.IoIstioTag.Name: "default",
+			},
+		},
+	})
+	assert.EventuallyEqual(t, func() bool { return tw.IsMine(unlabeledObj) }, false)
+
+	// Removing the conflicting "default" tag restores ownership via "custom-stable".
+	whs.Delete(defaultTagMutatingWebhookName, "")
+	assert.EventuallyEqual(t, func() bool { return tw.IsMine(unlabeledObj) }, true)
+
+	// Retargeting "custom-stable" to another revision removes ownership.
+	whs.Update(makeTag("other-rev", "custom-stable"))
+	assert.EventuallyEqual(t, func() bool { return tw.IsMine(unlabeledObj) }, false)
+}
+
 func makeTag(revision string, tg string) *admissionregistrationv1.MutatingWebhookConfiguration {
 	return &admissionregistrationv1.MutatingWebhookConfiguration{
 		TypeMeta: metav1.TypeMeta{},
