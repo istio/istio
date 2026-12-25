@@ -60,15 +60,27 @@ func NewQueue(statusEnabled *activenotifier.ActiveNotifier) *StatusQueue {
 		if active {
 			// If we are set to active, tell all the reporters to re-list the current state
 			// This ensures we process any existing objects when we become the leader.
-			for _, r := range sq.reporters {
-				r.relist()
-			}
+			sq.relist()
 		}
 	})
-	sq.queue = controllers.NewQueue("ambient status",
+	sq.queue = controllers.NewQueue("status",
 		controllers.WithGenericReconciler(sq.reconcile),
 		controllers.WithMaxAttempts(5))
 	return sq
+}
+
+// Resync re-processes all current objects, if status is enabled. This is needed when something other than the
+// objects themselves changes how status is written.
+func (q *StatusQueue) Resync() {
+	if q.statusEnabled.CurrentlyActive() {
+		q.relist()
+	}
+}
+
+func (q *StatusQueue) relist() {
+	for _, r := range q.reporters {
+		r.relist()
+	}
 }
 
 // Run starts the queue, which will process items until the channel is closed
@@ -77,6 +89,11 @@ func (q *StatusQueue) Run(stop <-chan struct{}) {
 		r.start()
 	}
 	q.queue.Run(stop)
+}
+
+// ShutDownEarly shuts down a queue that was never run.
+func (q *StatusQueue) ShutDownEarly() {
+	q.queue.ShutDownEarly()
 }
 
 // reconcile processes a single queue item
@@ -89,13 +106,17 @@ func (q *StatusQueue) reconcile(raw any) error {
 	if !f {
 		log.Fatalf("impossible; an item was enqueued with an unknown reporter")
 	}
-	obj, f := reporter.getObject(key.Key)
-	if !f {
-		log.Infof("object is removed, no action needed")
-		return nil
-	}
+	return reporter.reconcile(key.Key)
+}
+
+func reconcileConditions(
+	log *istiolog.Scope,
+	obj StatusWriter,
+	getPatcher func(StatusWriter) (kclient.Patcher, map[string]model.Condition),
+	fieldManager string,
+) error {
 	// Fetch the client to apply patches, and the set of current conditions
-	patcher, currentConditions := reporter.patcher(obj)
+	patcher, currentConditions := getPatcher(obj)
 	// Turn the conditions into a patch. Using currentConditions, this will determine whether we can skip the patch entirely
 	// or if we need to send an empty patch. With an empty patch, SSA will automatically prune out anything *we* (identified by the fieldManager) wrote.
 	//
@@ -111,9 +132,9 @@ func (q *StatusQueue) reconcile(raw any) error {
 		return nil
 	}
 	log.Debugf("writing patch %v", string(status))
-	// Pass key.Reporter as the fieldManager. This ensures we have a unique value there.
+	// Pass the reporter name as the fieldManager. This ensures we have a unique value there.
 	// This means we could have multiple unique writers for the same object, as long as they have a unique set of conditions.
-	return controllers.IgnoreNotFound(patcher.ApplyStatus(targetObject.Name, targetObject.Namespace, types.ApplyPatchType, status, key.Reporter))
+	return controllers.IgnoreNotFound(patcher.ApplyStatus(targetObject.Name, targetObject.Namespace, types.ApplyPatchType, status, fieldManager))
 }
 
 // StatusWriter is a type that can write status messages
@@ -126,8 +147,7 @@ type StatusWriter interface {
 
 // statusReporter is a generics-erased object storing context on how to write status for a given type.
 type statusReporter struct {
-	getObject func(string) (StatusWriter, bool)
-	patcher   func(StatusWriter) (kclient.Patcher, map[string]model.Condition)
+	reconcile func(key string) error
 	relist    func()
 	start     func()
 }
@@ -136,17 +156,27 @@ type statusReporter struct {
 // The Collection is expected to produce objects that implement StatusWriter, which tells us what status to write.
 // The name is user facing, and ends up as a fieldManager for server-side-apply. It must be unique.
 func Register[T StatusWriter](q *StatusQueue, name string, col krt.Collection[T], getPatcher func(T) (kclient.Patcher, map[string]model.Condition)) {
+	// Wrapper to remove generics
+	patcher := func(writer StatusWriter) (kclient.Patcher, map[string]model.Condition) {
+		return getPatcher(writer.(T))
+	}
+	RegisterReconciler(q, name, col, func(key string) error {
+		log := log.WithLabels("key", key)
+		o := col.GetKey(key)
+		if o == nil {
+			log.Infof("object is removed, no action needed")
+			return nil
+		}
+		return reconcileConditions(log, *o, patcher, name)
+	})
+}
+
+// RegisterReconciler registers a collection to have status reconciled by reconcile, which is called with the key of
+// each changed object. reconcile should read the latest state from the collection, so it never writes stale status.
+// Returning an error retries the key. It must be called before Run.
+func RegisterReconciler[T any](q *StatusQueue, name string, col krt.Collection[T], reconcile func(key string) error) {
 	sr := statusReporter{
-		getObject: func(s string) (StatusWriter, bool) {
-			if o := col.GetKey(s); o != nil {
-				return *o, true
-			}
-			return nil, false
-		},
-		// Wrapper to remove generics
-		patcher: func(writer StatusWriter) (kclient.Patcher, map[string]model.Condition) {
-			return getPatcher(writer.(T))
-		},
+		reconcile: reconcile,
 		relist: func() {
 			log.Debugf("processing snapshot")
 			for _, obj := range col.List() {

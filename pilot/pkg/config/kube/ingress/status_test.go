@@ -15,7 +15,6 @@
 package ingress
 
 import (
-	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,7 +31,6 @@ import (
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/kube/krt"
-	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -102,25 +100,6 @@ var testObjects = []runtime.Object{
 	},
 }
 
-type TestStatusQueue struct {
-	mu    sync.Mutex
-	state map[status.Resource]any
-}
-
-func (t *TestStatusQueue) EnqueueStatusUpdateResource(context any, target status.Resource) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.state[target] = context
-}
-
-func (t *TestStatusQueue) Statuses() []any {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return maps.Values(t.state)
-}
-
-var _ status.Queue = &TestStatusQueue{}
-
 func fakeMeshHolder(ingressService string) meshwatcher.WatcherCollection {
 	config := mesh.DefaultMeshConfig()
 	config.IngressService = ingressService
@@ -147,13 +126,10 @@ func makeControllerWithStatus(t *testing.T, name string) (*Controller, kube.Clie
 func TestStatusController(t *testing.T) {
 	controller, client := makeControllerWithStatus(t, "istio-ingress")
 
-	ing := clienttest.NewWriter[*knetworking.Ingress](t, client)
+	ing := clienttest.NewDirectClient[*knetworking.Ingress, knetworking.Ingress, *knetworking.IngressList](t, client)
 	svc := clienttest.NewWriter[*corev1.Service](t, client)
 	ingc := clienttest.NewWriter[*knetworking.IngressClass](t, client)
-	sq := &TestStatusQueue{
-		state: map[status.Resource]any{},
-	}
-	controller.status.SetQueue(sq)
+	controller.SetStatusWrite(true, status.NewManager(nil))
 
 	ing.Create(&knetworking.Ingress{
 		ObjectMeta: metav1.ObjectMeta{
@@ -163,22 +139,29 @@ func TestStatusController(t *testing.T) {
 		},
 	})
 
+	getIngress := func() *knetworking.Ingress {
+		return ing.Get("ingress", "default")
+	}
+	// Spec updates must keep the status, as they do on a real API server.
+	updateSpec := func(mutate func(*knetworking.Ingress)) {
+		updated := getIngress().DeepCopy()
+		mutate(updated)
+		ing.Update(updated)
+	}
 	getIPs := func() []string {
-		statuses := sq.Statuses()
-		if len(statuses) == 1 {
-			ing := statuses[0].(*knetworking.IngressStatus).LoadBalancer.Ingress
-			res := []string{}
-			for _, v := range ing {
-				if v.IP != "" {
-					res = append(res, v.IP)
-				} else {
-					res = append(res, v.Hostname)
-				}
-			}
-			return res
+		current := getIngress()
+		if current == nil {
+			return nil
 		}
-
-		return nil
+		res := []string{}
+		for _, v := range current.Status.LoadBalancer.Ingress {
+			if v.IP != "" {
+				res = append(res, v.IP)
+			} else {
+				res = append(res, v.Hostname)
+			}
+		}
+		return res
 	}
 
 	assert.EventuallyEqual(t, getIPs, []string{serviceIP})
@@ -197,27 +180,18 @@ func TestStatusController(t *testing.T) {
 	svc.Create(updated)
 	assert.EventuallyEqual(t, getIPs, []string{"5.6.7.8"})
 
-	// Remove ingress class
-	ing.Update(&knetworking.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ingress",
-			Namespace: "default",
-		},
+	// Remove ingress class. The Ingress is no longer ours, so our status is cleared.
+	updateSpec(func(i *knetworking.Ingress) {
+		i.Annotations = nil
 	})
 	assert.EventuallyEqual(t, getIPs, []string{})
 
 	ingressClassName := "istio"
-	// Set IngressClassName
-	ing.Update(&knetworking.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ingress",
-			Namespace: "default",
-		},
-		Spec: knetworking.IngressSpec{
-			IngressClassName: &ingressClassName,
-		},
+	// Set IngressClassName, which does not exist yet
+	updateSpec(func(i *knetworking.Ingress) {
+		i.Spec.IngressClassName = &ingressClassName
 	})
-	assert.EventuallyEqual(t, getIPs, []string{})
+	assert.Consistently(t, getIPs, []string{})
 
 	// Create IngressClass
 	ingc.Create(&knetworking.IngressClass{

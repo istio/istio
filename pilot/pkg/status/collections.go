@@ -18,12 +18,18 @@
 package status
 
 import (
+	"fmt"
 	"strconv"
 	"sync"
 
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 
+	"istio.io/istio/pilot/pkg/serviceregistry/ambient/statusqueue"
+	"istio.io/istio/pkg/activenotifier"
 	schematypes "istio.io/istio/pkg/config/schema/kubetypes"
+	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/log"
@@ -51,15 +57,29 @@ type StatusCollections struct {
 	tagWatcher    revisions.TagWatcher
 	tagsReady     chan struct{}
 	stop          <-chan struct{}
+
+	// writeQueue writes status to the cluster while writeEnabled is set; see SetWriter.
+	writeQueue   *statusqueue.StatusQueue
+	writeEnabled *activenotifier.ActiveNotifier
+	startWriter  sync.Once
+	client       kube.Client
+	merge        MergeFunc
 }
 
 // NewStatusCollections registers one replay callback before the tag watcher starts.
 func NewStatusCollections(tagWatcher revisions.TagWatcher, stop <-chan struct{}) *StatusCollections {
 	s := &StatusCollections{
-		tagWatcher: tagWatcher,
-		tagsReady:  make(chan struct{}),
-		stop:       stop,
+		tagWatcher:   tagWatcher,
+		tagsReady:    make(chan struct{}),
+		stop:         stop,
+		writeEnabled: activenotifier.New(false),
 	}
+	s.writeQueue = statusqueue.NewQueue(s.writeEnabled)
+	go func() {
+		<-stop
+		// A queue that never ran must be shut down explicitly.
+		s.startWriter.Do(s.writeQueue.ShutDownEarly)
+	}()
 	tagWatcher.AddHandler(func(sets.String) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -76,6 +96,7 @@ func NewStatusCollections(tagWatcher revisions.TagWatcher, stop <-chan struct{})
 				reg.replay(s.queue.Queue)
 			}
 		}
+		s.writeQueue.Resync()
 	})
 	return s
 }
@@ -87,6 +108,7 @@ func (s *StatusCollections) UnsetQueue() {
 }
 
 func (s *StatusCollections) unsetQueue() {
+	s.writeEnabled.StoreAndNotify(false)
 	s.queue = nil
 	for _, act := range s.active {
 		act.UnregisterHandler()
@@ -94,6 +116,22 @@ func (s *StatusCollections) unsetQueue() {
 	s.active = nil
 }
 
+// SetWriter starts writing status to the cluster, until UnsetQueue is called.
+// Status is always written onto the latest object the status collection computed status from, with its
+// resourceVersion, so a write cannot be lost to a lagging cache. Once the status collection no longer computes status
+// for an object, its status is cleared. merge, if set, is applied to the live and desired status right before writing.
+func (s *StatusCollections) SetWriter(client kube.Client, merge MergeFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsetQueue()
+	s.client, s.merge = client, merge
+	s.startWriter.Do(func() {
+		go s.writeQueue.Run(s.stop)
+	})
+	s.writeEnabled.StoreAndNotify(true)
+}
+
+// SetQueue sends desired status to queue instead of writing it. It is intended for tests.
 func (s *StatusCollections) SetQueue(queue Queue) []krt.Syncer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,6 +157,10 @@ func RegisterStatus[I controllers.Object, IS any](
 ) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Registrations happen while building the controller, before SetWriter starts the queue.
+	statusqueue.RegisterReconciler(s.writeQueue, fmt.Sprintf("status-%d", len(s.registrations)), statusCol, func(key string) error {
+		return writeLatestStatus(s, statusCol, getStatus, key)
+	})
 	s.registrations = append(s.registrations, statusRegistration{
 		subscribe: func(queue *activeStatusQueue) krt.HandlerRegistration {
 			return statusCol.Register(func(o krt.Event[krt.ObjectWithStatus[I, IS]]) {
@@ -150,6 +192,58 @@ func RegisterStatus[I controllers.Object, IS any](
 			}
 		},
 	})
+}
+
+// writeLatestStatus writes the latest desired status for key.
+func writeLatestStatus[I controllers.Object, IS any](
+	s *StatusCollections,
+	statusCol krt.StatusCollection[I, IS],
+	getStatus func(I) IS,
+	key string,
+) error {
+	select {
+	case <-s.tagsReady:
+	case <-s.stop:
+		return nil
+	}
+	s.mu.Lock()
+	client, merge := s.client, s.merge
+	s.mu.Unlock()
+	if !s.writeEnabled.CurrentlyActive() {
+		return nil
+	}
+	current := statusCol.GetKey(key)
+	if current == nil {
+		return clearStatus(s, client, merge, getStatus, key)
+	}
+	if !ownsStatus(s.tagWatcher, current.Obj) {
+		return nil
+	}
+	err := writeStatus(client, current.Obj, &current.Status, getStatus, merge)
+	if kerrors.IsConflict(err) {
+		// The object changed since the status collection computed status for it. Once the collection observes the
+		// newer object, the key is enqueued again, so there is no need to retry with the outdated one.
+		log.Debugf("conflict writing status for %v, waiting for the newer object: %v", key, err)
+		return nil
+	}
+	return err
+}
+
+// clearStatus clears the status of an object we no longer compute status for, for example because it no longer
+// belongs to our class. Nothing will enqueue the key again, so this reads the current object from the API server,
+// and returns an error to retry on conflicts.
+func clearStatus[I controllers.Object, IS any](s *StatusCollections, client kube.Client, merge MergeFunc, getStatus func(I) IS, key string) error {
+	namespace, name, _ := cache.SplitMetaNamespaceKey(key)
+	obj, err := getLatest[I](client, namespace, name)
+	if err != nil {
+		// Not found means the object was deleted, so there is no status to clear.
+		return controllers.IgnoreNotFound(err)
+	}
+	if !ownsStatus(s.tagWatcher, obj) {
+		return nil
+	}
+	var empty IS
+	return writeStatus(client, obj, &empty, getStatus, merge)
 }
 
 func reconcileStatus[I controllers.Object, IS any](
