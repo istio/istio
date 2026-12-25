@@ -1,0 +1,13 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+
+releaseNotes:
+  - |
+    **Added** a feature flag `AMBIENT_ENABLE_LEGACY_ISTIO_MTLS_TUNNEL` (default `false`). When enabled, ambient
+    workloads labeled `security.istio.io/tlsMode=istio` that do not support HBONE are marked with the
+    `LEGACY_ISTIO_MTLS` tunnel protocol in WDS: ztunnel logs a warning when it falls back to plaintext for such
+    workloads, and waypoints originate Istio mTLS to them on the final hop instead of sending plaintext. A
+    `DestinationRule` TLS setting takes precedence, with mode `DISABLE` as the per-service opt-out. Keep the flag
+    disabled until every ztunnel in the mesh can parse the `LEGACY_ISTIO_MTLS` tunnel protocol; older ztunnels
+    cannot and treat the destination as unknown.
