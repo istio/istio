@@ -17,6 +17,8 @@ package host
 import (
 	"sort"
 	"strings"
+
+	"istio.io/istio/pkg/util/sets"
 )
 
 // Names is a collection of Name; it exists so it's easy to sort hostnames consistently across Istio.
@@ -82,17 +84,38 @@ func (h Names) Contains(host Name) bool {
 //	Names([]).Intersection(Names(["bar.com"])                           = Names([])
 func (h Names) Intersection(other Names) Names {
 	result := make(Names, 0, len(h))
+	// Avoid allocating a set for small intersections. A wildcard can match
+	// every host, making a linear duplicate check per match quadratic.
+	const linearScanLimit = 32
+	var seen sets.Set[Name]
 	for _, hHost := range h {
 		for _, oHost := range other {
-			if hHost.SubsetOf(oHost) {
-				if !result.Contains(hHost) {
-					result = append(result, hHost)
-				}
-			} else if oHost.SubsetOf(hHost) {
-				if !result.Contains(oHost) {
-					result = append(result, oHost)
+			var match Name
+			switch {
+			case hHost.SubsetOf(oHost):
+				match = hHost
+			case oHost.SubsetOf(hHost):
+				match = oHost
+			default:
+				continue
+			}
+
+			if seen == nil && len(result) == linearScanLimit {
+				// Bound the hint in case only a small fraction of a large input matches.
+				size := min(1024, max(len(h), len(other)))
+				seen = sets.NewWithLength[Name](size).InsertAll(result...)
+				if size > cap(result) {
+					result = append(make(Names, 0, size), result...)
 				}
 			}
+			if seen != nil {
+				if seen.InsertContains(match) {
+					continue
+				}
+			} else if result.Contains(match) {
+				continue
+			}
+			result = append(result, match)
 		}
 	}
 	return result
