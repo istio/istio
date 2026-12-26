@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63610
+releaseNotes:
+- |
+  **Fixed** `istio-cni` logging a warning when it gets an update for a pod that was already deleted. This is expected for short-lived pods, so it is now logged at debug level.
