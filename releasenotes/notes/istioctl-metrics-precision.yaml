@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: istioctl
+releaseNotes:
+  - |
+    **Fixed** `istioctl experimental metrics` truncating fractional milliseconds
+    in the P50, P90 and P99 latency columns.
