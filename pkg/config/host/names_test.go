@@ -99,6 +99,39 @@ func TestNamesIntersection(t *testing.T) {
 	}
 }
 
+func TestNamesIntersectionOrder(t *testing.T) {
+	hosts := make(host.Names, 128)
+	for i := range hosts {
+		hosts[i] = host.Name(fmt.Sprintf("service-%03d.example.com", len(hosts)-i))
+	}
+	// The same hosts can match several wildcard and exact names. Keep the
+	// first occurrence even when individual names repeat late in the input.
+	want := append(host.Names{hosts[42]}, hosts[:42]...)
+	want = append(want, hosts[43:]...)
+	listeners := host.Names{hosts[42], "*.example.com", "*", hosts[0]}
+	if got := listeners.Intersection(hosts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func BenchmarkNamesIntersection(b *testing.B) {
+	for _, size := range []int{1, 8, 64, 1024} {
+		hosts := make(host.Names, size)
+		for i := range hosts {
+			hosts[i] = host.Name(fmt.Sprintf("service-%04d.example.com", i))
+		}
+		for _, pattern := range []host.Name{"*.example.com", "*.other.com"} {
+			b.Run(fmt.Sprintf("%s/%d", pattern, size), func(b *testing.B) {
+				listeners := host.Names{pattern}
+				b.ReportAllocs()
+				for b.Loop() {
+					_ = listeners.Intersection(hosts)
+				}
+			})
+		}
+	}
+}
+
 func TestNamesForNamespace(t *testing.T) {
 	tests := []struct {
 		hosts     []string
