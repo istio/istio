@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -247,7 +248,11 @@ func vectorValue(promAPI promv1.API, query string) (float64, error) {
 }
 
 func convertLatencyToDuration(val float64) time.Duration {
-	return time.Duration(val) * time.Millisecond
+	// A histogram without observations may yield NaN. Treat it like an empty vector.
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0
+	}
+	return time.Duration(val * float64(time.Millisecond))
 }
 
 func printHeader(writer io.Writer) {

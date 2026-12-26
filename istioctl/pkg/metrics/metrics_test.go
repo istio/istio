@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -99,6 +100,25 @@ func TestAPI(t *testing.T) {
 
 var _ promv1.API = mockPromAPI{}
 
+func TestConvertLatencyToDuration(t *testing.T) {
+	for _, tt := range []struct {
+		milliseconds float64
+		want         time.Duration
+	}{
+		{0, 0},
+		{math.NaN(), 0},
+		{math.Inf(1), 0},
+		{math.Inf(-1), 0},
+		{0.75, 750 * time.Microsecond},
+		{2, 2 * time.Millisecond},
+		{4.95, 4950 * time.Microsecond},
+	} {
+		if got := convertLatencyToDuration(tt.milliseconds); got != tt.want {
+			t.Errorf("convertLatencyToDuration(%v) = %v, want %v", tt.milliseconds, got, tt.want)
+		}
+	}
+}
+
 func TestPrintMetrics(t *testing.T) {
 	mockProm := mockPromAPI{
 		cannedResponse: map[string]prometheus_model.Value{
@@ -130,7 +150,7 @@ func TestPrintMetrics(t *testing.T) {
 	output := out.String()
 
 	expectedOutput := `                                  WORKLOAD    TOTAL RPS    ERROR RPS  P50 LATENCY  P90 LATENCY  P99 LATENCY
-                                   details        0.040        0.000          2ms          4ms          4ms
+                                   details        0.040        0.000        2.5ms        4.5ms       4.95ms
 `
 	if output != expectedOutput {
 		t.Fatalf("Unexpected output; got:\n %q\nwant:\n %q", output, expectedOutput)
