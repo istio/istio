@@ -577,7 +577,7 @@ func TestGenCertFromCSR(t *testing.T) {
 	certFile := "../testdata/cert.pem"
 	keycert, err := NewVerifiedKeyCertBundleFromFile(certFile, keyFile, nil, certFile, "")
 	if err != nil {
-		t.Errorf("Failed to load CA key and cert from files: %s, %s", keyFile, certFile)
+		t.Fatalf("Failed to load CA key and cert from files: %s, %s: %v", keyFile, certFile, err)
 	}
 	signingCert, signingKey, _, _ := keycert.GetAll()
 
