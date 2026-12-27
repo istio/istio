@@ -414,7 +414,7 @@ func (configgen *ConfigGeneratorImpl) buildSidecarOutboundHTTPRouteConfig(
 		}
 	}
 	if !cacheHit {
-		virtualHosts, resource, routeCache = BuildSidecarOutboundVirtualHosts(node, req.Push, routeName, listenerPort, efKeys, configgen.Cache)
+		virtualHosts, resource, routeCache = BuildSidecarOutboundVirtualHosts(node, req.Push, routeName, listenerPort, useSniffing, efKeys, configgen.Cache)
 		if resource != nil {
 			return resource, true
 		}
@@ -423,9 +423,6 @@ func (configgen *ConfigGeneratorImpl) buildSidecarOutboundHTTPRouteConfig(
 			vHostCache[listenerPort] = virtualHosts
 		}
 
-		// FIXME: This will ignore virtual services with hostnames that do not match any service in the registry
-		// per api spec, these hostnames + routes should appear in the virtual hosts (think bookinfo.com and
-		// productpage.ns1.svc.cluster.local). See the TODO in BuildSidecarOutboundVirtualHosts for the right solution
 		if useSniffing {
 			virtualHosts = getVirtualHostsForSniffedServicePort(virtualHosts, routeName)
 		}
@@ -532,6 +529,7 @@ func selectVirtualServices(virtualServices []*config.Config, servicesByName map[
 func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext,
 	routeName string,
 	listenerPort int,
+	useSniffing bool,
 	efKeys []string,
 	xdsCache model.XdsCache,
 ) ([]*route.VirtualHost, *discovery.Resource, *istio_route.Cache) {
@@ -622,8 +620,10 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 		}
 	}
 
-	// This is hack to keep consistent with previous behavior.
-	if listenerPort != 80 {
+	// For sniffed routes, the route name identifies a host rather than just a port.
+	// Keep virtual services without a matching registry service so their host routes
+	// can be included when selecting the virtual host for that route name.
+	if listenerPort != 80 && !useSniffing {
 		// only select virtualServices that matches a service
 		virtualServices = selectVirtualServices(virtualServices, servicesByName)
 	}
@@ -631,7 +631,7 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 	mostSpecificWildcardVsIndex := egressListener.MostSpecificWildcardVirtualServiceIndex()
 	// Get list of virtual services bound to the mesh gateway
 	virtualHostWrappers := istio_route.BuildSidecarVirtualHostWrapper(node, push,
-		servicesByName, virtualServices, listenerPort, mostSpecificWildcardVsIndex,
+		servicesByName, virtualServices, listenerPort, useSniffing, mostSpecificWildcardVsIndex,
 	)
 
 	vHostPortMap := make(map[int][]*route.VirtualHost)

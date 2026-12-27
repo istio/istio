@@ -104,7 +104,7 @@ type VirtualHostWrapper struct {
 // and a list of Services from the service registry. Services are indexed by FQDN hostnames.
 // The list of Services is also passed to allow maintaining consistent ordering.
 func BuildSidecarVirtualHostWrapper(node *model.Proxy, push *model.PushContext, serviceRegistry map[host.Name]*model.Service,
-	virtualServices []*config.Config, listenPort int, mostSpecificWildcardVsIndex map[host.Name]types.NamespacedName,
+	virtualServices []*config.Config, listenPort int, useSniffing bool, mostSpecificWildcardVsIndex map[host.Name]types.NamespacedName,
 ) []VirtualHostWrapper {
 	out := make([]VirtualHostWrapper, 0)
 
@@ -112,7 +112,7 @@ func BuildSidecarVirtualHostWrapper(node *model.Proxy, push *model.PushContext, 
 	for _, virtualService := range virtualServices {
 		hashByDestination := hashForVirtualService(push, node, *virtualService)
 		wrappers := buildSidecarVirtualHostsForVirtualService(
-			node, virtualService, serviceRegistry, hashByDestination, listenPort, push, mostSpecificWildcardVsIndex,
+			node, virtualService, serviceRegistry, hashByDestination, listenPort, useSniffing, push, mostSpecificWildcardVsIndex,
 		)
 		out = append(out, wrappers...)
 	}
@@ -234,6 +234,7 @@ func buildSidecarVirtualHostsForVirtualService(
 	serviceRegistry map[host.Name]*model.Service,
 	hashByDestination DestinationHashMap,
 	listenPort int,
+	useSniffing bool,
 	push *model.PushContext,
 	mostSpecificWildcardVsIndex map[host.Name]types.NamespacedName,
 ) []VirtualHostWrapper {
@@ -295,10 +296,10 @@ func buildSidecarVirtualHostsForVirtualService(
 	}
 
 	if len(serviceByPort) == 0 {
-		if listenPort == 80 {
+		if listenPort == 80 || useSniffing {
 			// TODO: This is a gross HACK. Fix me. Its a much bigger surgery though, due to the way
 			// the current code is written.
-			serviceByPort[80] = nil
+			serviceByPort[listenPort] = nil
 		}
 	}
 

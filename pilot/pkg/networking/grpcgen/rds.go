@@ -53,7 +53,7 @@ func buildHTTPRoute(node *model.Proxy, push *model.PushContext, routeName string
 		return nil
 	}
 
-	virtualHosts, _, _ := core.BuildSidecarOutboundVirtualHosts(node, push, routeName, port, nil, &model.DisabledCache{})
+	virtualHosts, _, _ := core.BuildSidecarOutboundVirtualHosts(node, push, routeName, port, false, nil, &model.DisabledCache{})
 
 	// gRPC-xDS clients self-filter by subscribing to individual route configs by name (e.g.
 	// "outbound|443||svc.ns.svc.cluster.local"). Filter the returned virtual hosts to only include

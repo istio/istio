@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 62527
+releaseNotes:
+- |
+  **Fixed** sidecar protocol sniffing routes dropping VirtualService hosts that are not present in the service registry.

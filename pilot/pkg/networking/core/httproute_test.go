@@ -1257,6 +1257,22 @@ func TestSidecarOutboundHTTPRouteConfig(t *testing.T) {
 		},
 		Spec: virtualServiceSpec7,
 	}
+	virtualServiceSniffing := config.Config{
+		Meta: config.Meta{
+			GroupVersionKind: gvk.VirtualService,
+			Name:             "sniffed-external-host",
+			Namespace:        "not-default",
+		},
+		Spec: &networking.VirtualService{
+			Hosts:    []string{"test-private-3.com"},
+			Gateways: []string{"mesh"},
+			Http: []*networking.HTTPRoute{{
+				Route: []*networking.HTTPRouteDestination{{
+					Destination: &networking.Destination{Host: "test.com"},
+				}},
+			}},
+		},
+	}
 
 	// With the config above, RDS should return a valid route for the following route names
 	// port 9000 - [bookinfo.com:9999, *.bookinfo.com:9990], [bookinfo.com:70, *.bookinfo.com:70] but no bookinfo.com
@@ -1598,6 +1614,17 @@ func TestSidecarOutboundHTTPRouteConfig(t *testing.T) {
 				},
 			},
 			registryOnly: true,
+		},
+		{
+			name:                  "sniffed route includes virtual service host with no service in registry",
+			routeName:             "test-private-3.com:8080",
+			sidecarConfig:         nil,
+			virtualServiceConfigs: []*config.Config{&virtualServiceSniffing},
+			expectedHosts: map[string]map[string]bool{
+				"test-private-3.com:8080": {"*": true},
+			},
+			expectedRoutes: 1,
+			registryOnly:   true,
 		},
 		{
 			name:                  "no sidecar config - import headless service from other namespaces: 8888",
