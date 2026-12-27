@@ -135,6 +135,7 @@ _internal_defaults_do_not_set:
   # in the same namespace as itself.
   trustedZtunnelNamespace: ""
   # Set this if you install ztunnel with a name different from the default.
+  # A comma-separated list can be used to trust multiple ztunnel installations.
   trustedZtunnelName: ""
 
   sidecarInjectorWebhook:
