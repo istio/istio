@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63554
+
+releaseNotes:
+  - |
+    **Fixed** an issue that prevented gateways from applying changes to the
+    endpoint picker Service name, port, or failure mode in an `InferencePool`
+    until users restarted Istiod or modified the associated `HTTPRoute`.
