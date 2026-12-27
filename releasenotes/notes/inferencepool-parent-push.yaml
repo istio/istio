@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** an issue where a gateway could send requests to an `InferencePool` without asking its endpoint picker. This happened when the status of the `HTTPRoute` was written some time after the route was created, for example while no istiod was the leader, and lasted until the next push for that gateway.
