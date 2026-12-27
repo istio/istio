@@ -114,3 +114,32 @@ spec:
     - destination:
         host: productpage
 ---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: shop
+  namespace: foo
+spec:
+  hosts:
+  - shop.productpage.c
+  exportTo:
+  - '.'
+  http:
+  - route:
+    - destination:
+        host: productpage
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: store
+  namespace: bar
+spec:
+  hosts:
+  - store.productpage.d
+  exportTo:
+  - '*'
+  http:
+  - route:
+    - destination:
+        host: productpage

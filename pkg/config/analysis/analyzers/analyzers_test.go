@@ -433,6 +433,32 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		name:           "virtualServiceConflictingMeshGatewayHostsWithDefaultExportTo",
+		inputFiles:     []string{"testdata/virtualservice_conflictingmeshgatewayhosts.yaml"},
+		meshConfigFile: "testdata/virtualservice_default_exportto.yaml",
+		analyzer:       &virtualservice.ConflictingMeshGatewayHostsAnalyzer{},
+		expected: []message{
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService team3/ratings"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService team4/ratings"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/productpage"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/bogus-productpage"},
+		},
+	},
+	{
+		name:           "virtualServiceConflictingMeshGatewayHostsWithDefaultExportToNone",
+		inputFiles:     []string{"testdata/virtualservice_conflictingmeshgatewayhosts_with_exportto.yaml"},
+		meshConfigFile: "testdata/virtualservice_default_exportto_none.yaml",
+		analyzer:       &virtualservice.ConflictingMeshGatewayHostsAnalyzer{},
+		expected: []message{
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/productpage-c"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/productpage-c"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/productpage-d"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/productpage-d"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/shop"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/store"},
+		},
+	},
+	{
 		name:       "virtualServiceConflictingMeshGatewayHostsWithExportTo",
 		inputFiles: []string{"testdata/virtualservice_conflictingmeshgatewayhosts_with_exportto.yaml"},
 		analyzer:   &virtualservice.ConflictingMeshGatewayHostsAnalyzer{},
@@ -443,6 +469,8 @@ var testGrid = []testCase{
 			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/productpage-c"},
 			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/productpage-d"},
 			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/productpage-d"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService foo/shop"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService bar/store"},
 		},
 	},
 	{
