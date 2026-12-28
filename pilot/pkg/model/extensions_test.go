@@ -16,6 +16,7 @@ package model
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -713,6 +714,14 @@ func TestDynamicModuleWrapper(t *testing.T) {
 			assert.Equal(t, filter.GetDynamicModuleConfig().GetModule().GetRemote().GetHttpUri().GetUri(), "oci://"+url)
 		})
 	}
+	t.Run("file with sha256 is discarded", func(t *testing.T) {
+		if wrap(&extensions.DynamicModuleConfig{Url: "file:///opt/native.so", Sha256: strings.Repeat("a", 64)}) != nil {
+			t.Fatal("expected Pilot to discard a file:// dynamic module with sha256")
+		}
+		if wrap(&extensions.DynamicModuleConfig{Url: "file:///opt/native.so"}) == nil {
+			t.Fatal("expected Pilot to keep a file:// dynamic module without sha256")
+		}
+	})
 	for name, url := range map[string]string{"missing URL": "", "invalid URL": "http://foo\x7fbar"} {
 		t.Run(name, func(t *testing.T) {
 			if wrap(&extensions.DynamicModuleConfig{Url: url}) != nil {

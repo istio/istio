@@ -3574,6 +3574,18 @@ func validateExtensionURLDigest(moduleURL, sha256 string) error {
 	return nil
 }
 
+// validateDynamicModuleLocalSHA rejects a sha256 on a file:// DynamicModule. Envoy loads a local module by
+// name and cannot verify its checksum, so the checksum would be silently ignored.
+func validateDynamicModuleLocalSHA(moduleURL, sha256 string) error {
+	if sha256 == "" {
+		return nil
+	}
+	if u, err := pm.ParseExtensionModuleURL(moduleURL); err == nil && u.Scheme == "file" {
+		return fmt.Errorf("sha256 is not supported for file:// dynamic modules: the checksum of a local module cannot be verified")
+	}
+	return nil
+}
+
 // validateExtensionImagePullSecret validates the optional pull secret name of a Wasm or DynamicModule image.
 func validateExtensionImagePullSecret(imagePullSecret string) error {
 	if len(imagePullSecret) > 253 {
@@ -3690,7 +3702,12 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 				validateExtensionURLDigest(dynamicModule.Url, dynamicModule.Sha256),
 				validateExtensionImagePullSecret(dynamicModule.ImagePullSecret),
 				validateExtensionPluginName(dynamicModule.PluginName),
+				validateDynamicModuleLocalSHA(dynamicModule.Url, dynamicModule.Sha256),
 			)
+			if dynamicModule.VerificationKey != "" {
+				errs = AppendValidation(errs, WrapWarning(fmt.Errorf(
+					"dynamicModule.verificationKey is not supported yet and is ignored: the module signature is not verified")))
+			}
 		}
 
 		// Validate match selectors

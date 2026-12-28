@@ -347,8 +347,15 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			log.Warnf("trafficextension %v/%v discarded: dynamicModule.url is required", plugin.Namespace, plugin.Name)
 			return nil
 		}
-		if _, err := pm.ParseExtensionModuleURL(d.Url); err != nil {
+		u, err := pm.ParseExtensionModuleURL(d.Url)
+		if err != nil {
 			log.Warnf("trafficextension %v/%v discarded due to failure to parse DynamicModule URL: %s", plugin.Namespace, plugin.Name, err)
+			return nil
+		}
+		// Envoy loads a local module by name and cannot verify its checksum. Discard the extension
+		// rather than load a module whose checksum is silently not checked.
+		if u.Scheme == fileScheme && d.Sha256 != "" {
+			log.Warnf("trafficextension %v/%v discarded: sha256 is not supported for file:// dynamic modules", plugin.Namespace, plugin.Name)
 			return nil
 		}
 		// Normalize the image pull secret to the full resource name

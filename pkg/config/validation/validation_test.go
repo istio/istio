@@ -9360,6 +9360,18 @@ func TestValidateExtensionModuleURL(t *testing.T) {
 	}
 }
 
+func TestValidateDynamicModuleVerificationKeyWarning(t *testing.T) {
+	for _, key := range []string{"", "key"} {
+		warn, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{
+			DynamicModule: &extensions.DynamicModuleConfig{Url: "oci://registry/module:v1", VerificationKey: key},
+		}}})
+		assert.NoError(t, err)
+		if (warn != nil) != (key != "") {
+			t.Fatalf("verificationKey %q: got warning %v", key, warn)
+		}
+	}
+}
+
 func TestValidateExtensionURLDigest(t *testing.T) {
 	sha, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, tc := range []struct {
@@ -9407,6 +9419,8 @@ func TestValidateDynamicModule(t *testing.T) {
 		{name: "no scheme", url: "127.0.0.1:5000/module:v1", valid: true},
 		{name: "no scheme with registry hostname and port", url: "localhost:5000/module:v1", valid: true},
 		{name: "file", url: "file:///lib/module.so", valid: true},
+		{name: "file with sha", url: "file:///lib/module.so", sha: strings.Repeat("a", 64), valid: false},
+		{name: "https with sha", url: "https://registry/module.so", sha: strings.Repeat("a", 64), valid: true},
 		{name: "https", url: "https://registry/module.so", valid: true},
 		{name: "empty url", url: "", valid: false},
 		{name: "unsupported scheme", url: "ftp://registry/module.so", valid: false},
