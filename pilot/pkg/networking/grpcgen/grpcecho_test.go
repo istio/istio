@@ -232,10 +232,10 @@ spec:
 			distribution[res.Version]++
 		}
 
-		if err := expectAlmost(distribution["v1"], 20); err != nil {
+		if err := expectAlmost(distribution["v1"], 20, 10); err != nil {
 			return err
 		}
-		if err := expectAlmost(distribution["v2"], 80); err != nil {
+		if err := expectAlmost(distribution["v2"], 80, 10); err != nil {
 			return err
 		}
 		return nil
@@ -469,7 +469,8 @@ spec:
 			distribution[res.RawContent]++
 		}
 		for version, percent := range want {
-			if err := expectAlmost(distribution[version]/10, percent); err != nil {
+			// Below the smallest expected share, so that a backend without any traffic fails the test.
+			if err := expectAlmost(distribution[version]/10, percent, 3); err != nil {
 				return fmt.Errorf("%s: %v (distribution: %v)", version, err, distribution)
 			}
 		}
@@ -477,9 +478,9 @@ spec:
 	}, retry.Timeout(20*time.Second), retry.Delay(100*time.Millisecond))
 }
 
-func expectAlmost(got, want int) error {
-	if math.Abs(float64(want-got)) > 10 {
-		return fmt.Errorf("expected within %d of %d but got %d", 10, want, got)
+func expectAlmost(got, want, tolerance int) error {
+	if math.Abs(float64(want-got)) > float64(tolerance) {
+		return fmt.Errorf("expected within %d of %d but got %d", tolerance, want, got)
 	}
 	return nil
 }

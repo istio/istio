@@ -19,6 +19,7 @@ import (
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	roundrobin "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
 	wrrlocality "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/wrr_locality/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
@@ -249,20 +250,32 @@ func (b *clusterBuilder) applyLoadBalancing(c *cluster.Cluster, policy *networki
 // The policy is wrapped in `wrr_locality`, as gRPC does itself for ROUND_ROBIN (gRFC [A52]), so that
 // the locality weights sent over EDS are still honored.
 //
+// Older clients fall back to round robin. Those that support `load_balancing_policy` but not
+// `client_side_weighted_round_robin` skip it and use the `round_robin` entry that follows it. That
+// entry must be inside `wrr_locality`: clients NACK a `wrr_locality` without any policy they support,
+// even if another policy follows it. Those that predate `load_balancing_policy` use `lb_policy`.
+//
 // `lb_policy` must be left at ROUND_ROBIN rather than set to LOAD_BALANCING_POLICY_CONFIG as is done
 // for Envoy: gRPC-Go validates it even when `load_balancing_policy` is set and NACKs values it does
-// not know. Clients that predate `load_balancing_policy` support fall back to round robin.
+// not know.
 //
 // [A52]: https://github.com/grpc/proposal/blob/master/A52-xds-custom-lb-policies.md
 // [A58]: https://github.com/grpc/proposal/blob/master/A58-client-side-weighted-round-robin-lb-policy.md
 func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.LoadBalancerSettings_BackendUtilizationLB) {
+	endpointPicking := corexds.BuildBackendUtilizationPolicy(bu)
+	endpointPicking.Policies = append(endpointPicking.Policies, &cluster.LoadBalancingPolicy_Policy{
+		TypedExtensionConfig: &core.TypedExtensionConfig{
+			Name:        wellknown.EnvoyRoundRobinLbPolicy,
+			TypedConfig: protoconv.MessageToAny(&roundrobin.RoundRobin{}),
+		},
+	})
 	c.LoadBalancingPolicy = &cluster.LoadBalancingPolicy{
 		Policies: []*cluster.LoadBalancingPolicy_Policy{
 			{
 				TypedExtensionConfig: &core.TypedExtensionConfig{
 					Name: wellknown.EnvoyWrrLocalityLbPolicy,
 					TypedConfig: protoconv.MessageToAny(&wrrlocality.WrrLocality{
-						EndpointPickingPolicy: corexds.BuildBackendUtilizationPolicy(bu),
+						EndpointPickingPolicy: endpointPicking,
 					}),
 				},
 			},

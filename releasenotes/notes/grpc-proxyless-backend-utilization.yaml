@@ -6,4 +6,5 @@ issue:
 releaseNotes:
   - |
     **Added** support for the `backendUtilization` load balancer policy in gRPC proxyless clients. It is implemented with
-    gRPC's `weighted_round_robin` policy, which uses the ORCA load reports sent by the backends.
+    the `client_side_weighted_round_robin` load balancing policy, which uses the ORCA load reports sent by the backends.
+    Clients that do not support this policy use round robin.

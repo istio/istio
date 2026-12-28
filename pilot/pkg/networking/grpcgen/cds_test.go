@@ -20,6 +20,7 @@ import (
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	clientsidewrr "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	roundrobin "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
 	wrrlocality "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/wrr_locality/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -212,14 +213,10 @@ func TestApplyLoadBalancing(t *testing.T) {
 func TestApplyBackendUtilizationLoadBalancing(t *testing.T) {
 	t.Parallel()
 
-	// unpack asserts that the policy list holds exactly one policy with the given name, and
-	// unmarshals its config into out.
-	unpack := func(t *testing.T, policy *cluster.LoadBalancingPolicy, name string, out proto.Message) {
+	// unpack asserts that the policy has the given name, and unmarshals its config into out.
+	unpack := func(t *testing.T, policy *cluster.LoadBalancingPolicy_Policy, name string, out proto.Message) {
 		t.Helper()
-		if len(policy.GetPolicies()) != 1 {
-			t.Fatalf("expected exactly 1 load balancing policy, got %d", len(policy.GetPolicies()))
-		}
-		tec := policy.GetPolicies()[0].GetTypedExtensionConfig()
+		tec := policy.GetTypedExtensionConfig()
 		assert.Equal(t, tec.GetName(), name)
 		if err := tec.GetTypedConfig().UnmarshalTo(out); err != nil {
 			t.Fatalf("failed to unmarshal %s: %v", name, err)
@@ -272,11 +269,18 @@ func TestApplyBackendUtilizationLoadBalancing(t *testing.T) {
 			// gRPC-Go NACKs LOAD_BALANCING_POLICY_CONFIG.
 			assert.Equal(t, c.LbPolicy, cluster.Cluster_ROUND_ROBIN)
 
+			policies := c.GetLoadBalancingPolicy().GetPolicies()
+			assert.Equal(t, len(policies), 1)
 			locality := &wrrlocality.WrrLocality{}
-			unpack(t, c.GetLoadBalancingPolicy(), wellknown.EnvoyWrrLocalityLbPolicy, locality)
+			unpack(t, policies[0], wellknown.EnvoyWrrLocalityLbPolicy, locality)
+
+			// Clients use the first policy they support, so the order matters.
+			policies = locality.GetEndpointPickingPolicy().GetPolicies()
+			assert.Equal(t, len(policies), 2)
 			got := &clientsidewrr.ClientSideWeightedRoundRobin{}
-			unpack(t, locality.GetEndpointPickingPolicy(), wellknown.EnvoyClientSideWeightedRoundRobinLbPolicy, got)
+			unpack(t, policies[0], wellknown.EnvoyClientSideWeightedRoundRobinLbPolicy, got)
 			assert.Equal(t, got, test.want)
+			unpack(t, policies[1], wellknown.EnvoyRoundRobinLbPolicy, &roundrobin.RoundRobin{})
 		})
 	}
 }
