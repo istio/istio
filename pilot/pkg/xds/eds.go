@@ -172,6 +172,14 @@ func edsNeedsPush(req *model.PushRequest, proxy *model.Proxy) bool {
 		return true
 	}
 	for config := range req.ConfigsUpdated {
+		if config.Kind == kind.EnvoyFilter {
+			// CDS-impacting EnvoyFilters may replace existing clusters, and Envoy may need an EDS
+			// response to finish warming the replacements.
+			if req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS != 0 {
+				return true
+			}
+			continue
+		}
 		if !skippedEdsConfigs.Contains(config.Kind) {
 			return true
 		}
@@ -206,6 +214,13 @@ func canSendPartialFullPushes(req *model.PushRequest, proxy *model.Proxy) bool {
 	}
 
 	for cfg := range req.ConfigsUpdated {
+		if cfg.Kind == kind.EnvoyFilter {
+			// Any existing cluster may be replaced, so endpoints must be sent for all of them.
+			if req.EnvoyFilterImpact(cfg, proxy)&model.EnvoyFilterImpactCDS != 0 {
+				return false
+			}
+			continue
+		}
 		// Skipped kinds do not affect EDS and may be coalesced with an update that does.
 		// TODO(ilrudie): Address can affect waypoint endpoint tunnel metadata. We cannot determine
 		// which services are affected, so Address updates must conservatively trigger full EDS.
