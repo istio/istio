@@ -54,6 +54,7 @@ import (
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/maps"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/grpc"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/wellknown"
@@ -224,6 +225,16 @@ func separateVSHostsAndServices(virtualService config.Config,
 	return nonServiceRegistryHosts, matchingRegistryServices
 }
 
+// lookupDestinationService resolves a VirtualService destination for a sidecar. serviceRegistry only holds the services
+// the egress listener selects on the listener port, so destinations that are imported only through a VirtualService, or
+// that are exposed on a different port, are resolved from the SidecarScope.
+func lookupDestinationService(node *model.Proxy, serviceRegistry map[host.Name]*model.Service, name host.Name) *model.Service {
+	if svc, f := serviceRegistry[name]; f {
+		return svc
+	}
+	return node.SidecarScope.GetService(name)
+}
+
 // buildSidecarVirtualHostsForVirtualService creates virtual hosts corresponding to a virtual service.
 // Called for each port to determine the list of vhosts on the given port.
 // It may return an empty list if no VirtualService rule has a matching service.
@@ -248,7 +259,7 @@ func buildSidecarVirtualHostsForVirtualService(
 		Mesh:                      push.Mesh,
 		Push:                      push,
 		LookupService: func(name host.Name) *model.Service {
-			return serviceRegistry[name]
+			return lookupDestinationService(node, serviceRegistry, name)
 		},
 		LookupDestinationCluster: GetDestinationCluster,
 		LookupHash: func(destination *networking.HTTPRouteDestination) *networking.LoadBalancerSettings_ConsistentHashLB {
@@ -587,9 +598,12 @@ func TranslateRoute(
 	for _, hostname := range hostnames {
 		svc := opts.LookupService(hostname)
 		perSvcStatefulConfig := util.MaybeBuildStatefulSessionFilterConfig(svc)
+		if perSvcStatefulConfig == nil {
+			continue
+		}
 		// This means we have more than one stateful config for the same route because of weighed destinations.
 		// We should just pick the first and give a warning.
-		if perSvcStatefulConfig != nil && statefulConfig != nil {
+		if statefulConfig != nil {
 			log.Warnf("More than one stateful config for the same route %s. Picking the first one.", routeName)
 			break
 		}
@@ -1647,20 +1661,40 @@ func GetConsistentHashForVirtualService(push *model.PushContext, node *model.Pro
 	return hashForVirtualService(push, node, virtualService)
 }
 
-// DestinationRuleDependencies returns all DestinationRules that can contribute a consistent-hash policy to a route
-// configuration. It intentionally includes every candidate service and VirtualService; this conservative set lets the
-// RDS cache be checked before route protos are built without risking stale entries.
-func DestinationRuleDependencies(push *model.PushContext,
-	node *model.Proxy, virtualServices []*config.Config, services []*model.Service,
-) []*model.ConsolidatedDestRule {
-	var result []*model.ConsolidatedDestRule
+// CacheDependencies returns the services and DestinationRules, other than the given listener services, that a route
+// configuration can depend on:
+//   - the services that VirtualServices route or mirror to and that are not in serviceRegistry, sorted by hostname.
+//   - all DestinationRules that can contribute a consistent-hash policy.
+//
+// It intentionally includes every candidate service and VirtualService; this conservative set lets the RDS cache be
+// checked before route protos are built without risking stale entries. Both are collected together so that the
+// VirtualService routes are only walked once.
+func CacheDependencies(push *model.PushContext, node *model.Proxy, virtualServices []*config.Config,
+	services []*model.Service, serviceRegistry map[host.Name]*model.Service,
+) ([]*model.Service, []*model.ConsolidatedDestRule) {
+	destinationServices := make(map[host.Name]*model.Service)
+	addDestination := func(destination *networking.Destination) {
+		name := host.Name(destination.GetHost())
+		if _, f := serviceRegistry[name]; f {
+			return
+		}
+		if svc := lookupDestinationService(node, serviceRegistry, name); svc != nil {
+			destinationServices[name] = svc
+		}
+	}
+	var destinationRules []*model.ConsolidatedDestRule
 	for _, virtualService := range virtualServices {
 		for _, httpRoute := range virtualService.Spec.(*networking.VirtualService).Http {
 			for _, destination := range httpRoute.Route {
+				addDestination(destination.GetDestination())
 				hash, dr := HashForHTTPDestination(push, node, destination)
 				if hash != nil {
-					result = append(result, dr)
+					destinationRules = append(destinationRules, dr)
 				}
+			}
+			addDestination(httpRoute.Mirror)
+			for _, mirror := range httpRoute.Mirrors {
+				addDestination(mirror.GetDestination())
 			}
 		}
 	}
@@ -1671,11 +1705,13 @@ func DestinationRuleDependencies(push *model.PushContext,
 			}
 			hash, dr := hashForService(push, node, svc, port)
 			if hash != nil {
-				result = append(result, dr)
+				destinationRules = append(destinationRules, dr)
 			}
 		}
 	}
-	return result
+	return slices.SortBy(maps.Values(destinationServices), func(svc *model.Service) string {
+		return string(svc.Hostname)
+	}), destinationRules
 }
 
 // HashForHTTPDestination return the ConsistentHashLB and the DestinationRule associated with HTTP route destination.

@@ -393,7 +393,8 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 		}
 		// Compute a conservative dependency set before building route protos. This lets a cache hit
 		// skip VirtualHost and Route construction entirely.
-		routeCache.DestinationRules = istio_route.DestinationRuleDependencies(push, node, virtualServices, services)
+		routeCache.DestinationServices, routeCache.DestinationRules = istio_route.CacheDependencies(
+			push, node, virtualServices, services, servicesByName)
 		if resource := xdsCache.Get(routeCache); resource != nil && !features.EnableUnsafeAssertions {
 			return nil, resource, routeCache
 		}

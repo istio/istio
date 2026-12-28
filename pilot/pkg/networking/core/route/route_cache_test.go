@@ -28,6 +28,35 @@ import (
 	"istio.io/istio/pkg/util/sets"
 )
 
+func TestClearRDSCacheOnDestinationServiceUpdate(t *testing.T) {
+	xdsCache := model.NewXdsCache()
+	service := func(namespace string) *model.Service {
+		return &model.Service{Hostname: "back.com", Attributes: model.ServiceAttributes{Namespace: namespace}}
+	}
+	entry := Cache{ListenerPort: 80, DestinationServices: []*model.Service{service("default")}}
+	xdsCache.Add(&entry, &model.PushRequest{Start: time.Now()}, &discovery.Resource{Name: "bar"})
+
+	// proxies resolving the destination differently must not share an entry
+	for _, other := range []Cache{
+		{ListenerPort: 80},
+		{ListenerPort: 80, DestinationServices: []*model.Service{service("other")}},
+		{ListenerPort: 80, Services: []*model.Service{service("default")}},
+	} {
+		if xdsCache.Get(&other) != nil {
+			t.Fatalf("unexpected cache hit for %+v", other)
+		}
+	}
+
+	xdsCache.Clear(sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "back.com", Namespace: "other"}))
+	if xdsCache.Get(&entry) == nil {
+		t.Fatal("rds cache was cleared by irrelevant service update")
+	}
+	xdsCache.Clear(sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "back.com", Namespace: "default"}))
+	if xdsCache.Get(&entry) != nil {
+		t.Fatal("rds cache was not cleared")
+	}
+}
+
 func TestClearRDSCacheOnVsUpdate(t *testing.T) {
 	xdsCache := model.NewXdsCache()
 	// root virtual service
