@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/apimachinery/pkg/types"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	extensions "istio.io/api/extensions/v1alpha1"
 	typeapi "istio.io/api/type/v1beta1"
@@ -358,17 +359,23 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			log.Warnf("trafficextension %v/%v discarded: sha256 is not supported for file:// dynamic modules", plugin.Namespace, plugin.Name)
 			return nil
 		}
-		// Normalize the image pull secret to the full resource name
+		// Normalize the image pull secret to the full resource name. Discard the extension if the secret
+		// cannot be resolved: clearing it would also clear PullSecretRequired, and the agent would then
+		// pull the module with its default credentials.
 		if d.ImagePullSecret != "" {
+			if errs := k8svalidation.IsDNS1123Subdomain(d.ImagePullSecret); len(errs) > 0 {
+				log.Warnf("trafficextension %v/%v discarded: dynamicModule.imagePullSecret %q is not a Secret name: %s",
+					plugin.Namespace, plugin.Name, d.ImagePullSecret, strings.Join(errs, "; "))
+				return nil
+			}
 			sr, err := credentials.ParseResourceName(credentials.ToResourceName(d.ImagePullSecret), plugin.Namespace, "", "")
 			if err != nil {
-				log.Debugf("Failed to parse DynamicModule secret resource name %v", err)
-				d.ImagePullSecret = ""
-			} else {
-				// The secret must be co-located with the TrafficExtension, as for Wasm.
-				sr.Namespace = plugin.Namespace
-				d.ImagePullSecret = sr.KubernetesResourceName()
+				log.Warnf("trafficextension %v/%v discarded: failed to parse dynamicModule.imagePullSecret: %v", plugin.Namespace, plugin.Name, err)
+				return nil
 			}
+			// The secret must be co-located with the TrafficExtension, as for Wasm.
+			sr.Namespace = plugin.Namespace
+			d.ImagePullSecret = sr.KubernetesResourceName()
 		}
 	} else if lua != nil {
 		// Validate Lua config

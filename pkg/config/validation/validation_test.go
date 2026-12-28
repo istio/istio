@@ -9434,6 +9434,10 @@ func TestValidateDynamicModule(t *testing.T) {
 		{name: "pluginName too long", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 257), valid: false},
 		{name: "imagePullSecret at limit", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 253), valid: true},
 		{name: "imagePullSecret too long", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 254), valid: false},
+		{name: "imagePullSecret", url: "oci://registry/module:v1", imagePullSecret: "registry-secret.v1", valid: true},
+		{name: "imagePullSecret uppercase", url: "oci://registry/module:v1", imagePullSecret: "Registry", valid: false},
+		{name: "imagePullSecret with namespace", url: "oci://registry/module:v1", imagePullSecret: "other-ns/pull", valid: false},
+		{name: "imagePullSecret with scheme", url: "oci://registry/module:v1", imagePullSecret: "kubernetes://pull", valid: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{

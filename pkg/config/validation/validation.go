@@ -31,6 +31,7 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/lestrrat-go/jwx/jwk"
 	"google.golang.org/protobuf/types/known/durationpb"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	"istio.io/api/annotation"
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -3586,6 +3587,19 @@ func validateDynamicModuleLocalSHA(moduleURL, sha256 string) error {
 	return nil
 }
 
+// validateDynamicModuleImagePullSecret requires the pull secret of a DynamicModule to be a Secret name.
+// Pilot discards a DynamicModule whose pull secret it cannot resolve, so that the agent never falls back
+// to its default credentials.
+func validateDynamicModuleImagePullSecret(imagePullSecret string) error {
+	if imagePullSecret == "" {
+		return nil
+	}
+	if errs := k8svalidation.IsDNS1123Subdomain(imagePullSecret); len(errs) > 0 {
+		return fmt.Errorf("imagePullSecret must be the name of a Secret in the same namespace: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
 // validateExtensionImagePullSecret validates the optional pull secret name of a Wasm or DynamicModule image.
 func validateExtensionImagePullSecret(imagePullSecret string) error {
 	if len(imagePullSecret) > 253 {
@@ -3700,7 +3714,7 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 				validateExtensionModuleURL(dynamicModule.Url),
 				validateExtensionSHA(dynamicModule.Sha256),
 				validateExtensionURLDigest(dynamicModule.Url, dynamicModule.Sha256),
-				validateExtensionImagePullSecret(dynamicModule.ImagePullSecret),
+				validateDynamicModuleImagePullSecret(dynamicModule.ImagePullSecret),
 				validateExtensionPluginName(dynamicModule.PluginName),
 				validateDynamicModuleLocalSHA(dynamicModule.Url, dynamicModule.Sha256),
 			)

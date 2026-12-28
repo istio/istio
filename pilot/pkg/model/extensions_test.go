@@ -729,13 +729,15 @@ func TestDynamicModuleWrapper(t *testing.T) {
 			}
 		})
 	}
-	t.Run("invalid image pull secret is dropped", func(t *testing.T) {
-		wrapper := wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: "configmap://name"})
-		if wrapper == nil {
-			t.Fatal("missing wrapper")
-		}
-		assert.Equal(t, wrapper.GetDynamicModule().ImagePullSecret, "")
-	})
+	// Clearing an unresolvable pull secret would make the agent pull with its default credentials,
+	// so the extension is discarded instead.
+	for _, secret := range []string{"configmap://name", "other-ns/pull", "kubernetes://pull", "Pull"} {
+		t.Run("invalid image pull secret "+secret+" is discarded", func(t *testing.T) {
+			if wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: secret}) != nil {
+				t.Fatalf("expected Pilot to discard imagePullSecret %q", secret)
+			}
+		})
+	}
 }
 
 // Wasm and dynamic modules must read a schemeless URL with a registry port the same way,
