@@ -88,8 +88,8 @@ func (e *EcdsGenerator) Generate(proxy *model.Proxy, w *model.WatchedResource, r
 
 	// When referenced configs are ONLY updated (like secret update), we should push
 	// if the referenced config is relevant for ECDS. A secret update is relevant
-	// only if it is referred via WASM plugin.
-	if onlyReferencedConfigsUpdated(req, proxy) {
+	// only if it is referred via WASM plugin. Forced pushes are never skipped.
+	if !req.Forced && onlyReferencedConfigsUpdated(req, proxy) {
 		updatedSecrets := model.ConfigsOfKind(req.ConfigsUpdated, kind.Secret)
 		needsPush := false
 		for _, sr := range wasmSecrets {
