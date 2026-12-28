@@ -49,11 +49,13 @@ type Cache struct {
 	// AllowAny indicates if the proxy should allow all outbound traffic or only known registries
 	AllowAny bool
 
-	ListenerPort     int
-	Services         []*model.Service
-	VirtualServices  []*config.Config
-	DestinationRules []*model.ConsolidatedDestRule
-	EnvoyFilterKeys  []string
+	ListenerPort int
+	Services     []*model.Service
+	// DestinationServices are the VirtualService destinations that are not part of Services.
+	DestinationServices []*model.Service
+	VirtualServices     []*config.Config
+	DestinationRules    []*model.ConsolidatedDestRule
+	EnvoyFilterKeys     []string
 }
 
 func (r *Cache) Type() string {
@@ -84,7 +86,7 @@ func (r *Cache) Cacheable() bool {
 }
 
 func (r *Cache) DependentConfigs() []model.ConfigHash {
-	size := len(r.Services) + len(r.VirtualServices) + len(r.EnvoyFilterKeys)
+	size := len(r.Services) + len(r.DestinationServices) + len(r.VirtualServices) + len(r.EnvoyFilterKeys)
 	for _, mergedDR := range r.DestinationRules {
 		size += len(mergedDR.GetFrom())
 	}
@@ -98,6 +100,13 @@ func (r *Cache) DependentConfigs() []model.ConfigHash {
 		for _, alias := range svc.Attributes.Aliases {
 			configs = append(configs, model.ConfigKey{Kind: kind.ServiceEntry, Name: alias.Hostname.String(), Namespace: alias.Namespace}.HashCode())
 		}
+	}
+	for _, svc := range r.DestinationServices {
+		configs = append(configs, model.ConfigKey{
+			Kind:      kind.ServiceEntry,
+			Name:      string(svc.Hostname),
+			Namespace: svc.Attributes.Namespace,
+		}.HashCode())
 	}
 	// we don't need to add dependencies on delegate virtual services because they are handled by the virtual service controller
 	for _, vs := range r.VirtualServices {
@@ -151,6 +160,14 @@ func (r *Cache) Key() any {
 			h.WriteString(alias.Namespace)
 			h.Write(Separator)
 		}
+	}
+	h.Write(Separator)
+
+	for _, svc := range r.DestinationServices {
+		h.WriteString(string(svc.Hostname))
+		h.Write(Slash)
+		h.WriteString(svc.Attributes.Namespace)
+		h.Write(Separator)
 	}
 	h.Write(Separator)
 
