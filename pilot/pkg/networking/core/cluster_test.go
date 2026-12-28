@@ -5889,3 +5889,196 @@ func TestBackendPolicyRemovalClearsPortTLS(t *testing.T) {
 	cg.Env().SetPushContext(next)
 	check(false)
 }
+
+// TestBuildDeltaClustersSidecarEgressPortChange verifies that changing the ports a Sidecar egress
+// exposes for a multi-port service rebuilds that service's clusters over Delta CDS, including subset
+// clusters, and removes clusters for ports that are no longer exposed.
+// Regression test for https://github.com/istio/istio/issues/63513.
+func TestBuildDeltaClustersSidecarEgressPortChange(t *testing.T) {
+	const proxyNamespace = "foo"
+	svc := &model.Service{
+		Hostname: host.Name("multiport.com"),
+		Ports: []*model.Port{
+			{Name: "http", Port: 80, Protocol: protocol.HTTP},
+			{Name: "http-alt", Port: 8080, Protocol: protocol.HTTP},
+		},
+		Resolution: model.ClientSideLB,
+		Attributes: model.ServiceAttributes{Namespace: TestServiceNamespace},
+	}
+	sidecar := func(ports ...uint32) config.Config {
+		sc := &networking.Sidecar{}
+		for _, p := range ports {
+			sc.Egress = append(sc.Egress, &networking.IstioEgressListener{
+				Hosts: []string{TestServiceNamespace + "/multiport.com"},
+				Port:  &networking.SidecarPort{Number: p},
+			})
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Name: "default", Namespace: proxyNamespace},
+			Spec: sc,
+		}
+	}
+	destRule := config.Config{
+		Meta: config.Meta{GroupVersionKind: gvk.DestinationRule, Name: "multiport", Namespace: TestServiceNamespace},
+		Spec: &networking.DestinationRule{
+			Host:    "multiport.com",
+			Subsets: []*networking.Subset{{Name: "v1", Labels: map[string]string{"version": "v1"}}},
+		},
+	}
+	defaults := []string{"BlackHoleCluster", "InboundPassthroughCluster", "PassthroughCluster"}
+	cases := []struct {
+		name     string
+		before   []uint32
+		after    []uint32
+		watched  []string
+		removed  []string
+		expected []string
+	}{
+		{
+			name:     "swap port 80 for port 8080",
+			before:   []uint32{80},
+			after:    []uint32{8080},
+			watched:  []string{"outbound|80||multiport.com", "outbound|80|v1|multiport.com"},
+			removed:  []string{"outbound|80||multiport.com", "outbound|80|v1|multiport.com"},
+			expected: append([]string{"outbound|8080||multiport.com", "outbound|8080|v1|multiport.com"}, defaults...),
+		},
+		{
+			name:    "add port 8080",
+			before:  []uint32{80},
+			after:   []uint32{80, 8080},
+			watched: []string{"outbound|80||multiport.com", "outbound|80|v1|multiport.com"},
+			expected: append([]string{
+				"outbound|80||multiport.com", "outbound|80|v1|multiport.com",
+				"outbound|8080||multiport.com", "outbound|8080|v1|multiport.com",
+			}, defaults...),
+		},
+		{
+			name:   "remove port 8080",
+			before: []uint32{80, 8080},
+			after:  []uint32{80},
+			watched: []string{
+				"outbound|80||multiport.com", "outbound|80|v1|multiport.com",
+				"outbound|8080||multiport.com", "outbound|8080|v1|multiport.com",
+			},
+			removed:  []string{"outbound|8080||multiport.com", "outbound|8080|v1|multiport.com"},
+			expected: append([]string{"outbound|80||multiport.com", "outbound|80|v1|multiport.com"}, defaults...),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := []config.Config{sidecar(tc.before...), destRule}
+			cur := []config.Config{sidecar(tc.after...), destRule}
+			cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, Configs: prev})
+			proxy := cg.SetupProxy(&model.Proxy{IPAddresses: []string{"127.0.0.1"}, ConfigNamespace: proxyNamespace})
+			applyConfigDiff(t, cg, prev, cur)
+			pc := model.NewPushContext()
+			pc.InitContext(cg.env, nil, nil)
+			cg.env.SetPushContext(pc)
+			proxy.SetSidecarScope(cg.env.PushContext())
+
+			clusters, removed, delta := cg.DeltaClusters(proxy,
+				sets.New(model.ConfigKey{Kind: kind.Sidecar, Name: "default", Namespace: proxyNamespace}),
+				&model.WatchedResource{ResourceNames: sets.New(tc.watched...)})
+			assert.Equal(t, delta, true)
+			sort.Strings(removed)
+			sort.Strings(tc.removed)
+			assert.Equal(t, removed, tc.removed)
+			got := xdstest.MapKeys(xdstest.ExtractClusters(clusters))
+			sort.Strings(got)
+			sort.Strings(tc.expected)
+			assert.Equal(t, got, tc.expected)
+		})
+	}
+}
+
+// TestBuildDeltaClustersVirtualServiceDestinationPortChange verifies that changing the destination port of a
+// VirtualService for a multi-port service that is only visible through that VirtualService rebuilds the
+// service's clusters over Delta CDS and removes clusters for ports that are no longer exposed.
+// Regression test for https://github.com/istio/istio/issues/63513.
+func TestBuildDeltaClustersVirtualServiceDestinationPortChange(t *testing.T) {
+	const proxyNamespace = "foo"
+	svc := &model.Service{
+		Hostname: host.Name("multiport.com"),
+		Ports: []*model.Port{
+			{Name: "http", Port: 80, Protocol: protocol.HTTP},
+			{Name: "http-alt", Port: 8080, Protocol: protocol.HTTP},
+		},
+		Resolution: model.ClientSideLB,
+		Attributes: model.ServiceAttributes{Namespace: TestServiceNamespace},
+	}
+	// Egress ./* only selects services in the proxy namespace, so multiport.com (in bar) is visible
+	// only because the VirtualService routes to it.
+	sidecar := config.Config{
+		Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Name: "default", Namespace: proxyNamespace},
+		Spec: &networking.Sidecar{
+			Egress: []*networking.IstioEgressListener{{Hosts: []string{"./*"}}},
+		},
+	}
+	virtualService := func(port uint32) config.Config {
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.VirtualService, Name: "multiport", Namespace: proxyNamespace},
+			Spec: &networking.VirtualService{
+				Hosts: []string{"frontend.com"},
+				Http: []*networking.HTTPRoute{{
+					Route: []*networking.HTTPRouteDestination{{
+						Destination: &networking.Destination{
+							Host: "multiport.com",
+							Port: &networking.PortSelector{Number: port},
+						},
+					}},
+				}},
+			},
+		}
+	}
+	defaults := []string{"BlackHoleCluster", "InboundPassthroughCluster", "PassthroughCluster"}
+	cases := []struct {
+		name     string
+		before   uint32
+		after    uint32
+		watched  []string
+		removed  []string
+		expected []string
+	}{
+		{
+			name:     "switch destination from port 80 to port 8080",
+			before:   80,
+			after:    8080,
+			watched:  []string{"outbound|80||multiport.com"},
+			removed:  []string{"outbound|80||multiport.com"},
+			expected: append([]string{"outbound|8080||multiport.com"}, defaults...),
+		},
+		{
+			name:     "switch destination from port 8080 to port 80",
+			before:   8080,
+			after:    80,
+			watched:  []string{"outbound|8080||multiport.com"},
+			removed:  []string{"outbound|8080||multiport.com"},
+			expected: append([]string{"outbound|80||multiport.com"}, defaults...),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := []config.Config{sidecar, virtualService(tc.before)}
+			cur := []config.Config{sidecar, virtualService(tc.after)}
+			cg := NewConfigGenTest(t, TestOptions{Services: []*model.Service{svc}, Configs: prev})
+			proxy := cg.SetupProxy(&model.Proxy{IPAddresses: []string{"127.0.0.1"}, ConfigNamespace: proxyNamespace})
+			applyConfigDiff(t, cg, prev, cur)
+			pc := model.NewPushContext()
+			pc.InitContext(cg.env, nil, nil)
+			cg.env.SetPushContext(pc)
+			proxy.SetSidecarScope(cg.env.PushContext())
+
+			clusters, removed, delta := cg.DeltaClusters(proxy,
+				sets.New(model.ConfigKey{Kind: kind.VirtualService, Name: "multiport", Namespace: proxyNamespace}),
+				&model.WatchedResource{ResourceNames: sets.New(tc.watched...)})
+			assert.Equal(t, delta, true)
+			sort.Strings(removed)
+			sort.Strings(tc.removed)
+			assert.Equal(t, removed, tc.removed)
+			got := xdstest.MapKeys(xdstest.ExtractClusters(clusters))
+			sort.Strings(got)
+			sort.Strings(tc.expected)
+			assert.Equal(t, got, tc.expected)
+		})
+	}
+}
