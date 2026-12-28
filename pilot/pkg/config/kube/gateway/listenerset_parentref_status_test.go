@@ -70,7 +70,7 @@ func (d *listenerSetStatusStore) UpdateStatus(cfg config.Config) (string, error)
 	if err != nil {
 		return "", err
 	}
-	o.Status = *(cfg.Status.(*k8s.ListenerSetStatus))
+	o.Status = *cfg.Status.(*k8s.ListenerSetStatus)
 	r, err := d.kc.GatewayAPI().GatewayV1().ListenerSets(cfg.Namespace).UpdateStatus(context.TODO(), o, metav1.UpdateOptions{})
 	if err != nil {
 		return "", err
