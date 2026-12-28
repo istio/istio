@@ -15,9 +15,6 @@
 package model
 
 import (
-	"net/url"
-	"strings"
-
 	dynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/dynamic_modules/v3"
 	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
@@ -53,18 +50,10 @@ func (e *TrafficExtensionWrapper) BuildNetworkDynamicModuleFilter(pullSecret []b
 	return &networkdynamic.DynamicModuleNetworkFilter{DynamicModuleConfig: module, FilterName: cfg.PluginName, FilterConfig: filterConfig}, nil
 }
 
-func parseDynamicModuleURL(moduleURL string) (*url.URL, error) {
-	// A schemeless OCI reference can contain a registry port. Add the scheme before parsing it.
-	if !strings.Contains(moduleURL, "://") {
-		moduleURL = "oci://" + moduleURL
-	}
-	return url.Parse(moduleURL)
-}
-
 // buildDynamicModuleConfig wraps filter_config with agent-only fetch options for remote modules.
 func (e *TrafficExtensionWrapper) buildDynamicModuleConfig(pullSecret []byte) (*dynamic.DynamicModuleConfig, *anypb.Any, error) {
 	cfg := e.GetDynamicModule()
-	u, err := parseDynamicModuleURL(cfg.Url)
+	u, err := pm.ParseExtensionModuleURL(cfg.Url)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -42,7 +42,6 @@ import (
 const (
 	defaultRuntime = "envoy.wasm.runtime.v8"
 	fileScheme     = "file"
-	ociScheme      = "oci"
 
 	WasmSecretEnv          = pm.WasmSecretEnv
 	WasmPolicyEnv          = pm.WasmPolicyEnv
@@ -257,14 +256,10 @@ func (e *TrafficExtensionWrapper) buildWasmConfig() *wasmextensions.PluginConfig
 		})
 	}
 
-	u, err := url.Parse(e.GetWasm().Url)
+	u, err := pm.ParseExtensionModuleURL(e.GetWasm().Url)
 	if err != nil {
 		log.Warnf("trafficextension %v/%v discarded due to failure to parse URL: %s", e.Namespace, e.Name, err)
 		return nil
-	}
-	// when no scheme is given, default to oci://
-	if u.Scheme == "" {
-		u.Scheme = ociScheme
 	}
 
 	datasource := buildDataSource(u, e.GetWasm().Url, e.GetWasm().Sha256)
@@ -319,14 +314,9 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			log.Warnf("trafficextension %v/%v discarded: wasm.url is required", plugin.Namespace, plugin.Name)
 			return nil
 		}
-		u, err := url.Parse(wasm.Url)
-		if err != nil {
+		if _, err := pm.ParseExtensionModuleURL(wasm.Url); err != nil {
 			log.Warnf("trafficextension %v/%v discarded due to failure to parse wasm URL: %s", plugin.Namespace, plugin.Name, err)
 			return nil
-		}
-		// when no scheme is given, default to oci://
-		if u.Scheme == "" {
-			u.Scheme = ociScheme
 		}
 		// Validate plugin config can be marshaled
 		if wasm.PluginConfig != nil && len(wasm.PluginConfig.Fields) > 0 {
@@ -357,7 +347,7 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			log.Warnf("trafficextension %v/%v discarded: dynamicModule.url is required", plugin.Namespace, plugin.Name)
 			return nil
 		}
-		if _, err := parseDynamicModuleURL(d.Url); err != nil {
+		if _, err := pm.ParseExtensionModuleURL(d.Url); err != nil {
 			log.Warnf("trafficextension %v/%v discarded due to failure to parse DynamicModule URL: %s", plugin.Namespace, plugin.Name, err)
 			return nil
 		}

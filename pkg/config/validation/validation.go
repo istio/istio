@@ -22,7 +22,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -57,6 +56,7 @@ import (
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/kube/apimirror"
 	"istio.io/istio/pkg/log"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/grpc"
 	netutil "istio.io/istio/pkg/util/net"
@@ -3521,42 +3521,24 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 		return errs.Unwrap()
 	})
 
+// validateExtensionModuleURL validates the URL of a Wasm or dynamic module binary. It parses the URL
+// as xDS generation does, so a URL without a scheme is read as an OCI reference.
 func validateExtensionModuleURL(pluginURL string) error {
 	if pluginURL == "" {
 		return fmt.Errorf("url field needs to be set")
 	}
 	validSchemes := map[string]bool{
-		"": true, "file": true, "http": true, "https": true, "oci": true,
+		"file": true, "http": true, "https": true, "oci": true,
 	}
 
-	u, err := strictParseURL(pluginURL)
+	u, err := pm.ParseExtensionModuleURL(pluginURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to parse url: %v", err)
 	}
-	if _, found := validSchemes[u.Scheme]; !found {
+	if !validSchemes[u.Scheme] {
 		return fmt.Errorf("url contains unsupported scheme: %s", u.Scheme)
 	}
 	return nil
-}
-
-func strictParseURL(originalURL string) (*url.URL, error) {
-	u := originalURL
-	ur, err := url.ParseRequestURI(u)
-	if err != nil {
-		u = "http://" + originalURL
-		nu, nerr := url.ParseRequestURI(u)
-		if nerr != nil {
-			return nil, fmt.Errorf("failed to parse url: %s", err) // return original err
-		}
-		if _, err := url.Parse(u); err != nil {
-			return nil, fmt.Errorf("failed to strict parse url: %s", err)
-		}
-		return nu, nil
-	}
-	if _, err := url.Parse(u); err != nil {
-		return nil, fmt.Errorf("failed to strict parse url: %s", err)
-	}
-	return ur, nil
 }
 
 // validateExtensionSHA validates the optional checksum of a Wasm or DynamicModule binary.

@@ -702,15 +702,17 @@ func TestDynamicModuleWrapper(t *testing.T) {
 			assert.Equal(t, wrapper.MatchType(FilterChainTypeNetwork), typ == extensions.PluginType_NETWORK)
 		})
 	}
-	t.Run("schemeless IP registry with port", func(t *testing.T) {
-		wrapper := wrap(&extensions.DynamicModuleConfig{Url: "127.0.0.1:5000/native:v1"})
-		if wrapper == nil {
-			t.Fatal("missing wrapper")
-		}
-		filter, err := wrapper.BuildHTTPDynamicModuleFilter(nil)
-		assert.NoError(t, err)
-		assert.Equal(t, filter.GetDynamicModuleConfig().GetModule().GetRemote().GetHttpUri().GetUri(), "oci://127.0.0.1:5000/native:v1")
-	})
+	for _, url := range []string{"127.0.0.1:5000/native:v1", "localhost:5000/native:v1"} {
+		t.Run("schemeless registry with port "+url, func(t *testing.T) {
+			wrapper := wrap(&extensions.DynamicModuleConfig{Url: url})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			filter, err := wrapper.BuildHTTPDynamicModuleFilter(nil)
+			assert.NoError(t, err)
+			assert.Equal(t, filter.GetDynamicModuleConfig().GetModule().GetRemote().GetHttpUri().GetUri(), "oci://"+url)
+		})
+	}
 	for name, url := range map[string]string{"missing URL": "", "invalid URL": "http://foo\x7fbar"} {
 		t.Run(name, func(t *testing.T) {
 			if wrap(&extensions.DynamicModuleConfig{Url: url}) != nil {
@@ -725,6 +727,24 @@ func TestDynamicModuleWrapper(t *testing.T) {
 		}
 		assert.Equal(t, wrapper.GetDynamicModule().ImagePullSecret, "")
 	})
+}
+
+// Wasm and dynamic modules must read a schemeless URL with a registry port the same way,
+// as the OCI reference that validation accepts.
+func TestWasmSchemelessRegistryWithPort(t *testing.T) {
+	for _, url := range []string{"localhost:5000/wasm:v1", "127.0.0.1:5000/wasm:v1", "ghcr.io/istio/wasm:v1"} {
+		t.Run(url, func(t *testing.T) {
+			wrapper := convertToTrafficExtensionWrapper(config.Config{
+				Meta: config.Meta{Name: "wasm", Namespace: "ns"},
+				Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: url}}},
+			})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			filter := wrapper.BuildHTTPWasmFilter()
+			assert.Equal(t, filter.GetConfig().GetVmConfig().GetCode().GetRemote().GetHttpUri().GetUri(), "oci://"+url)
+		})
+	}
 }
 
 func TestDynamicModuleProxyVersionGate(t *testing.T) {

@@ -36,6 +36,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/validation/agent"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -9326,6 +9327,37 @@ func TestValidateAuthorizationPolicyMixedHTTPRouteTargetRefs(t *testing.T) {
 	}
 }
 
+func TestValidateExtensionModuleURL(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{url: "ghcr.io/istio/module:v1", valid: true},
+		{url: "localhost:5000/module:v1", valid: true},
+		{url: "registry.local:5000/module:v1", valid: true},
+		{url: "127.0.0.1:5000/module:v1", valid: true},
+		{url: "oci://localhost:5000/module:v1", valid: true},
+		{url: "https://example.com/module.so", valid: true},
+		{url: "file:///opt/module.so", valid: true},
+		{url: "", valid: false},
+		{url: "ftp://example.com/module.so", valid: false},
+		{url: "http://foo\x7fbar", valid: false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			err := validateExtensionModuleURL(tc.url)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+			// Validation must accept exactly the URLs that xDS generation can parse.
+			if tc.valid {
+				if _, err := pm.ParseExtensionModuleURL(tc.url); err != nil {
+					t.Fatalf("validation accepted a URL that xDS generation rejects: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestValidateDynamicModule(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -9337,6 +9369,7 @@ func TestValidateDynamicModule(t *testing.T) {
 		{name: "oci", url: "oci://registry/module:v1", valid: true},
 		{name: "oci with port", url: "oci://registry:5000/module:v1", valid: true},
 		{name: "no scheme", url: "127.0.0.1:5000/module:v1", valid: true},
+		{name: "no scheme with registry hostname and port", url: "localhost:5000/module:v1", valid: true},
 		{name: "file", url: "file:///lib/module.so", valid: true},
 		{name: "https", url: "https://registry/module.so", valid: true},
 		{name: "empty url", url: "", valid: false},
