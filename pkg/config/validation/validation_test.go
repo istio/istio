@@ -9341,6 +9341,8 @@ func TestValidateExtensionModuleURL(t *testing.T) {
 		{url: "file:///opt/module.so", valid: true},
 		{url: "", valid: false},
 		{url: "ftp://example.com/module.so", valid: false},
+		{url: ":#0", valid: false},
+		{url: "://example.com/module.so", valid: false},
 		{url: "http://foo\x7fbar", valid: false},
 	} {
 		t.Run(tc.url, func(t *testing.T) {

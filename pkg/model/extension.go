@@ -25,9 +25,14 @@ import (
 // host with a port is not mistaken for a URL scheme.
 //
 // Validation and xDS generation must both use this function, so that they agree on how a URL is read.
+// It accepts the same URLs as the CEL isURL check in the CRD: url.ParseRequestURI must succeed,
+// and url.Parse then builds the result, because ParseRequestURI does not split off a fragment.
 func ParseExtensionModuleURL(moduleURL string) (*url.URL, error) {
 	if !strings.Contains(moduleURL, "://") {
 		moduleURL = "oci://" + moduleURL
+	}
+	if _, err := url.ParseRequestURI(moduleURL); err != nil {
+		return nil, err
 	}
 	return url.Parse(moduleURL)
 }

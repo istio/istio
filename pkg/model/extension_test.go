@@ -42,7 +42,10 @@ func TestParseExtensionModuleURL(t *testing.T) {
 			assert.Equal(t, u.String(), tc.want)
 		})
 	}
-	if _, err := ParseExtensionModuleURL("http://foo\x7fbar"); err == nil {
-		t.Fatal("expected an error for a URL with a control character")
+	// Each of these is rejected by the CEL isURL check in the CRD.
+	for _, url := range []string{"http://foo\x7fbar", ":#0", "://example.com/module.so"} {
+		if _, err := ParseExtensionModuleURL(url); err == nil {
+			t.Fatalf("expected an error for %q", url)
+		}
 	}
 }
