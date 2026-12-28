@@ -445,6 +445,17 @@ var testGrid = []testCase{
 		},
 	},
 	{
+		name:           "virtualServiceConflictingMeshGatewayHostsWithDefaultExportToNamespaces",
+		inputFiles:     []string{"testdata/virtualservice_conflictingmeshgatewayhosts_namespaces.yaml"},
+		meshConfigFile: "testdata/virtualservice_default_exportto_namespaces.yaml",
+		analyzer:       &virtualservice.ConflictingMeshGatewayHostsAnalyzer{},
+		expected: []message{
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService test1/inherited"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService test1/local"},
+			{msg.ConflictingMeshGatewayVirtualServiceHosts, "VirtualService ns1/local"},
+		},
+	},
+	{
 		name:           "virtualServiceConflictingMeshGatewayHostsWithDefaultExportToNone",
 		inputFiles:     []string{"testdata/virtualservice_conflictingmeshgatewayhosts_with_exportto.yaml"},
 		meshConfigFile: "testdata/virtualservice_default_exportto_none.yaml",
