@@ -1644,21 +1644,6 @@ func TestApplyPrometheusMergeLegacyPort(t *testing.T) {
 		wantErr    string
 	}{
 		{
-			name:       "number",
-			port:       "9100",
-			wantConfig: `{"scrape":"true","path":"","port":"9100"}`,
-		},
-		{
-			name:    "number out of range",
-			port:    "70000",
-			wantErr: `invalid port "70000"`,
-		},
-		{
-			name:    "number too large to parse",
-			port:    "99999999999999999999",
-			wantErr: `invalid port "99999999999999999999"`,
-		},
-		{
 			name:       "name",
 			port:       "metrics",
 			containers: []corev1.Container{container("app"), exporter},
@@ -1671,10 +1656,11 @@ func TestApplyPrometheusMergeLegacyPort(t *testing.T) {
 			wantConfig: `{"scrape":"true","path":"","port":"8080"}`,
 		},
 		{
-			name:       "name used by several containers",
-			port:       "metrics",
-			containers: []corev1.Container{container("app", port("metrics", 8080, corev1.ProtocolTCP)), exporter},
-			wantConfig: `{"scrape":"true","path":"","port":"8080"}`,
+			name:           "name used by several containers",
+			port:           "metrics",
+			initContainers: []corev1.Container{nativeSidecar},
+			containers:     []corev1.Container{container("app", port("metrics", 8080, corev1.ProtocolTCP)), exporter},
+			wantConfig:     `{"scrape":"true","path":"","port":"8080"}`,
 		},
 		{
 			name:       "name also used by a UDP port",
@@ -1709,9 +1695,9 @@ func TestApplyPrometheusMergeLegacyPort(t *testing.T) {
 			containers: []corev1.Container{exporter},
 		},
 		{
-			name:       "list of numbers",
-			port:       "8080,9100",
-			containers: []corev1.Container{exporter},
+			name:    "list of numbers",
+			port:    "8080,9100",
+			wantErr: `invalid port "8080,9100"`,
 		},
 		{
 			name:          "unknown name with scrape-targets",

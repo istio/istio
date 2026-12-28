@@ -40,6 +40,7 @@ import (
 	kjson "k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
 	"istio.io/api/annotation"
@@ -949,12 +950,13 @@ func applyPrometheusMerge(pod *corev1.Pod, mesh *meshconfig.MeshConfig) error {
 		}
 		scrape := getPrometheusScrapeConfiguration(pod)
 		// The legacy prometheus.io/port annotation may hold the name of a container port, but the agent only accepts numbers.
-		if _, err := strconv.Atoi(scrape.Port); errors.Is(err, strconv.ErrSyntax) && scrape.Port != "" && len(scrape.Targets) == 0 {
+		// Anything that is not a valid port name is left to the validation below.
+		if len(scrape.Targets) == 0 && len(validation.IsValidPortName(scrape.Port)) == 0 {
 			if port, found := findNamedPort(pod, scrape.Port); found {
 				scrape.Port = strconv.Itoa(int(port))
 			} else {
 				log.WithLabels("pod", pod.Namespace+"/"+potentialPodName(pod.ObjectMeta)).
-					Warnf("Application metrics will not be merged: prometheus.io/port %q does not match the name of any container port", scrape.Port)
+					Warnf("Application metrics will not be merged: prometheus.io/port %q does not match a named TCP port of any application container", scrape.Port)
 				scrape = status.PrometheusScrapeConfiguration{}
 			}
 		}
@@ -1014,8 +1016,10 @@ func applyPrometheusMerge(pod *corev1.Pod, mesh *meshconfig.MeshConfig) error {
 	return nil
 }
 
-// findNamedPort returns the number of the first TCP container port with the given name.
-// Init containers are only searched if they are native sidecars, as others are not running when the pod is scraped.
+// findNamedPort returns the number of the TCP container port with the given name.
+// Port names are only unique within a container. If several containers use the name, the first match wins: regular
+// containers in order, then native sidecars, as for a Service targetPort. Prometheus kubernetes_sd would scrape them all.
+// Other init containers are not searched, as they exit before the application starts.
 func findNamedPort(pod *corev1.Pod, name string) (int32, bool) {
 	containers := slices.Clone(pod.Spec.Containers)
 	for _, c := range pod.Spec.InitContainers {
