@@ -60,3 +60,28 @@ spec:
       retryBudget:
         percent: 20.0
         minRetryConcurrency: 5
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bookinfo-ratings-out-of-band
+spec:
+  host: ratings.prod.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        outOfBandReporting:
+          reportingPeriod: 10s
+          port: 9001
+          authority: orca.example.com
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bookinfo-ratings-out-of-band-defaults
+spec:
+  host: ratings.prod.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        outOfBandReporting: {}

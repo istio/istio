@@ -96,6 +96,9 @@ func compareCRDandWebhookValidation(t *testing.T, fuzz bool, item string, v *crd
 		if strings.Contains(want.WantErr, "should be at least 1 chars long") {
 			t.Skip("webhook cannot handle '' vs unset")
 		}
+		if openAPI != nil && strings.Contains(openAPI.Error(), "outOfBandReporting.port: Invalid value: 0") {
+			t.Skip("webhook cannot handle 0 vs unset")
+		}
 		if openAPI != nil && nilError.MatchString(openAPI.Error()) {
 			// Kubernetes will reject something like `foo: null`. We cannot distinguish this in the webhook at all.
 			t.Skip(openAPI)

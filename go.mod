@@ -240,3 +240,6 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
+
+// Temporary: the outOfBandReporting field from https://github.com/istio/api/pull/3851, until it is merged.
+replace istio.io/api => github.com/altaiezior/istio-api v0.0.0-20261224163738-a347a1459a9f

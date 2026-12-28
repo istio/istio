@@ -49,3 +49,42 @@ spec:
         number: 8080
       retryBudget:
         percent: 150.0
+---
+_err: 'spec.trafficPolicy.loadBalancer.backendUtilization.outOfBandReporting.port: Invalid value'
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bookinfo-ratings
+spec:
+  host: ratings.prod.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        outOfBandReporting:
+          port: 0
+---
+_err: 'spec.trafficPolicy.loadBalancer.backendUtilization.outOfBandReporting.port: Invalid value'
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bookinfo-ratings
+spec:
+  host: ratings.prod.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        outOfBandReporting:
+          port: 65536
+---
+_err: 'spec.trafficPolicy.loadBalancer.backendUtilization.outOfBandReporting.authority: Too long'
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bookinfo-ratings
+spec:
+  host: ratings.prod.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      backendUtilization:
+        outOfBandReporting:
+          authority: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

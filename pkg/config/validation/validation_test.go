@@ -4167,6 +4167,117 @@ func TestValidateLoadBalancer(t *testing.T) {
 			},
 			valid: false,
 		},
+
+		{
+			name: "valid: backendUtilization with default outOfBandReporting",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{},
+					},
+				},
+			},
+			valid: true,
+		},
+
+		{
+			name: "valid: backendUtilization with outOfBandReporting period",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							ReportingPeriod: durationpb.New(30 * time.Second),
+						},
+					},
+				},
+			},
+			valid: true,
+		},
+
+		{
+			name: "invalid: backendUtilization with zero outOfBandReporting period",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							ReportingPeriod: durationpb.New(0),
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid: backendUtilization with negative outOfBandReporting period",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							ReportingPeriod: durationpb.New(-1 * time.Second),
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "valid: backendUtilization with outOfBandReporting port and authority",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							Port:      65535,
+							Authority: "orca.example.com:9001",
+						},
+					},
+				},
+			},
+			valid: true,
+		},
+
+		{
+			name: "invalid: backendUtilization with out of range outOfBandReporting port",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							Port: 65536,
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid: backendUtilization with too long outOfBandReporting authority",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							Authority: strings.Repeat("a", 260),
+						},
+					},
+				},
+			},
+			valid: false,
+		},
+
+		{
+			name: "invalid: backendUtilization with line break in outOfBandReporting authority",
+			in: &networking.LoadBalancerSettings{
+				LbPolicy: &networking.LoadBalancerSettings_BackendUtilization{
+					BackendUtilization: &networking.LoadBalancerSettings_BackendUtilizationLB{
+						OutOfBandReporting: &networking.LoadBalancerSettings_BackendUtilizationLB_OutOfBandReporting{
+							Authority: "orca.example.com\r\n",
+						},
+					},
+				},
+			},
+			valid: false,
+		},
 	}
 
 	for _, c := range cases {
