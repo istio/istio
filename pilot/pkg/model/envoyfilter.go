@@ -430,52 +430,40 @@ func envoyFilterPatchImpact(proxyType NodeType, applyTo networking.EnvoyFilter_A
 		if ctx != networking.EnvoyFilter_ANY && ctx != networking.EnvoyFilter_GATEWAY {
 			return EnvoyFilterImpactNone
 		}
-		switch applyTo {
-		case networking.EnvoyFilter_LISTENER,
-			networking.EnvoyFilter_FILTER_CHAIN,
-			networking.EnvoyFilter_LISTENER_FILTER,
-			networking.EnvoyFilter_NETWORK_FILTER,
-			networking.EnvoyFilter_HTTP_FILTER:
-			return EnvoyFilterImpactLDS
-		case networking.EnvoyFilter_ROUTE_CONFIGURATION,
-			networking.EnvoyFilter_VIRTUAL_HOST,
-			networking.EnvoyFilter_HTTP_ROUTE:
-			return EnvoyFilterImpactRDS
-		case networking.EnvoyFilter_CLUSTER:
-			return EnvoyFilterImpactCDS
-		default:
-			return EnvoyFilterImpactAll
-		}
 	case SidecarProxy:
 		if ctx != networking.EnvoyFilter_ANY &&
 			ctx != networking.EnvoyFilter_SIDECAR_INBOUND &&
 			ctx != networking.EnvoyFilter_SIDECAR_OUTBOUND {
 			return EnvoyFilterImpactNone
 		}
-		switch applyTo {
-		case networking.EnvoyFilter_LISTENER,
-			networking.EnvoyFilter_FILTER_CHAIN,
-			networking.EnvoyFilter_LISTENER_FILTER,
-			networking.EnvoyFilter_NETWORK_FILTER,
-			networking.EnvoyFilter_HTTP_FILTER:
-			return EnvoyFilterImpactLDS
-		case networking.EnvoyFilter_ROUTE_CONFIGURATION,
-			networking.EnvoyFilter_VIRTUAL_HOST,
-			networking.EnvoyFilter_HTTP_ROUTE:
-			// Sidecar inbound HTTP routes are inlined in LDS; outbound HTTP routes are in RDS.
-			switch ctx {
-			case networking.EnvoyFilter_SIDECAR_INBOUND:
-				return EnvoyFilterImpactLDS
-			case networking.EnvoyFilter_SIDECAR_OUTBOUND:
-				return EnvoyFilterImpactRDS
-			default:
-				return EnvoyFilterImpactLDS | EnvoyFilterImpactRDS
-			}
-		case networking.EnvoyFilter_CLUSTER:
-			return EnvoyFilterImpactCDS
-		default:
-			return EnvoyFilterImpactAll
+	default:
+		return EnvoyFilterImpactAll
+	}
+
+	switch applyTo {
+	case networking.EnvoyFilter_LISTENER,
+		networking.EnvoyFilter_FILTER_CHAIN,
+		networking.EnvoyFilter_LISTENER_FILTER,
+		networking.EnvoyFilter_NETWORK_FILTER,
+		networking.EnvoyFilter_HTTP_FILTER:
+		return EnvoyFilterImpactLDS
+	case networking.EnvoyFilter_ROUTE_CONFIGURATION,
+		networking.EnvoyFilter_VIRTUAL_HOST,
+		networking.EnvoyFilter_HTTP_ROUTE:
+		if proxyType == Router {
+			return EnvoyFilterImpactRDS
 		}
+		// Sidecar inbound HTTP routes are inlined in LDS; outbound HTTP routes are in RDS.
+		switch ctx {
+		case networking.EnvoyFilter_SIDECAR_INBOUND:
+			return EnvoyFilterImpactLDS
+		case networking.EnvoyFilter_SIDECAR_OUTBOUND:
+			return EnvoyFilterImpactRDS
+		default:
+			return EnvoyFilterImpactLDS | EnvoyFilterImpactRDS
+		}
+	case networking.EnvoyFilter_CLUSTER:
+		return EnvoyFilterImpactCDS
 	default:
 		return EnvoyFilterImpactAll
 	}

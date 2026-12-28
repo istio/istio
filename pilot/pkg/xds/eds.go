@@ -173,7 +173,9 @@ func edsNeedsPush(req *model.PushRequest, proxy *model.Proxy) bool {
 	}
 	for config := range req.ConfigsUpdated {
 		if config.Kind == kind.EnvoyFilter {
-			if envoyFilterReplacesClusters(req, proxy, config) {
+			// CDS-impacting EnvoyFilters may replace existing clusters, and Envoy may need an EDS
+			// response to finish warming the replacements.
+			if req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS != 0 {
 				return true
 			}
 			continue
@@ -183,12 +185,6 @@ func edsNeedsPush(req *model.PushRequest, proxy *model.Proxy) bool {
 		}
 	}
 	return false
-}
-
-// envoyFilterReplacesClusters reports whether an EnvoyFilter update may replace existing clusters on proxy.
-// Envoy may need an EDS response for every replaced cluster to finish warming, so such updates require a full EDS push.
-func envoyFilterReplacesClusters(req *model.PushRequest, proxy *model.Proxy, config model.ConfigKey) bool {
-	return req.EnvoyFilterImpact(config, proxy)&model.EnvoyFilterImpactCDS != 0
 }
 
 func (eds *EdsGenerator) Generate(proxy *model.Proxy, w *model.WatchedResource, req *model.PushRequest) (model.Resources, model.XdsLogDetails, error) {
@@ -219,7 +215,8 @@ func canSendPartialFullPushes(req *model.PushRequest, proxy *model.Proxy) bool {
 
 	for cfg := range req.ConfigsUpdated {
 		if cfg.Kind == kind.EnvoyFilter {
-			if envoyFilterReplacesClusters(req, proxy, cfg) {
+			// Any existing cluster may be replaced, so endpoints must be sent for all of them.
+			if req.EnvoyFilterImpact(cfg, proxy)&model.EnvoyFilterImpactCDS != 0 {
 				return false
 			}
 			continue

@@ -618,13 +618,8 @@ func (pr *PushRequest) CopyMerge(other *PushRequest) *PushRequest {
 
 // EnvoyFilterImpact returns the xDS impact of config on proxy for this push request.
 func (pr *PushRequest) EnvoyFilterImpact(config ConfigKey, proxy *Proxy) EnvoyFilterImpact {
-	if proxy == nil || (proxy.Type != Router && proxy.Type != SidecarProxy) {
-		return EnvoyFilterImpactAll
-	}
-	if pr != nil {
-		if impacts, ok := pr.envoyFilterImpacts[config]; ok {
-			return impacts.forProxyType(proxy.Type)
-		}
+	if impacts, ok := pr.envoyFilterImpacts[config]; ok {
+		return impacts.forProxyType(proxy.Type)
 	}
 	// Impacts are recorded in updateContext; without them we cannot know the previous
 	// version of the filter, so push everything rather than guess from the current state.
