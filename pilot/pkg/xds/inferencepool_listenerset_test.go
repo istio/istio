@@ -28,6 +28,7 @@ import (
 	"istio.io/istio/pilot/test/xds"
 	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config/schema/gvr"
+	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/slices"
@@ -192,10 +193,13 @@ func TestInferencePoolExtProcByRouteParent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
 				KubernetesObjectString: fmt.Sprintf(inferencePoolGateway, tt.parent),
+				// Added before the server starts, so that it waits for the ListenerSet watch to be ready.
+				KubeClientModifier: func(c kube.Client) {
+					for _, crd := range []schema.GroupVersionResource{gvr.ListenerSet, gvr.InferencePool} {
+						clienttest.MakeCRD(t, c, crd)
+					}
+				},
 			})
-			for _, crd := range []schema.GroupVersionResource{gvr.ListenerSet, gvr.InferencePool} {
-				clienttest.MakeCRD(t, s.KubeClient(), crd)
-			}
 			hasExtProc := func() (bool, error) {
 				proxy := s.SetupProxy(&model.Proxy{
 					Type:            model.Router,
