@@ -40,6 +40,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"istio.io/istio/pkg/monitoring/monitortest"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -907,6 +908,61 @@ func TestWasmCachePolicyChangesUsingHTTP(t *testing.T) {
 	testWasmGet(url1, Always, "4", wantFilePath1, 2)
 	// 6th time: Should pull the binary because URL is changed.
 	testWasmGet(url2, Always, "4", wantFilePath2, 3)
+}
+
+// A failed pull with the Always policy must not record the new resource version. Otherwise a retry
+// with the same resource version would reuse the module of the previous version.
+func TestAlwaysPullRetryAfterFailure(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		t.Run(moduleKind(dynamic), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			cache := NewLocalFileCache(tmpDir, defaultOptions())
+			defer close(cache.stopChan)
+
+			binary1, binary2 := append(append([]byte{}, wasmHeader...), 1), append(append([]byte{}, wasmHeader...), 2)
+			suffix := ".wasm"
+			if dynamic {
+				binary1, binary2 = testDynamicModuleBinary(), append(testDynamicModuleBinary(), 2)
+				suffix = ".so"
+			}
+			var serve []byte
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serve == nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.Write(serve)
+			}))
+			defer ts.Close()
+
+			get := func(resourceVersion string) (string, error) {
+				return cache.Get(ts.URL, GetOptions{
+					ResourceName:    "namespace.resource",
+					ResourceVersion: resourceVersion,
+					RequestTimeout:  time.Second * 10,
+					PullPolicy:      Always,
+					DynamicModule:   dynamic,
+				})
+			}
+
+			serve = binary1
+			path1, err := get("1")
+			assert.NoError(t, err)
+			assert.Equal(t, path1, generateModulePath(t, tmpDir, ts.URL, fmt.Sprintf("%x%s", sha256.Sum256(binary1), suffix)))
+
+			// The pull for the new resource version fails.
+			serve = nil
+			if _, err := get("2"); err == nil {
+				t.Fatal("expected the pull to fail")
+			}
+
+			// The retry with the same resource version must pull again instead of reusing binary1.
+			serve = binary2
+			path2, err := get("2")
+			assert.NoError(t, err)
+			assert.Equal(t, path2, generateModulePath(t, tmpDir, ts.URL, fmt.Sprintf("%x%s", sha256.Sum256(binary2), suffix)))
+		})
+	}
 }
 
 func TestAllInsecureServer(t *testing.T) {

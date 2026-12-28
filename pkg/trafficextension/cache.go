@@ -400,8 +400,9 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 				// Update checksum
 				key.checksum = ce.checksum
 			}
-			// Update resource version here
-			ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+			// Do not record the resource version here. It is recorded by updateChecksum once the module is
+			// found in the cache or fetched. Recording it before a fetch would make a retry after a failed
+			// pull with the same resource version reuse the previous module.
 		}
 	}
 
