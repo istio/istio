@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - 63580
+releaseNotes:
+  - |
+    **Fixed** istio-cni failing to start with native nftables on k3s installed on the host, where the process
+    that runs the kubelet is named `k3s-server` or `k3s-agent`.
