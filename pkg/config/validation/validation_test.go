@@ -9360,7 +9360,41 @@ func TestValidateExtensionModuleURL(t *testing.T) {
 	}
 }
 
+func TestValidateExtensionURLDigest(t *testing.T) {
+	sha, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name     string
+		url, sha string
+		valid    bool
+	}{
+		{name: "no sha", url: "oci://registry/module@sha256:" + sha, valid: true},
+		{name: "matching digest", url: "oci://registry/module@sha256:" + sha, sha: sha, valid: true},
+		{name: "mismatching digest", url: "oci://registry/module@sha256:" + sha, sha: other, valid: false},
+		{name: "schemeless mismatching digest", url: "registry/module@sha256:" + sha, sha: other, valid: false},
+		{name: "tagged url", url: "oci://registry/module:v1", sha: other, valid: true},
+		{name: "https url", url: "https://example.com/module@sha256:" + sha, sha: other, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateExtensionURLDigest(tc.url, tc.sha)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+		})
+	}
+	// WasmPlugin and Wasm TrafficExtensions are checked too.
+	url := "oci://registry/module@sha256:" + sha
+	if _, err := ValidateWasmPlugin(config.Config{Spec: &extensions.WasmPlugin{Url: url, Sha256: other}}); err == nil {
+		t.Fatal("expected WasmPlugin with mismatching digest to be rejected")
+	}
+	if _, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: url, Sha256: other}},
+	}}); err == nil {
+		t.Fatal("expected Wasm TrafficExtension with mismatching digest to be rejected")
+	}
+}
+
 func TestValidateDynamicModule(t *testing.T) {
+	digest, otherDigest := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, tc := range []struct {
 		name            string
 		url, sha        string
@@ -9377,6 +9411,11 @@ func TestValidateDynamicModule(t *testing.T) {
 		{name: "empty url", url: "", valid: false},
 		{name: "unsupported scheme", url: "ftp://registry/module.so", valid: false},
 		{name: "invalid sha", url: "oci://registry/module:v1", sha: "invalid", valid: false},
+		{name: "sha matches url digest", url: "oci://registry/module@sha256:" + digest, sha: digest, valid: true},
+		{name: "schemeless sha matches url digest", url: "registry/module@sha256:" + digest, sha: digest, valid: true},
+		{name: "sha does not match url digest", url: "oci://registry/module@sha256:" + digest, sha: otherDigest, valid: false},
+		{name: "schemeless sha does not match url digest", url: "registry:5000/module@sha256:" + digest, sha: otherDigest, valid: false},
+		{name: "sha with tagged url", url: "oci://registry/module:v1", sha: otherDigest, valid: true},
 		{name: "pluginName at limit", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 256), valid: true},
 		{name: "pluginName too long", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 257), valid: false},
 		{name: "imagePullSecret at limit", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 253), valid: true},

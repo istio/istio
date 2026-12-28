@@ -3513,6 +3513,7 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 			validatePolicyTargetReferences(spec.GetTargetRefs()),
 			validateExtensionModuleURL(spec.Url),
 			validateExtensionSHA(spec.Sha256),
+			validateExtensionURLDigest(spec.Url, spec.Sha256),
 			validateExtensionImagePullSecret(spec.ImagePullSecret),
 			validateWasmPluginName(spec),
 			validateWasmPluginVMConfig(spec.VmConfig),
@@ -3553,6 +3554,22 @@ func validateExtensionSHA(sha256 string) error {
 		if !('a' <= r && r <= 'f' || '0' <= r && r <= '9') {
 			return fmt.Errorf("sha256 field must match [a-f0-9]{64} pattern")
 		}
+	}
+	return nil
+}
+
+// validateExtensionURLDigest checks that the optional sha256 field matches the digest of an OCI URL
+// that references an image by digest, as the API requires.
+func validateExtensionURLDigest(moduleURL, sha256 string) error {
+	if sha256 == "" {
+		return nil
+	}
+	u, err := pm.ParseExtensionModuleURL(moduleURL)
+	if err != nil || u.Scheme != "oci" {
+		return nil
+	}
+	if _, digest, found := strings.Cut(u.Path, "@sha256:"); found && digest != sha256 {
+		return fmt.Errorf("sha256 field %q does not match the digest %q in the url", sha256, digest)
 	}
 	return nil
 }
@@ -3659,6 +3676,7 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 			errs = AppendValidation(errs,
 				validateExtensionModuleURL(wasm.Url),
 				validateExtensionSHA(wasm.Sha256),
+				validateExtensionURLDigest(wasm.Url, wasm.Sha256),
 				validateExtensionImagePullSecret(wasm.ImagePullSecret),
 				validateExtensionPluginName(wasm.PluginName),
 				validateWasmPluginVMConfig(wasm.VmConfig),
@@ -3669,6 +3687,7 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 			errs = AppendValidation(errs,
 				validateExtensionModuleURL(dynamicModule.Url),
 				validateExtensionSHA(dynamicModule.Sha256),
+				validateExtensionURLDigest(dynamicModule.Url, dynamicModule.Sha256),
 				validateExtensionImagePullSecret(dynamicModule.ImagePullSecret),
 				validateExtensionPluginName(dynamicModule.PluginName),
 			)

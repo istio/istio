@@ -643,6 +643,42 @@ func TestWasmCache(t *testing.T) {
 			wantVisitServer: true,
 		},
 		{
+			// A checksum that contradicts the URL digest is rejected before the cache lookup, so the
+			// result does not depend on whether a module with that checksum is cached.
+			name:                 "oci digest mismatch with cold cache",
+			initialCachedModules: map[moduleKey]cacheEntry{},
+			fetchURL:             ociURLWithDigest,
+			getOptions: GetOptions{
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+				Checksum:        cacheHitSum,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  fmt.Sprintf("checksum %v does not match the digest %v in Wasm module URL", cacheHitSum, dockerImageDigest),
+			wantVisitServer:     false,
+		},
+		{
+			name: "oci digest mismatch with warm cache",
+			initialCachedModules: map[moduleKey]cacheEntry{
+				{name: moduleNameFromURL(ociURLWithDigest), checksum: cacheHitSum}: {modulePath: "test.wasm"},
+			},
+			fetchURL: ociURLWithDigest,
+			getOptions: GetOptions{
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+				Checksum:        cacheHitSum,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: moduleNameFromURL(ociURLWithDigest), checksum: cacheHitSum}: {modulePath: "test.wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  fmt.Sprintf("checksum %v does not match the digest %v in Wasm module URL", cacheHitSum, dockerImageDigest),
+			wantVisitServer:     false,
+		},
+		{
 			name:                 "fetch invalid oci",
 			initialCachedModules: map[moduleKey]cacheEntry{},
 			fetchURL:             fmt.Sprintf("oci://%s/test/invalid", ou.Host),
@@ -742,9 +778,14 @@ func TestWasmCache(t *testing.T) {
 			}
 
 			cache.mux.Lock()
+			// A rejected request must not use the cached module, so only a successful get updates its access time.
 			if cacheHitKey != nil {
-				if entry, ok := cache.wasmModules[*cacheHitKey]; ok && entry.last == initTime {
+				entry, ok := cache.wasmModules[*cacheHitKey]
+				if c.wantErrorMsgPrefix == "" && ok && entry.last == initTime {
 					t.Errorf("Wasm module cache entry's last access time not updated after get operation, key: %v", *cacheHitKey)
+				}
+				if c.wantErrorMsgPrefix != "" && ok && entry.last != initTime {
+					t.Errorf("Wasm module cache entry was used by a rejected get operation, key: %v", *cacheHitKey)
 				}
 			}
 

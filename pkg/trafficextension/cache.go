@@ -211,12 +211,39 @@ func (c *LocalFileCache) Get(downloadURL string, opts GetOptions) (string, error
 		resourceVersion: opts.ResourceVersion,
 	}
 
+	// The checksum must match the digest of an OCI URL. Check it before looking in the cache: a cached
+	// module with the given checksum would otherwise be used without looking at the URL, while on a cold
+	// cache the same configuration would be rejected after pulling the image.
+	if opts.Checksum != "" {
+		if digest := ociURLSHA256(downloadURL); digest != "" && digest != opts.Checksum {
+			return "", fmt.Errorf("checksum %v does not match the digest %v in %s module URL %v",
+				opts.Checksum, digest, moduleKind(opts.DynamicModule), downloadURL)
+		}
+	}
+
 	entry, err := c.getOrFetch(key, opts)
 	if err != nil {
 		return "", err
 	}
 
 	return entry.modulePath, err
+}
+
+// ociURLSHA256 returns the hex-encoded sha256 digest of an OCI URL that references an image by digest,
+// or "" if the URL is not such a reference.
+func ociURLSHA256(downloadURL string) string {
+	if !strings.HasPrefix(downloadURL, ociURLPrefix) {
+		return ""
+	}
+	d, err := name.NewDigest(downloadURL[len(ociURLPrefix):])
+	if err != nil {
+		return ""
+	}
+	digest, found := strings.CutPrefix(d.DigestStr(), sha256SchemePrefix)
+	if !found {
+		return ""
+	}
+	return digest
 }
 
 func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry, error) {
@@ -381,15 +408,10 @@ func (c *LocalFileCache) getEntry(key cacheKey, ignoreResourceVersion bool) (*ca
 		incCacheLookup(extensionTypeForModule(key.dynamicModule), cacheHit)
 	}()
 
-	if len(key.checksum) == 0 && strings.HasPrefix(key.downloadURL, ociURLPrefix) {
-		if d, err := name.NewDigest(key.downloadURL[len(ociURLPrefix):]); err == nil {
-			// If there is no checksum and the digest is suffixed in URL, use the digest.
-			dstr := d.DigestStr()
-			if strings.HasPrefix(dstr, sha256SchemePrefix) {
-				key.checksum = dstr[len(sha256SchemePrefix):]
-			}
-			// For other digest scheme, give up to use cache.
-		}
+	if len(key.checksum) == 0 {
+		// If there is no checksum and the digest is suffixed in URL, use the digest.
+		// For other digest schemes, give up on using the cache.
+		key.checksum = ociURLSHA256(key.downloadURL)
 	}
 
 	if len(key.checksum) == 0 {
