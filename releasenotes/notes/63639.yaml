@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: istioctl
+issue:
+  - 63639
+releaseNotes:
+  - |
+    **Fixed** `istioctl analyze` so ConfigMap reads stay in the configured Istio namespace.

@@ -383,6 +383,7 @@ func (cl *Client) addCRD(name string, opts krt.OptionsBuilder) {
 	var extraFilter func(obj any) bool
 	var transform func(obj any) (any, error)
 	var fieldSelector string
+	var namespace string
 	if of, f := cl.filtersByGVK[resourceGVK]; f {
 		if of.ObjectFilter != nil {
 			extraFilter = of.ObjectFilter.Filter
@@ -391,6 +392,7 @@ func (cl *Client) addCRD(name string, opts krt.OptionsBuilder) {
 			transform = of.ObjectTransform
 		}
 		fieldSelector = of.FieldSelector
+		namespace = of.Namespace
 	}
 
 	var namespaceFilter kubetypes.DynamicObjectFilter
@@ -401,6 +403,7 @@ func (cl *Client) addCRD(name string, opts krt.OptionsBuilder) {
 		ObjectFilter:    kubetypes.ComposeFilters(namespaceFilter, cl.inRevision, extraFilter),
 		ObjectTransform: transform,
 		FieldSelector:   fieldSelector,
+		Namespace:       namespace,
 	}
 	if resourceGVK == gvk.KubernetesGateway {
 		filter.ObjectFilter = kubetypes.ComposeFilters(namespaceFilter, extraFilter)
