@@ -296,6 +296,12 @@ type NodeMetadata struct {
 	// This depends on DNSCapture.
 	DNSAutoAllocate StringBool `json:"DNS_AUTO_ALLOCATE,omitempty"`
 
+	// EnableDynamicModules opts the proxy in to TrafficExtension DynamicModule filters. Set via
+	// ISTIO_META_ENABLE_DYNAMIC_MODULES. DynamicModules are native code that runs unsandboxed in Envoy,
+	// so istiod sends them only to proxies whose owner has enabled them. It does not apply to
+	// DynamicModules configured with an EnvoyFilter.
+	EnableDynamicModules StringBool `json:"ENABLE_DYNAMIC_MODULES,omitempty"`
+
 	// DeltaNDS is the ISTIO_META_DELTA_NDS configuration-intent flag.
 	// Istiod additionally checks the proxy version for agent capability.
 	// ServiceEntry updates use full reconciliation with the legacy IP allocator.

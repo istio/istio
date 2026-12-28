@@ -15,6 +15,7 @@
 package trafficextension
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -100,9 +101,15 @@ func createNetworkDefaultFilter(name string, failOpen bool) (*anypb.Any, error) 
 	return anypb.New(ec)
 }
 
+// errDynamicModulesDisabled rejects TrafficExtension DynamicModules on a proxy that has not opted in to them.
+var errDynamicModulesDisabled = errors.New(
+	"TrafficExtension dynamic modules are not enabled for this proxy: set ISTIO_META_ENABLE_DYNAMIC_MODULES=true to allow them")
+
 // MaybeConvertExtensionConfig downloads remote Wasm and DynamicModule binaries and
 // rewrites their extension configurations to reference local files.
-func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
+// Without enableDynamicModules, the agent refuses to fetch TrafficExtension DynamicModules, which carry
+// the Istio envelope. Other DynamicModule configs, such as those added with an EnvoyFilter, pass through.
+func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache, enableDynamicModules bool) error {
 	var wg sync.WaitGroup
 
 	numResources := len(resources)
@@ -176,7 +183,7 @@ func MaybeConvertExtensionConfig(resources []*anypb.Any, cache Cache) error {
 				}
 				resources[i] = newExtensionConfig
 			case *httpdynamic.DynamicModuleFilter, *networkdynamic.DynamicModuleNetworkFilter:
-				converted, err := convertDynamicModuleFromRemoteToLocal(extConfig, cfg, cache)
+				converted, err := convertDynamicModuleFromRemoteToLocal(extConfig, cfg, cache, enableDynamicModules)
 				if err != nil {
 					trafficextensionLog.Errorf("error in converting the dynamic module config to local: %v", err)
 					convertErrs[i] = err

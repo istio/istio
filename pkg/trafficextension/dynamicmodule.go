@@ -31,7 +31,9 @@ import (
 // convertDynamicModuleFromRemoteToLocal unwraps fetch options and downloads the library for a remote Envoy filter.
 // A nil result leaves filters without an agent envelope unchanged.
 // Download failures NACK ECDS, preventing Envoy's remote-module fail-open behavior.
-func convertDynamicModuleFromRemoteToLocal(ec *core.TypedExtensionConfig, filter proto.Message, cache Cache) (*anypb.Any, error) {
+func convertDynamicModuleFromRemoteToLocal(ec *core.TypedExtensionConfig, filter proto.Message, cache Cache,
+	enableDynamicModules bool,
+) (*anypb.Any, error) {
 	status := conversionSuccess
 	defer func() {
 		incConfigConversion(dynamicModuleExtensionType, status)
@@ -54,8 +56,15 @@ func convertDynamicModuleFromRemoteToLocal(ec *core.TypedExtensionConfig, filter
 		return nil, err
 	}
 	if envelope == nil {
+		// Not generated from a TrafficExtension, for example added with an EnvoyFilter: pass it through.
 		status = noRemoteLoad
 		return nil, nil
+	}
+	// Only TrafficExtension modules carry the envelope. Never fetch one for a proxy that did not opt in;
+	// istiod does not send them to such proxies either.
+	if !enableDynamicModules {
+		status = dynamicModulesDisabled
+		return nil, errDynamicModulesDisabled
 	}
 	remote := module.GetModule().GetRemote()
 	uri := remote.GetHttpUri()

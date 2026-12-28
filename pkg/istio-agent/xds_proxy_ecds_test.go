@@ -60,7 +60,7 @@ func TestECDSDynamicModuleWithWasmConversionDisabled(t *testing.T) {
 
 	for _, transport := range []string{"sotw", "delta"} {
 		t.Run(transport, func(t *testing.T) {
-			proxy := &XdsProxy{extensionCache: &fakeAckCache{}}
+			proxy := &XdsProxy{extensionCache: &fakeAckCache{}, enableDynamicModules: true}
 			con := &ProxyConnection{
 				stopChan:          make(chan struct{}),
 				requestsChan:      channels.NewUnbounded[*discovery.DiscoveryRequest](),

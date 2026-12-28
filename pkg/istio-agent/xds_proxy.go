@@ -102,6 +102,8 @@ type XdsProxy struct {
 
 	// The extension cache and ECDS channel replace remote Wasm and DynamicModule sources with local files.
 	extensionCache trafficextension.Cache
+	// enableDynamicModules is the proxy owner's opt-in to DynamicModule extension configs.
+	enableDynamicModules bool
 
 	// ecds version and nonce uses atomic only to prevent race in testing.
 	// In reality there should not be race as istiod will only have one
@@ -147,6 +149,7 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 		xdsHeaders:            ia.cfg.XDSHeaders,
 		xdsUdsPath:            ia.cfg.XdsUdsPath,
 		extensionCache:        cache,
+		enableDynamicModules:  ia.cfg.EnableDynamicModules,
 		proxyAddresses:        ia.cfg.ProxyIPAddresses,
 		ia:                    ia,
 		downstreamGrpcOptions: ia.cfg.DownstreamGrpcOptions,
@@ -535,7 +538,7 @@ func (p *XdsProxy) handleUpstreamResponse(con *ProxyConnection) {
 }
 
 func (p *XdsProxy) rewriteAndForward(con *ProxyConnection, resp *discovery.DiscoveryResponse, forward func(resp *discovery.DiscoveryResponse)) {
-	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache); err != nil {
+	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache, p.enableDynamicModules); err != nil {
 		// Log names only: resources can carry agent-only fields such as image pull secrets.
 		if proxyLog.DebugEnabled() {
 			proxyLog.WithLabels("resources", ecdsResourceNames(resp.Resources)).Debugf("sending NACK for ECDS resources, err: %v", err)

@@ -286,7 +286,7 @@ func (p *XdsProxy) deltaRewriteAndForward(con *ProxyConnection, resp *discovery.
 		resources = append(resources, resp.Resources[i].Resource)
 	}
 
-	if err := trafficextension.MaybeConvertExtensionConfig(resources, p.extensionCache); err != nil {
+	if err := trafficextension.MaybeConvertExtensionConfig(resources, p.extensionCache, p.enableDynamicModules); err != nil {
 		// Log names only: resources can carry agent-only fields such as image pull secrets.
 		if proxyLog.DebugEnabled() {
 			proxyLog.WithLabels("resources", slices.Map(resp.Resources, (*discovery.Resource).GetName)).

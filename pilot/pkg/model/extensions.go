@@ -193,6 +193,9 @@ func (e *TrafficExtensionWrapper) NamespacedName() types.NamespacedName {
 var dynamicModuleMinProxyVersion = &IstioVersion{Major: 1, Minor: 33, Patch: -1}
 
 // SupportedByProxy reports whether the extension can be sent to the given proxy.
+// DynamicModules run unsandboxed in Envoy, so they are only sent to proxies that opted in with
+// ISTIO_META_ENABLE_DYNAMIC_MODULES. Otherwise any TrafficExtension that selects a shared proxy, such as
+// a waypoint, could load native code into it.
 // Agents older than dynamicModuleMinProxyVersion do not convert DynamicModule resources, so they would
 // forward the remote source and the agent-only envelope, including any image pull secret, to Envoy.
 // A proxy whose version is unknown is not sent DynamicModule extensions: ParseIstioVersion maps a missing
@@ -201,7 +204,10 @@ func (e *TrafficExtensionWrapper) SupportedByProxy(proxy *Proxy) bool {
 	if e.GetDynamicModule() == nil {
 		return true
 	}
-	if proxy == nil || proxy.IstioVersion == nil || *proxy.IstioVersion == *MaxIstioVersion {
+	if proxy == nil || proxy.Metadata == nil || !bool(proxy.Metadata.EnableDynamicModules) {
+		return false
+	}
+	if proxy.IstioVersion == nil || *proxy.IstioVersion == *MaxIstioVersion {
 		return false
 	}
 	return proxy.VersionGreaterOrEqual(dynamicModuleMinProxyVersion)

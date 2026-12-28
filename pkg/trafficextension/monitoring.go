@@ -39,6 +39,8 @@ const (
 	unmarshalFailure    = "unmarshal_failure"
 	fetchFailure        = "fetch_failure"
 	missRemoteFetchHint = "miss_remote_fetch_hint"
+	// The proxy has not opted in to DynamicModules with ISTIO_META_ENABLE_DYNAMIC_MODULES.
+	dynamicModulesDisabled = "dynamic_modules_disabled"
 )
 
 var (

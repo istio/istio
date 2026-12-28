@@ -293,9 +293,9 @@ func TestConfigDumpRedactsDynamicModulePullSecret(t *testing.T) {
 			s.Discovery.Authenticators = []security.Authenticator{
 				fixedIdentityAuthenticator(spiffe.Identity{TrustDomain: "cluster.local", Namespace: "default", ServiceAccount: "default"}.String()),
 			}
-			// DynamicModule extensions are only sent to proxies with a known, supported version.
+			// DynamicModule extensions are only sent to proxies that opted in and have a known, supported version.
 			ads := s.ConnectADS().WithType(v3.ExtensionConfigurationType).WithMetadata(model.NodeMetadata{
-				ClusterID: constants.DefaultClusterName, IstioVersion: "1.33.0",
+				ClusterID: constants.DefaultClusterName, IstioVersion: "1.33.0", EnableDynamicModules: true,
 			})
 			sent := ads.RequestResponseAck(t, &discovery.DiscoveryRequest{
 				ResourceNames: []string{"extensions.istio.io/trafficextension/default.native"},

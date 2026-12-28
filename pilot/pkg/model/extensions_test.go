@@ -15,6 +15,7 @@
 package model
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -758,7 +759,9 @@ func TestWasmSchemelessRegistryWithPort(t *testing.T) {
 	}
 }
 
-func TestDynamicModuleProxyVersionGate(t *testing.T) {
+// DynamicModules are only sent to proxies that opted in with ISTIO_META_ENABLE_DYNAMIC_MODULES and run a
+// version whose agent converts them. Both the listener (LDS) and ECDS-by-name paths apply the check.
+func TestDynamicModuleProxyGate(t *testing.T) {
 	dynamicModule := &TrafficExtensionWrapper{Name: "native", Namespace: "ns", TrafficExtension: &extensions.TrafficExtension{
 		FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: "oci://registry/native:v1"}},
 	}}
@@ -769,20 +772,24 @@ func TestDynamicModuleProxyVersionGate(t *testing.T) {
 	ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
 	ps.trafficExtensionsByNamespace = map[string][]*TrafficExtensionWrapper{"ns": {dynamicModule, wasm}}
 	names := []types.NamespacedName{{Namespace: "ns", Name: "native"}, {Namespace: "ns", Name: "wasm"}}
+	supported := &IstioVersion{Major: 1, Minor: 33, Patch: 0}
 	for _, tc := range []struct {
 		name    string
 		version *IstioVersion
+		optIn   bool
 		want    []string
 	}{
-		{"old proxy", &IstioVersion{Major: 1, Minor: 32, Patch: 5}, []string{"wasm"}},
-		{"supported proxy", &IstioVersion{Major: 1, Minor: 33, Patch: 0}, []string{"native", "wasm"}},
-		{"newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, []string{"native", "wasm"}},
-		{"unknown version", ParseIstioVersion(""), []string{"wasm"}},
-		{"unparseable version", ParseIstioVersion("unknown"), []string{"wasm"}},
-		{"nil version", nil, []string{"wasm"}},
+		{"not opted in", supported, false, []string{"wasm"}},
+		{"not opted in newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, false, []string{"wasm"}},
+		{"old proxy", &IstioVersion{Major: 1, Minor: 32, Patch: 5}, true, []string{"wasm"}},
+		{"supported proxy", supported, true, []string{"native", "wasm"}},
+		{"newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, true, []string{"native", "wasm"}},
+		{"unknown version", ParseIstioVersion(""), true, []string{"wasm"}},
+		{"unparseable version", ParseIstioVersion("unknown"), true, []string{"wasm"}},
+		{"nil version", nil, true, []string{"wasm"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proxy := &Proxy{ConfigNamespace: "ns", IstioVersion: tc.version, Metadata: &NodeMetadata{}}
+			proxy := &Proxy{ConfigNamespace: "ns", IstioVersion: tc.version, Metadata: &NodeMetadata{EnableDynamicModules: StringBool(tc.optIn)}}
 			var byName []string
 			for _, f := range ps.TrafficExtensionsByName(proxy, names) {
 				byName = append(byName, f.Name)
@@ -793,6 +800,34 @@ func TestDynamicModuleProxyVersionGate(t *testing.T) {
 				byListener = append(byListener, f.Name)
 			}
 			assert.Equal(t, byListener, tc.want)
+		})
+	}
+
+	// A proxy in another namespace receives extensions from the root namespace, which applies mesh-wide.
+	// The opt-in still applies to it, on both paths.
+	crossNamespace := NewPushContext()
+	crossNamespace.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+	rootDynamicModule, rootWasm := *dynamicModule, *wasm
+	rootDynamicModule.Namespace, rootWasm.Namespace = "istio-system", "istio-system"
+	crossNamespace.trafficExtensionsByNamespace = map[string][]*TrafficExtensionWrapper{"istio-system": {&rootDynamicModule, &rootWasm}}
+	rootNames := []types.NamespacedName{{Namespace: "istio-system", Name: "native"}, {Namespace: "istio-system", Name: "wasm"}}
+	for _, optIn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cross namespace opt-in=%t", optIn), func(t *testing.T) {
+			want := []string{"wasm"}
+			if optIn {
+				want = []string{"native", "wasm"}
+			}
+			proxy := &Proxy{ConfigNamespace: "other", IstioVersion: supported, Metadata: &NodeMetadata{EnableDynamicModules: StringBool(optIn)}}
+			var byName []string
+			for _, f := range crossNamespace.TrafficExtensionsByName(proxy, rootNames) {
+				byName = append(byName, f.Name)
+			}
+			assert.Equal(t, byName, want)
+			var byListener []string
+			for _, f := range crossNamespace.TrafficExtensions(proxy)[extensions.TrafficExtension_UNSPECIFIED] {
+				byListener = append(byListener, f.Name)
+			}
+			assert.Equal(t, byListener, want)
 		})
 	}
 }

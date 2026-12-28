@@ -86,7 +86,7 @@ func TestECDSNACKLogsOmitPullSecrets(t *testing.T) {
 				proxyLog.SetOutputLevel(previousLevel)
 			})
 
-			proxy := &XdsProxy{extensionCache: partialFetchCache{}}
+			proxy := &XdsProxy{extensionCache: partialFetchCache{}, enableDynamicModules: true}
 			failed := remoteModuleWithPullSecret(t, "failed", failedSecret)
 			sibling := remoteModuleWithPullSecret(t, "sibling", siblingSecret)
 			const nonce = "update-1"

@@ -187,7 +187,7 @@ func TestWasmConvertWithWrongMessages(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mc := &mockCache{}
-			gotErr := MaybeConvertExtensionConfig(tc.input, mc)
+			gotErr := MaybeConvertExtensionConfig(tc.input, mc, true)
 			if gotErr == nil {
 				t.Errorf("wasm config conversion should return error, but did not")
 			}
@@ -323,7 +323,7 @@ func TestWasmConvert(t *testing.T) {
 				resources = append(resources, protoconv.MessageToAny(i))
 			}
 			mc := &mockCache{}
-			gotErr := MaybeConvertExtensionConfig(resources, mc)
+			gotErr := MaybeConvertExtensionConfig(resources, mc, true)
 			if len(resources) != len(c.wantOutput) {
 				t.Fatalf("wasm config conversion number of configuration got %v want %v", len(resources), len(c.wantOutput))
 			}
@@ -552,7 +552,7 @@ func TestMixedExtensionConversion(t *testing.T) {
 		namedHTTP,
 		namedNetwork,
 	}
-	if err := MaybeConvertExtensionConfig(resources, &mockCache{}); err != nil {
+	if err := MaybeConvertExtensionConfig(resources, &mockCache{}, true); err != nil {
 		t.Fatal(err)
 	}
 	metrics.Assert(trafficExtensionConfigConversionCount.Name(),

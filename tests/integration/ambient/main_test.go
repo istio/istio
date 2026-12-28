@@ -64,6 +64,8 @@ meshConfig:
       # IPv6 clusters the fetch goes out over https and fails. The https->http
       # fallback is gated on this allowlist since #61593.
       WASM_INSECURE_REGISTRIES: "*"
+      # Waypoints and gateways opt in to DynamicModules, which istiod only sends to proxies that enable them.
+      ISTIO_META_ENABLE_DYNAMIC_MODULES: "true"
 values:
   pilot:
     env:

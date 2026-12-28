@@ -233,6 +233,54 @@ func (c *dynamicModuleCache) Get(url string, opts GetOptions) (string, error) {
 }
 func (*dynamicModuleCache) Cleanup() {}
 
+// Without the ISTIO_META_ENABLE_DYNAMIC_MODULES opt-in, the agent refuses to fetch TrafficExtension
+// DynamicModules, which carry the Istio envelope. DynamicModule configs without it, such as those added
+// with an EnvoyFilter, keep passing through unchanged.
+func TestDynamicModuleConversionRequiresOptIn(t *testing.T) {
+	pluginConfig := protoconv.MessageToAny(newStruct(t, map[string]any{"key": "value"}))
+	for _, tc := range []struct {
+		name     string
+		resource *anypb.Any
+		rejected bool
+		result   string
+	}{
+		{
+			name: "TrafficExtension",
+			resource: dynamicModuleResource(false, remoteModuleSource("oci://registry/module:v1"),
+				moduleEnvelope(t, model.DynamicModuleConfigEnvelope{FilterConfig: pluginConfig, ResourceVersion: "1"})),
+			rejected: true,
+			result:   dynamicModulesDisabled,
+		},
+		{
+			name:     "EnvoyFilter local module",
+			resource: dynamicModuleResource(true, localModuleSource("/opt/module.so"), pluginConfig),
+			result:   noRemoteLoad,
+		},
+		{
+			name:     "EnvoyFilter remote module",
+			resource: dynamicModuleResource(false, remoteModuleSource("https://example.com/module.so"), pluginConfig),
+			result:   noRemoteLoad,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := &dynamicModuleCache{}
+			metrics := monitortest.New(t)
+			resources := []*anypb.Any{tc.resource}
+			err := MaybeConvertExtensionConfig(resources, cache, false)
+			if tc.rejected != errors.Is(err, errDynamicModulesDisabled) {
+				t.Fatalf("want rejected=%v, got %v", tc.rejected, err)
+			}
+			if !tc.rejected {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, cache.url, "")
+			assert.Equal(t, resources[0], tc.resource)
+			metrics.Assert(trafficExtensionConfigConversionCount.Name(),
+				map[string]string{"result": tc.result, "extension_type": dynamicModuleExtensionType}, monitortest.Exactly(1))
+		})
+	}
+}
+
 func TestDynamicModuleConversion(t *testing.T) {
 	const moduleURL = "oci://registry/module:v1"
 	pluginConfig := protoconv.MessageToAny(newStruct(t, map[string]any{"key": "value"}))
@@ -261,7 +309,7 @@ func TestDynamicModuleConversion(t *testing.T) {
 			cache := &dynamicModuleCache{}
 			metrics := monitortest.New(t)
 			resources := []*anypb.Any{resource}
-			assert.NoError(t, MaybeConvertExtensionConfig(resources, cache))
+			assert.NoError(t, MaybeConvertExtensionConfig(resources, cache, true))
 			metrics.Assert(trafficExtensionConfigConversionCount.Name(),
 				map[string]string{"result": conversionSuccess, "extension_type": dynamicModuleExtensionType}, monitortest.Exactly(1))
 			assert.Equal(t, cache.url, moduleURL)
@@ -274,7 +322,7 @@ func TestDynamicModuleConversion(t *testing.T) {
 			metrics = monitortest.New(t)
 			cache.err = errors.New("no matching architecture")
 			resources = []*anypb.Any{resource}
-			if err := MaybeConvertExtensionConfig(resources, cache); err == nil || !strings.Contains(err.Error(), cache.err.Error()) {
+			if err := MaybeConvertExtensionConfig(resources, cache, true); err == nil || !strings.Contains(err.Error(), cache.err.Error()) {
 				t.Fatalf("expected NACK for missing architecture, got %v", err)
 			}
 			metrics.Assert(trafficExtensionConfigConversionCount.Name(),
@@ -466,7 +514,7 @@ func TestDynamicModuleWithoutFetch(t *testing.T) {
 				}
 				resources := []*anypb.Any{proto.CloneOf(resource)}
 				cache := &dynamicModuleCache{}
-				err = MaybeConvertExtensionConfig(resources, cache)
+				err = MaybeConvertExtensionConfig(resources, cache, true)
 				if tc.wantError == "" {
 					assert.NoError(t, err)
 				} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
