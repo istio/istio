@@ -94,6 +94,35 @@ func TestTrafficExtension_DynamicModuleImagePullPolicy(t *testing.T) {
 	})
 }
 
+// waitForDynamicModuleRejection waits until the agent of every target workload logs that it rejected
+// moduleURL with one of the given reasons.
+func waitForDynamicModuleRejection(t framework.TestContext, moduleURL string, reasons ...string) {
+	t.Helper()
+	for _, workload := range GetTarget().Instances().WorkloadsOrFail(t) {
+		retry.UntilSuccessOrFail(t, func() error {
+			sidecar := workload.Sidecar()
+			if sidecar == nil {
+				return fmt.Errorf("%s has no sidecar", workload.PodName())
+			}
+			logs, err := sidecar.Logs()
+			if err != nil {
+				return err
+			}
+			for _, line := range strings.Split(logs, "\n") {
+				if !strings.Contains(line, moduleURL) {
+					continue
+				}
+				for _, reason := range reasons {
+					if strings.Contains(line, reason) {
+						return nil
+					}
+				}
+			}
+			return fmt.Errorf("%s has not rejected %s", workload.PodName(), moduleURL)
+		}, retry.Delay(time.Second), retry.Timeout(80*time.Second))
+	}
+}
+
 // mismatchedArchitecture returns the architecture that the target's nodes do not run, so that a test
 // can use a module built for the wrong one. It skips the test unless all nodes share one of the
 // architectures the single-architecture modules are published for.
@@ -133,26 +162,33 @@ func TestTrafficExtension_DynamicModuleArchitectureMismatch(t *testing.T) {
 		badTag := names.SimpleNameGenerator.GenerateName("dynamic-mismatch-")
 		moduleURL := mapDynamicModuleTag(t, badTag, "0.0.1-"+wrongArchitecture)
 		installDynamicModuleTrafficExtension(t, name, moduleURL, "Always", dynamicModuleInjectedHeader+"-rejected")
-		for _, workload := range GetTarget().Instances().WorkloadsOrFail(t) {
-			retry.UntilSuccessOrFail(t, func() error {
-				sidecar := workload.Sidecar()
-				if sidecar == nil {
-					return fmt.Errorf("%s has no sidecar", workload.PodName())
-				}
-				logs, err := sidecar.Logs()
-				if err != nil {
-					return err
-				}
-				for _, line := range strings.Split(logs, "\n") {
-					if strings.Contains(line, moduleURL) &&
-						(strings.Contains(line, "no dynamic module image for linux/") || strings.Contains(line, "does not match linux/")) {
-						return nil
-					}
-				}
-				return fmt.Errorf("%s has not rejected the %s image", workload.PodName(), wrongArchitecture)
-			}, retry.Delay(time.Second), retry.Timeout(80*time.Second))
-		}
+		waitForDynamicModuleRejection(t, moduleURL, "no dynamic module image for linux/", "does not match linux/")
 		sendTraffic(t, check.ResponseHeader(dynamicModuleInjectedHeader, "0.0.1"), retry.Converge(3))
 		resetDynamicModuleTrafficExtension(t, name, dynamicModuleInjectedHeader)
+	})
+}
+
+// A module that fails on its first load has no earlier version of the filter to fall back to.
+// The agent rejects the update, so Envoy keeps serving the listener it already has, without the
+// filter, while the updated listener waits for the filter config. Fixing the module must then
+// apply the filter.
+func TestTrafficExtension_DynamicModuleFailedFirstLoad(t *testing.T) {
+	framework.NewFullTest(t).Run(func(t framework.TestContext) {
+		name := names.SimpleNameGenerator.GenerateName("dynamic-first-load-")
+		header := dynamicModuleInjectedHeader + "-first-load"
+
+		// The tag points at an image that does not exist, so the agent cannot fetch the module.
+		badTag := names.SimpleNameGenerator.GenerateName("dynamic-missing-")
+		badURL := mapDynamicModuleTag(t, badTag, "does-not-exist")
+		installDynamicModuleTrafficExtension(t, name, badURL, "Always", header)
+		waitForDynamicModuleRejection(t, badURL, "cannot fetch dynamic module")
+		// Requests keep succeeding through the listener without the filter.
+		sendTraffic(t, check.ResponseHeader(header, ""), retry.Converge(3))
+
+		// Pointing the TrafficExtension at a working module applies the filter.
+		goodTag := names.SimpleNameGenerator.GenerateName("dynamic-fixed-")
+		installDynamicModuleTrafficExtension(t, name, mapDynamicModuleTag(t, goodTag, "0.0.1"), "Always", header)
+		sendTraffic(t, check.ResponseHeader(header, "0.0.1"))
+		resetDynamicModuleTrafficExtension(t, name, header)
 	})
 }
