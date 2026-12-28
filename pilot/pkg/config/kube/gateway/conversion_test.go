@@ -807,6 +807,12 @@ func TestConvertResources(t *testing.T) {
 			),
 		},
 		{name: "backend-tls-client-cert"},
+		{
+			name: "backend-tls-client-cert-refgrant",
+			validationIgnorer: crdvalidation.NewValidationIgnorer(
+				"certs/^existing-",
+			),
+		},
 	}
 	test.SetForTest(t, &features.EnableGatewayAPIGatewayClassController, false)
 	test.SetForTest(t, &features.EnableGatewayAPIInferenceExtension, true)
