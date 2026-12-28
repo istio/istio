@@ -34,7 +34,8 @@ type kubeletCgroupReconciler struct {
 	apply    func() error
 	applied  os.FileInfo
 	interval time.Duration
-	// scanned, if set, is called at the start of each Run pass. Tests only.
+	// scanned, if set, is called at the end of each Run pass, once watches are
+	// in place and just before waiting for the next event. Tests only.
 	scanned func()
 }
 
@@ -102,9 +103,6 @@ func (r *kubeletCgroupReconciler) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.scanned != nil {
-			r.scanned()
-		}
 		if watcher != nil {
 			// Watch ancestors before inspecting the object. Watching only the
 			// leaf loses the watch on deletion and misses its replacement.
@@ -117,6 +115,9 @@ func (r *kubeletCgroupReconciler) Run(ctx context.Context) {
 			}
 		} else {
 			lastError = ""
+		}
+		if r.scanned != nil {
+			r.scanned()
 		}
 		// Block until something could have changed the kubelet cgroup: a
 		// relevant event, the ticker, a watcher error or a closed channel.

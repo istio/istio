@@ -154,7 +154,7 @@ func TestKubeletCgroupIgnoresIrrelevantEvents(t *testing.T) {
 			return nil
 		}, retry.Timeout(5*time.Second), retry.Delay(10*time.Millisecond))
 	}
-	// The first pass sets up the watches.
+	// The first pass has finished, so the watches are in place.
 	waitFor(1)
 	modes := []os.FileMode{0o600, 0o644}
 	for i := range 10 {
