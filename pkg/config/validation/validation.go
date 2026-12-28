@@ -3515,6 +3515,7 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 			validateExtensionModuleURL(spec.Url),
 			validateExtensionSHA(spec.Sha256),
 			validateExtensionURLDigest(spec.Url, spec.Sha256),
+			validateWasmLocalSHA(spec.Url, spec.Sha256),
 			validateExtensionImagePullSecret(spec.ImagePullSecret),
 			validateWasmPluginName(spec),
 			validateWasmPluginVMConfig(spec.VmConfig),
@@ -3578,13 +3579,28 @@ func validateExtensionURLDigest(moduleURL, sha256 string) error {
 // validateDynamicModuleLocalSHA rejects a sha256 on a file:// DynamicModule. Envoy loads a local module by
 // name and cannot verify its checksum, so the checksum would be silently ignored.
 func validateDynamicModuleLocalSHA(moduleURL, sha256 string) error {
-	if sha256 == "" {
-		return nil
-	}
-	if u, err := pm.ParseExtensionModuleURL(moduleURL); err == nil && u.Scheme == "file" {
+	if isLocalModuleWithSHA(moduleURL, sha256) {
 		return fmt.Errorf("sha256 is not supported for file:// dynamic modules: the checksum of a local module cannot be verified")
 	}
 	return nil
+}
+
+// validateWasmLocalSHA warns about a sha256 on a file:// Wasm module, which Envoy loads without checking
+// it. It is only a warning, because such Wasm configurations were accepted before and rejecting them
+// would break existing users.
+func validateWasmLocalSHA(moduleURL, sha256 string) error {
+	if isLocalModuleWithSHA(moduleURL, sha256) {
+		return WrapWarning(fmt.Errorf("sha256 is ignored for file:// Wasm modules: the checksum of a local module is not verified"))
+	}
+	return nil
+}
+
+func isLocalModuleWithSHA(moduleURL, sha256 string) bool {
+	if sha256 == "" {
+		return false
+	}
+	u, err := pm.ParseExtensionModuleURL(moduleURL)
+	return err == nil && u.Scheme == "file"
 }
 
 // validateDynamicModuleImagePullSecret requires the pull secret of a DynamicModule to be a Secret name.
@@ -3703,6 +3719,7 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 				validateExtensionModuleURL(wasm.Url),
 				validateExtensionSHA(wasm.Sha256),
 				validateExtensionURLDigest(wasm.Url, wasm.Sha256),
+				validateWasmLocalSHA(wasm.Url, wasm.Sha256),
 				validateExtensionImagePullSecret(wasm.ImagePullSecret),
 				validateExtensionPluginName(wasm.PluginName),
 				validateWasmPluginVMConfig(wasm.VmConfig),

@@ -9372,6 +9372,45 @@ func TestValidateDynamicModuleVerificationKeyWarning(t *testing.T) {
 	}
 }
 
+// A sha256 on a file:// module cannot be verified. Dynamic modules reject it, while Wasm only warns,
+// because existing Wasm configurations rely on it being accepted.
+func TestValidateLocalModuleSHA(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name     string
+		url, sha string
+		warn     bool
+	}{
+		{name: "file with sha", url: "file:///opt/filter.wasm", sha: sha, warn: true},
+		{name: "file without sha", url: "file:///opt/filter.wasm"},
+		{name: "oci with sha", url: "oci://registry/filter:v1", sha: sha},
+		{name: "https with sha", url: "https://example.com/filter.wasm", sha: sha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(kind string, warn Warning, err error) {
+				t.Helper()
+				assert.NoError(t, err)
+				if (warn != nil) != tc.warn {
+					t.Fatalf("%s: want warning %v, got %v", kind, tc.warn, warn)
+				}
+			}
+			warn, err := ValidateWasmPlugin(config.Config{Spec: &extensions.WasmPlugin{Url: tc.url, Sha256: tc.sha}})
+			check("WasmPlugin", warn, err)
+			warn, err = ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+				FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: tc.url, Sha256: tc.sha}},
+			}})
+			check("Wasm TrafficExtension", warn, err)
+
+			_, err = ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+				FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: tc.url, Sha256: tc.sha}},
+			}})
+			if (err != nil) != tc.warn {
+				t.Fatalf("DynamicModule: want rejection %v, got %v", tc.warn, err)
+			}
+		})
+	}
+}
+
 func TestValidateExtensionURLDigest(t *testing.T) {
 	sha, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, tc := range []struct {
