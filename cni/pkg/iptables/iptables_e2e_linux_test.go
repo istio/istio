@@ -16,8 +16,11 @@ package iptables
 
 import (
 	"bytes"
+	"net/netip"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -28,6 +31,7 @@ import (
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/ipset"
 	"istio.io/istio/cni/pkg/scopes"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/util/assert"
 	iptablescapture "istio.io/istio/tools/istio-iptables/pkg/capture"
 	dep "istio.io/istio/tools/istio-iptables/pkg/dependencies"
@@ -269,4 +273,68 @@ func setup(t *testing.T) {
 	xtables := filepath.Join(tempDir, "xtables.lock")
 	// Override lockfile directory so that we don't need to unshare the mount namespace
 	t.Setenv("XTABLES_LOCKFILE", xtables)
+}
+
+func TestHostRuleRefreshRoundTrip(t *testing.T) {
+	setup(t)
+	data, err := os.ReadFile("/proc/self/cgroup")
+	assert.NoError(t, err)
+	var cgroup string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "0::") {
+			cgroup = strings.TrimPrefix(line, "0::")
+		}
+	}
+	for _, name := range []string{"default", "cgroup"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := constructTestConfig()
+			cfg.EnableIPv6 = true
+			if name == "cgroup" {
+				if cgroup == "" || cgroup == "/" {
+					t.Skip("requires a non-root cgroup v2 membership")
+				}
+				cfg.KubeletCgroup, err = config.NormalizeKubeletCgroupPath(cgroup)
+				assert.NoError(t, err)
+			}
+			set, err := createHostsideProbeIpset(true)
+			assert.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, set.DestroySet()) })
+			probes := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")}
+			for _, ip := range probes {
+				assert.NoError(t, set.AddIP(ip, 6, "probe", false))
+			}
+			// An unrelated chain and its hook must survive every refresh.
+			for _, binary := range []string{"iptables", "ip6tables"} {
+				assert.NoError(t, exec.Command(binary, "-t", "nat", "-N", "TEST_PROBE_REFRESH").Run())
+				assert.NoError(t, exec.Command(binary, "-t", "nat", "-A", "POSTROUTING", "-j", "TEST_PROBE_REFRESH").Run())
+				assert.NoError(t, exec.Command(binary, "-t", "nat", "-A", "TEST_PROBE_REFRESH", "-j", "RETURN").Run())
+				t.Cleanup(func() {
+					assert.NoError(t, exec.Command(binary, "-t", "nat", "-D", "POSTROUTING", "-j", "TEST_PROBE_REFRESH").Run())
+					assert.NoError(t, exec.Command(binary, "-t", "nat", "-F", "TEST_PROBE_REFRESH").Run())
+					assert.NoError(t, exec.Command(binary, "-t", "nat", "-X", "TEST_PROBE_REFRESH").Run())
+				})
+			}
+			deps := &dep.RealDependencies{}
+			host, _, err := NewIptablesConfigurator(cfg, cfg, deps, deps, EmptyNlDeps())
+			assert.NoError(t, err)
+			t.Cleanup(host.DeleteHostRules)
+			for range 2 {
+				assert.NoError(t, host.CreateHostRulesForHealthChecks())
+				for _, binary := range []string{"iptables-save", "ip6tables-save"} {
+					out, err := exec.Command(binary, "-t", "nat").CombinedOutput()
+					assert.NoError(t, err)
+					assert.Equal(t, strings.Count(string(out), "-A POSTROUTING -j "+ChainHostPostrouting), 1)
+					assert.Equal(t, strings.Count(string(out), "-A "+ChainHostPostrouting), 1)
+					assert.Equal(t, strings.Contains(string(out), "-m cgroup --path"), name == "cgroup")
+					assert.Equal(t, strings.Count(string(out), "-A POSTROUTING -j TEST_PROBE_REFRESH"), 1)
+					assert.Equal(t, strings.Count(string(out), "-A TEST_PROBE_REFRESH -j RETURN"), 1)
+				}
+				entries, err := set.ListEntriesByIP()
+				assert.NoError(t, err)
+				if !slices.Equal(entries, probes) {
+					t.Fatalf("probe set changed during refresh: got %v, want %v", entries, probes)
+				}
+			}
+		})
+	}
 }

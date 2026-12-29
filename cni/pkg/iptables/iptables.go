@@ -599,13 +599,20 @@ func (cfg *IptablesConfigurator) delInpodMarkIPRule() error {
 // - kube-proxy (forwarded/proxied traffic from LoadBalancer-backed services, potentially with public IPs, which we must capture)
 func (cfg *IptablesConfigurator) CreateHostRulesForHealthChecks() error {
 	log.Info("configuring host-level iptables rules (healthchecks, etc)")
-	// Append our rules here
 	builder := cfg.AppendHostRules()
+	runAsHost := util.RunAsHost
+	execute := cfg.executeCommands
+	if cfg.cfg.KubeletCgroup != "" {
+		// Cgroup matches must be refreshed even when the rule text is unchanged,
+		// so bypass executeCommands' state check and always replace our chain.
+		runAsHost = util.RunAsHostWithCgroup
+		execute = cfg.executeHostCommands
+	}
 
 	log.Info("Adding host netnamespace iptables rules")
 
-	return util.RunAsHost(func() error {
-		if err := cfg.executeCommands(log.WithLabels("component", "host"), builder); err != nil {
+	return runAsHost(func() error {
+		if err := execute(log.WithLabels("component", "host"), builder); err != nil {
 			log.Errorf("failed to add host netnamespace iptables rules: %v", err)
 			return err
 		}
@@ -662,33 +669,46 @@ func (cfg *IptablesConfigurator) AppendHostRules() *builder.IptablesRuleBuilder 
 	// we cannot make assumptions there.
 
 	// -A OUTPUT -m owner --socket-exists -p tcp -m set --match-set istio-inpod-probes dst,dst -j SNAT --to-source 169.254.7.127
-	iptablesBuilder.AppendRuleV4(
-		ChainHostPostrouting, "nat",
+	var kubeletCgroupArgs []string
+	if cfg.cfg.KubeletCgroup != "" {
+		kubeletCgroupArgs = []string{
+			"-m", "cgroup", "--path", cfg.cfg.KubeletCgroup,
+		}
+	}
+	args := append(append([]string{
 		"-m", "owner",
 		"--socket-exists",
 		"-p", "tcp",
 		"-m", "set",
 		"--match-set", fmt.Sprintf(ipset.V4Name, config.ProbeIPSet),
 		"dst",
+	},
+		kubeletCgroupArgs...),
 		"-j", "SNAT",
-		"--to-source", cfg.cfg.HostProbeSNATAddress.String(),
+		"--to-source", cfg.cfg.HostProbeSNATAddress.String())
+	iptablesBuilder.AppendRuleV4(
+		ChainHostPostrouting, "nat",
+		args...,
 	)
 
 	// For V6 we have to use a different set and a different SNAT IP
+	argsV6 := append(append([]string{
+		"-m", "owner",
+		"--socket-exists",
+		"-p", "tcp",
+		"-m", "set",
+		"--match-set", fmt.Sprintf(ipset.V6Name, config.ProbeIPSet),
+		"dst",
+	},
+		kubeletCgroupArgs...),
+		"-j", "SNAT",
+		"--to-source", cfg.cfg.HostProbeV6SNATAddress.String())
 	if cfg.cfg.EnableIPv6 {
 		iptablesBuilder.AppendRuleV6(
 			ChainHostPostrouting, "nat",
-			"-m", "owner",
-			"--socket-exists",
-			"-p", "tcp",
-			"-m", "set",
-			"--match-set", fmt.Sprintf(ipset.V6Name, config.ProbeIPSet),
-			"dst",
-			"-j", "SNAT",
-			"--to-source", cfg.cfg.HostProbeV6SNATAddress.String(),
+			argsV6...,
 		)
 	}
-
 	return iptablesBuilder
 }
 
@@ -696,4 +716,28 @@ func (cfg *IptablesConfigurator) AppendHostRules() *builder.IptablesRuleBuilder 
 // supports/has idempotent execution enabled - i.e. reconcile mode.
 func (cfg *IptablesConfigurator) ReconcileModeEnabled() bool {
 	return cfg.cfg.Reconcile
+}
+
+// executeHostCommands replaces each family's host probe chain in one transaction,
+// preserving other host chains, probe sets and conntrack entries. Always apply
+// the builder's rules: cgroup matches retain kernel object references that may
+// need refreshing even when the serialized rules have not changed.
+func (cfg *IptablesConfigurator) executeHostCommands(log *istiolog.Scope, rb *builder.IptablesRuleBuilder) error {
+	replace := func(version *dep.IptablesVersion, rules string) error {
+		// A chain declaration creates the chain if absent. Explicitly flush only
+		// our chain because --noflush preserves everything else in the table.
+		rules = strings.Replace(rules, "-N "+ChainHostPostrouting,
+			":"+ChainHostPostrouting+" - [0:0]\n-F "+ChainHostPostrouting, 1)
+		if _, err := cfg.ext.Run(log, true, iptablesconstants.IPTables, version, nil,
+			"-t", "nat", "-C", "POSTROUTING", "-j", ChainHostPostrouting); err == nil {
+			// Keep the existing hook when refreshing the owned chain.
+			rules = strings.Replace(rules, "-I POSTROUTING 1 -j "+ChainHostPostrouting+"\n", "", 1)
+		}
+		return cfg.executeIptablesRestoreCommand(log, rules, version)
+	}
+	err := replace(&cfg.iptV, rb.BuildV4Restore())
+	if cfg.cfg.EnableIPv6 {
+		err = errors.Join(err, replace(&cfg.ipt6V, rb.BuildV6Restore()))
+	}
+	return err
 }

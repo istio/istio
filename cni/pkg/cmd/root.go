@@ -130,6 +130,7 @@ var rootCmd = &cobra.Command{
 					ReconcilePodRulesOnStartup: cfg.InstallConfig.AmbientReconcilePodRulesOnStartup,
 					NativeNftables:             cfg.InstallConfig.NativeNftables,
 					ForceIptablesBinary:        cfg.InstallConfig.ForceIptablesBinary,
+					KubeletCgroup:              cfg.InstallConfig.KubeletCgroup,
 				})
 			if err != nil {
 				return fmt.Errorf("failed to create ambient nodeagent service: %v", err)
@@ -249,6 +250,8 @@ func init() {
 	registerIntegerParameter(constants.MonitoringPort, 15014, "HTTP port to serve prometheus metrics")
 	registerStringParameter(constants.ZtunnelUDSAddress, "/var/run/ztunnel/ztunnel.sock", "The UDS server address which ztunnel will connect to")
 	registerBooleanParameter(constants.AmbientEnabled, false, "Whether ambient controller is enabled")
+	registerStringParameter(constants.KubeletCgroup, "",
+		"Host cgroup v2 path containing kubelet; when set, only sockets from this subtree bypass ambient interception for health probes")
 	registerBooleanParameter(constants.EnableAmbientDetectionRetry, false, "Whether or not is ambient check is retried on error in the cni plugin")
 	// Repair
 	registerBooleanParameter(constants.RepairEnabled, true, "Whether to enable race condition repair or not")
@@ -345,6 +348,7 @@ func constructConfig() (*config.Config, error) {
 
 		NativeNftables:      viper.GetBool(constants.NativeNftables),
 		ForceIptablesBinary: os.Getenv("FORCE_IPTABLES_BINARY"),
+		KubeletCgroup:       viper.GetString(constants.KubeletCgroup),
 	}
 
 	if len(installCfg.K8sNodeName) == 0 {
