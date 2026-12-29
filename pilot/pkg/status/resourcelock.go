@@ -232,12 +232,12 @@ func (wp *WorkerPool) writeStatus(cfg *config.Config, perControllerWork map[*Con
 	if hasClear {
 		work = make(map[*Controller]any, len(perControllerWork))
 		for c, i := range perControllerWork {
-			if clear, ok := i.(conditionalStatusClear); ok {
-				if !clear.unchanged(cfg) {
+			if clearRequest, ok := i.(conditionalStatusClear); ok {
+				if !clearRequest.unchanged(cfg) {
 					scope.Debugf("skipping status clear for %s/%s because the live status changed", cfg.Namespace, cfg.Name)
 					continue
 				}
-				i = clear.empty
+				i = clearRequest.empty
 			}
 			work[c] = i
 		}

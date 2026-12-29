@@ -24,7 +24,7 @@ import (
 
 // conditionalClearQueue supports clearing status only if no other controller has changed it.
 type conditionalClearQueue interface {
-	enqueueConditionalStatusClear(clear conditionalStatusClear, target Resource)
+	enqueueConditionalStatusClear(clearRequest conditionalStatusClear, target Resource)
 }
 
 type conditionalStatusClear struct {
@@ -33,8 +33,8 @@ type conditionalStatusClear struct {
 	uid      string
 }
 
-func (c *Controller) enqueueConditionalStatusClear(clear conditionalStatusClear, target Resource) {
-	c.workers.Push(target, c, clear)
+func (c *Controller) enqueueConditionalStatusClear(clearRequest conditionalStatusClear, target Resource) {
+	c.workers.Push(target, c, clearRequest)
 }
 
 func (c conditionalStatusClear) unchanged(cfg *config.Config) bool {
