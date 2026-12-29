@@ -102,6 +102,7 @@ func InferencePoolCollection(
 	services krt.Collection[*corev1.Service],
 	httpRoutes krt.Collection[*gatewayv1.HTTPRoute],
 	gateways krt.Collection[*gatewayv1.Gateway],
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
 	routesByInferencePool krt.Index[string, *gatewayv1.HTTPRoute],
 	c *Controller,
 	opts krt.OptionsBuilder,
@@ -115,7 +116,7 @@ func InferencePoolCollection(
 			routeList := routesByInferencePool.Fetch(ctx, pool.Namespace+"/"+pool.Name)
 
 			// Find gateway parents that reference this InferencePool through HTTPRoutes
-			gatewayParents := findGatewayParents(pool, routeList)
+			gatewayParents := findGatewayParents(ctx, pool, routeList, listenerSets)
 
 			// TODO: If no gateway parents, we should not do anything
 			// 		note: we still need to filter out our Status to clean up previous reconciliations
@@ -128,7 +129,7 @@ func InferencePoolCollection(
 			}
 
 			// Calculate status
-			status := calculateInferencePoolStatus(ctx, pool, gatewayParents, services, gateways, routeList)
+			status := calculateInferencePoolStatus(ctx, pool, gatewayParents, services, gateways, listenerSets, routeList)
 
 			return status, inferencePool
 		}, opts.WithName("InferenceExtension")...)
@@ -192,6 +193,7 @@ func calculateInferencePoolStatus(
 	gatewayParents sets.Set[types.NamespacedName],
 	services krt.Collection[*corev1.Service],
 	gateways krt.Collection[*gatewayv1.Gateway],
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
 	routeList []*gatewayv1.HTTPRoute,
 ) *inferencev1.InferencePoolStatus {
 	// Calculate status for each gateway parent
@@ -222,7 +224,7 @@ func calculateInferencePoolStatus(
 
 	// Calculate status for each of our gateway parents
 	for gatewayParent := range gatewayParents {
-		parentStatus := calculateSingleParentStatus(ctx, pool, gatewayParent, services, existingParents, routeList)
+		parentStatus := calculateSingleParentStatus(ctx, pool, gatewayParent, services, listenerSets, existingParents, routeList)
 		finalParents = append(finalParents, parentStatus)
 	}
 
@@ -233,8 +235,10 @@ func calculateInferencePoolStatus(
 
 // findGatewayParents finds all Gateway parents that reference this InferencePool through HTTPRoutes
 func findGatewayParents(
+	ctx krt.HandlerContext,
 	pool *inferencev1.InferencePool,
 	routeList []*gatewayv1.HTTPRoute,
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
 ) sets.Set[types.NamespacedName] {
 	gatewayParents := sets.New[types.NamespacedName]()
 
@@ -252,16 +256,9 @@ func findGatewayParents(
 				continue
 			}
 
-			// Get the gateway namespace (default to route namespace if not specified)
-			gatewayNamespace := route.Namespace
-			if ptr.OrEmpty(parentStatus.ParentRef.Namespace) != "" {
-				gatewayNamespace = string(*parentStatus.ParentRef.Namespace)
+			if parent, ok := gatewaycommon.RouteParentGateway(ctx, listenerSets, parentStatus.ParentRef, route.Namespace); ok {
+				gatewayParents.Insert(parent)
 			}
-
-			gatewayParents.Insert(types.NamespacedName{
-				Name:      string(parentStatus.ParentRef.Name),
-				Namespace: gatewayNamespace,
-			})
 		}
 	}
 
@@ -307,6 +304,7 @@ func calculateSingleParentStatus(
 	pool *inferencev1.InferencePool,
 	gatewayParent types.NamespacedName,
 	services krt.Collection[*corev1.Service],
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
 	existingParents []inferencev1.ParentStatus,
 	routeList []*gatewayv1.HTTPRoute,
 ) inferencev1.ParentStatus {
@@ -326,7 +324,7 @@ func calculateSingleParentStatus(
 		inferencev1.InferencePoolConditionResolvedRefs)
 
 	// Calculate Accepted status by checking HTTPRoute parent status
-	acceptedStatus := calculateAcceptedStatus(pool, gatewayParent, routeList)
+	acceptedStatus := calculateAcceptedStatus(ctx, pool, gatewayParent, listenerSets, routeList)
 
 	// Calculate ResolvedRefs status
 	resolvedRefsStatus := calculateResolvedRefsStatus(ctx, pool, services)
@@ -346,12 +344,17 @@ func calculateSingleParentStatus(
 	}
 }
 
-// calculateAcceptedStatus determines if the InferencePool is accepted by checking HTTPRoute parent status
+// calculateAcceptedStatus determines if the InferencePool is accepted by checking HTTPRoute parent status.
+// Several parents can resolve to the same Gateway, directly or through ListenerSets. One accepted parent is enough,
+// so a rejected or unknown parent is only reported if no other parent is accepted.
 func calculateAcceptedStatus(
+	ctx krt.HandlerContext,
 	pool *inferencev1.InferencePool,
 	gatewayParent types.NamespacedName,
+	listenerSets krt.Collection[*gatewayv1.ListenerSet],
 	routeList []*gatewayv1.HTTPRoute,
 ) *condition {
+	var rejected, unknown *condition
 	// Check if any HTTPRoute references this InferencePool and has this gateway as an accepted parent
 	for _, route := range routeList {
 		// Only process routes that reference our InferencePool
@@ -367,39 +370,45 @@ func calculateAcceptedStatus(
 			}
 
 			// Check if this parent refers to our gateway
-			gatewayNamespace := route.Namespace
-			if ptr.OrEmpty(parentStatus.ParentRef.Namespace) != "" {
-				gatewayNamespace = string(*parentStatus.ParentRef.Namespace)
+			parent, ok := gatewaycommon.RouteParentGateway(ctx, listenerSets, parentStatus.ParentRef, route.Namespace)
+			if !ok || parent != gatewayParent {
+				continue
 			}
 
-			if string(parentStatus.ParentRef.Name) == gatewayParent.Name && gatewayNamespace == gatewayParent.Namespace {
-				// Check if this parent is accepted
-				for _, parentCondition := range parentStatus.Conditions {
-					if parentCondition.Type == string(gatewayv1.RouteConditionAccepted) {
-						if parentCondition.Status == metav1.ConditionTrue {
-							return &condition{
-								reason:  string(inferencev1.InferencePoolReasonAccepted),
-								status:  metav1.ConditionTrue,
-								message: "Referenced by an HTTPRoute accepted by the parentRef Gateway",
-							}
-						}
-						return &condition{
-							reason: string(inferencev1.InferencePoolReasonHTTPRouteNotAccepted),
-							status: metav1.ConditionFalse,
-							message: fmt.Sprintf("Referenced HTTPRoute %s/%s not accepted by Gateway %s/%s: %s",
-								route.Namespace, route.Name, gatewayParent.Namespace, gatewayParent.Name, parentCondition.Message),
-						}
-					}
-				}
-
+			// Check if this parent is accepted
+			accepted := slices.FindFunc(parentStatus.Conditions, func(c metav1.Condition) bool {
+				return c.Type == string(gatewayv1.RouteConditionAccepted)
+			})
+			switch {
+			case accepted == nil:
 				// If no Accepted condition found, treat as unknown (parent is listed in status)
-				return &condition{
+				unknown = &condition{
 					reason:  string(inferencev1.InferencePoolReasonAccepted),
 					status:  metav1.ConditionUnknown,
 					message: "Referenced by an HTTPRoute unknown parentRef Gateway status",
 				}
+			case accepted.Status == metav1.ConditionTrue:
+				return &condition{
+					reason:  string(inferencev1.InferencePoolReasonAccepted),
+					status:  metav1.ConditionTrue,
+					message: "Referenced by an HTTPRoute accepted by the parentRef Gateway",
+				}
+			case rejected == nil:
+				rejected = &condition{
+					reason: string(inferencev1.InferencePoolReasonHTTPRouteNotAccepted),
+					status: metav1.ConditionFalse,
+					message: fmt.Sprintf("Referenced HTTPRoute %s/%s not accepted by Gateway %s/%s: %s",
+						route.Namespace, route.Name, gatewayParent.Namespace, gatewayParent.Name, accepted.Message),
+				}
 			}
 		}
+	}
+
+	if rejected != nil {
+		return rejected
+	}
+	if unknown != nil {
+		return unknown
 	}
 
 	// If we get here, no HTTPRoute was found that references this InferencePool with this gateway as parent

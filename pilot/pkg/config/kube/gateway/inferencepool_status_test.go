@@ -34,6 +34,7 @@ import (
 	"istio.io/istio/pilot/pkg/status"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/kube/krt"
+	"istio.io/istio/pkg/ptr"
 	"istio.io/istio/pkg/test"
 )
 
@@ -77,6 +78,114 @@ func TestInferencePoolStatusReconciliation(t *testing.T) {
 					Reason:  string(inferencev1.InferencePoolReasonAccepted),
 					Message: "Referenced by an HTTPRoute",
 				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should add the parent gateway of a listenerset to inferencepool status",
+			givens: []runtime.Object{
+				NewGateway("main-gateway", InNamespace(GatewayTestNS), WithGatewayClass("istio")),
+				NewListenerSet("team-listeners", AppTestNS, "main-gateway", GatewayTestNS),
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, "Accepted", "Accepted"),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				require.Len(t, status.Parents, 1, "Expected one parent reference")
+				assert.Equal(t, "Gateway", string(status.Parents[0].ParentRef.Kind))
+				assert.Equal(t, "main-gateway", string(status.Parents[0].ParentRef.Name))
+				assert.Equal(t, GatewayTestNS, string(status.Parents[0].ParentRef.Namespace))
+				assertConditionContains(t, status.Parents[0].Conditions, metav1.Condition{
+					Type:   string(inferencev1.InferencePoolConditionAccepted),
+					Status: metav1.ConditionTrue,
+					Reason: string(inferencev1.InferencePoolReasonAccepted),
+				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should be accepted when the listenerset rejects the route before the gateway accepts it",
+			givens: []runtime.Object{
+				NewGateway("main-gateway", InNamespace(GatewayTestNS), WithGatewayClass("istio")),
+				NewListenerSet("team-listeners", AppTestNS, "main-gateway", GatewayTestNS),
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionFalse, "NotAllowedByListeners", "Not allowed"),
+					WithParentRefAndStatus("main-gateway", GatewayTestNS, IstioController),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, "Accepted", "Accepted"),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				require.Len(t, status.Parents, 1, "Expected one parent reference")
+				assert.Equal(t, "main-gateway", string(status.Parents[0].ParentRef.Name))
+				assertConditionContains(t, status.Parents[0].Conditions, metav1.Condition{
+					Type:   string(inferencev1.InferencePoolConditionAccepted),
+					Status: metav1.ConditionTrue,
+					Reason: string(inferencev1.InferencePoolReasonAccepted),
+				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should be accepted when the gateway accepts the route before the listenerset rejects it",
+			givens: []runtime.Object{
+				NewGateway("main-gateway", InNamespace(GatewayTestNS), WithGatewayClass("istio")),
+				NewListenerSet("team-listeners", AppTestNS, "main-gateway", GatewayTestNS),
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("main-gateway", GatewayTestNS, IstioController),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, "Accepted", "Accepted"),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionFalse, "NotAllowedByListeners", "Not allowed"),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				require.Len(t, status.Parents, 1, "Expected one parent reference")
+				assert.Equal(t, "main-gateway", string(status.Parents[0].ParentRef.Name))
+				assertConditionContains(t, status.Parents[0].Conditions, metav1.Condition{
+					Type:   string(inferencev1.InferencePoolConditionAccepted),
+					Status: metav1.ConditionTrue,
+					Reason: string(inferencev1.InferencePoolReasonAccepted),
+				}, "Expected condition with Accepted")
+			},
+		},
+		{
+			name: "should not be accepted when the gateway status is unknown before the listenerset rejects the route",
+			givens: []runtime.Object{
+				NewGateway("main-gateway", InNamespace(GatewayTestNS), WithGatewayClass("istio")),
+				NewListenerSet("team-listeners", AppTestNS, "main-gateway", GatewayTestNS),
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("main-gateway", GatewayTestNS, IstioController),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithRouteParentCondition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionFalse, "NotAllowedByListeners", "Not allowed"),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				require.Len(t, status.Parents, 1, "Expected one parent reference")
+				assert.Equal(t, "main-gateway", string(status.Parents[0].ParentRef.Name))
+				assertConditionContains(t, status.Parents[0].Conditions, metav1.Condition{
+					Type:   string(inferencev1.InferencePoolConditionAccepted),
+					Status: metav1.ConditionFalse,
+					Reason: string(inferencev1.InferencePoolReasonHTTPRouteNotAccepted),
+				}, "Expected condition with HTTPRouteNotAccepted")
+			},
+		},
+		{
+			name: "should not add a parentRef for a listenerset that does not exist",
+			givens: []runtime.Object{
+				NewHTTPRoute("test-route", InNamespace(AppTestNS),
+					WithParentRefAndStatus("team-listeners", AppTestNS, IstioController),
+					WithListenerSetParent(),
+					WithBackendRef("test-pool", AppTestNS)),
+			},
+			targetPool: NewInferencePool("test-pool", InNamespace(AppTestNS)),
+			expectations: func(t *testing.T, status *inferencev1.InferencePoolStatus) {
+				assert.Empty(t, status.Parents, "ParentRefs should be empty")
 			},
 		},
 		{
@@ -581,6 +690,19 @@ func WithParentRefAndStatus(name, namespace, controllerName string) Option {
 	}
 }
 
+// WithListenerSetParent turns the last parent added to an HTTPRoute into a reference to a ListenerSet.
+func WithListenerSetParent() Option {
+	return func(obj client.Object) {
+		hr, ok := obj.(*gatewayv1.HTTPRoute)
+		if !ok {
+			return
+		}
+		kind := ptr.Of(gatewayv1.Kind(gvk.ListenerSet.Kind))
+		hr.Spec.ParentRefs[len(hr.Spec.ParentRefs)-1].Kind = kind
+		hr.Status.Parents[len(hr.Status.Parents)-1].ParentRef.Kind = kind
+	}
+}
+
 func WithRouteParentCondition(conditionType string, status metav1.ConditionStatus, reason, message string) Option {
 	return func(obj client.Object) {
 		hr, ok := obj.(*gatewayv1.HTTPRoute)
@@ -732,6 +854,25 @@ func NewGateway(name string, opts ...Option) *gatewayv1.Gateway {
 		opt(gw)
 	}
 	return gw
+}
+
+func NewListenerSet(name, namespace, gatewayName, gatewayNamespace string) *gatewayv1.ListenerSet {
+	return &gatewayv1.ListenerSet{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: gvk.ListenerSet.GroupVersion(),
+			Kind:       gvk.ListenerSet.Kind,
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayv1.ListenerSetSpec{
+			ParentRef: gatewayv1.ParentGatewayReference{
+				Name:      gatewayv1.ObjectName(gatewayName),
+				Namespace: ptr.Of(gatewayv1.Namespace(gatewayNamespace)),
+			},
+		},
+	}
 }
 
 func NewHTTPRoute(name string, opts ...Option) *gatewayv1.HTTPRoute {

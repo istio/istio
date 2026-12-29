@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63604
+releaseNotes:
+  - |
+    **Fixed** an issue where a gateway ignored the endpoint picker of an `InferencePool` if its `HTTPRoute` was attached through a `ListenerSet`. The `InferencePool` status now also reports the parent `Gateway` instead of a `Gateway` named after the `ListenerSet`.
