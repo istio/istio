@@ -146,6 +146,23 @@ func (a *DeltaAdsTest) ExpectResponse() *discovery.DeltaDiscoveryResponse {
 	return nil
 }
 
+// ResponseWithin returns the next non-empty response, or nil if none is received within timeout.
+func (a *DeltaAdsTest) ResponseWithin(timeout time.Duration) *discovery.DeltaDiscoveryResponse {
+	a.t.Helper()
+	select {
+	case <-time.After(timeout):
+		return nil
+	case resp := <-a.responses:
+		if resp == nil || (len(resp.Resources) == 0 && len(resp.RemovedResources) == 0) {
+			a.t.Fatal("got empty response")
+		}
+		return resp
+	case err := <-a.error:
+		a.t.Fatalf("got error: %v", err)
+	}
+	return nil
+}
+
 // ExpectResponse waits until a response is received and returns it
 func (a *DeltaAdsTest) ExpectEmptyResponse() *discovery.DeltaDiscoveryResponse {
 	a.t.Helper()
