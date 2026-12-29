@@ -421,7 +421,7 @@ func (sa *IstiodAnalyzer) AddRunningKubeSourceWithRevision(c kubelib.Client, rev
 	sa.clientsToRun = append(sa.clientsToRun, c)
 
 	// Since we're using a running k8s source, try to get meshconfig and meshnetworks from the configmap.
-	if err := sa.addRunningKubeIstioConfigMapSource(c); err != nil {
+	if err := sa.addRunningKubeIstioConfigMapSource(c, revision); err != nil {
 		_, err := c.Kube().CoreV1().Namespaces().Get(context.TODO(), sa.istioNamespace.String(), metav1.GetOptions{})
 		if kerrors.IsNotFound(err) {
 			// An AnalysisMessage already show up to warn the absence of istio-system namespace, so making it debug level.
@@ -505,10 +505,15 @@ func (sa *IstiodAnalyzer) Schemas() collection.Schemas {
 	return result.Build()
 }
 
-func (sa *IstiodAnalyzer) addRunningKubeIstioConfigMapSource(client kubelib.Client) error {
-	meshConfigMap, err := client.Kube().CoreV1().ConfigMaps(string(sa.istioNamespace)).Get(context.TODO(), meshConfigMapName, metav1.GetOptions{})
+func (sa *IstiodAnalyzer) addRunningKubeIstioConfigMapSource(client kubelib.Client, revision string) error {
+	name := meshConfigMapName
+	if revision != "" && revision != "default" {
+		name += "-" + revision
+	}
+
+	meshConfigMap, err := client.Kube().CoreV1().ConfigMaps(string(sa.istioNamespace)).Get(context.TODO(), name, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("could not read configmap %q from namespace %q: %v", meshConfigMapName, sa.istioNamespace, err)
+		return fmt.Errorf("could not read configmap %q from namespace %q: %v", name, sa.istioNamespace, err)
 	}
 
 	configYaml, ok := meshConfigMap.Data[meshConfigMapKey]
