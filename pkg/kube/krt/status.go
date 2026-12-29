@@ -61,6 +61,8 @@ func NewStatusManyCollection[I controllers.Object, IStatus, O any](
 			reported := ObjectWithStatus[I, IStatus]{Obj: i}
 			if prev := status.GetKey(GetKey(i)); prev != nil {
 				reported.Status = prev.Status
+				previous := prev.Obj
+				reported.previousObj = &previous
 			}
 			status.deleteObject(GetKey(i), &reported)
 		} else {
@@ -103,6 +105,21 @@ type StatusCollection[I controllers.Object, IStatus any] = Collection[ObjectWith
 type ObjectWithStatus[I controllers.Object, IStatus any] struct {
 	Obj    I
 	Status IStatus
+
+	// previousObj is set only on delete events that replace the previously stored input with a
+	// newer one. It preserves the object, and its status, from before this controller stopped
+	// managing it.
+	previousObj *I
+}
+
+// PreviousObject returns the object that carried this entry's status while the controller still
+// managed it. Delete events normally carry that object in Obj, except when the input still exists
+// and Obj was replaced with the current input.
+func (c ObjectWithStatus[I, IStatus]) PreviousObject() I {
+	if c.previousObj != nil {
+		return *c.previousObj
+	}
+	return c.Obj
 }
 
 func (c ObjectWithStatus[I, IStatus]) ResourceName() string {
@@ -142,6 +159,8 @@ func (c ObjectWithStatus[I, IStatus]) withStatusInputObject(obj any) (any, bool)
 	if !ok {
 		return nil, false
 	}
+	previous := c.PreviousObject()
+	c.previousObj = &previous
 	c.Obj = typed
 	return &c, true
 }

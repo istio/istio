@@ -209,14 +209,7 @@ func (wp *WorkerPool) maybeAddWorker() {
 			if cfg != nil {
 				// Check that generation matches
 				if strconv.FormatInt(cfg.Generation, 10) == target.Generation {
-					sm := GetStatusManipulator(cfg.Status)
-					sm.SetObservedGeneration(cfg.Generation)
-					for c, i := range perControllerWork {
-						// TODO: this does not guarantee controller order.  perhaps it should?
-						c.fn(sm, i)
-					}
-					cfg.Status = sm.Unwrap()
-					wp.write(cfg)
+					wp.writeStatus(cfg, perControllerWork)
 				}
 			}
 			wp.lock.Lock()
@@ -224,6 +217,42 @@ func (wp *WorkerPool) maybeAddWorker() {
 			wp.lock.Unlock()
 		}
 	}()
+}
+
+func (wp *WorkerPool) writeStatus(cfg *config.Config, perControllerWork map[*Controller]any) {
+	// Evaluate clears against the status read from the store before any controller modifies it.
+	work := perControllerWork
+	hasClear := false
+	for _, i := range perControllerWork {
+		if _, ok := i.(conditionalStatusClear); ok {
+			hasClear = true
+			break
+		}
+	}
+	if hasClear {
+		work = make(map[*Controller]any, len(perControllerWork))
+		for c, i := range perControllerWork {
+			if clear, ok := i.(conditionalStatusClear); ok {
+				if !clear.unchanged(cfg) {
+					scope.Debugf("skipping status clear for %s/%s because the live status changed", cfg.Namespace, cfg.Name)
+					continue
+				}
+				i = clear.empty
+			}
+			work[c] = i
+		}
+		if len(work) == 0 {
+			return
+		}
+	}
+	sm := GetStatusManipulator(cfg.Status)
+	sm.SetObservedGeneration(cfg.Generation)
+	for c, i := range work {
+		// TODO: this does not guarantee controller order.  perhaps it should?
+		c.fn(sm, i)
+	}
+	cfg.Status = sm.Unwrap()
+	wp.write(cfg)
 }
 
 // Manipulator gives controllers an opportunity to manipulate the status of an object.
