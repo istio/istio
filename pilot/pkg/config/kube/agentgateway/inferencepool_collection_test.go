@@ -81,17 +81,53 @@ func TestInferencePoolStatusListenerSetParent(t *testing.T) {
 			}},
 		}},
 	}
+	routeWithStatuses := func(parents ...gatewayv1.RouteParentStatus) *gatewayv1.HTTPRoute {
+		r := route.DeepCopy()
+		r.Status.Parents = parents
+		return r
+	}
+	parentStatus := func(ref gatewayv1.ParentReference, accepted metav1.ConditionStatus) gatewayv1.RouteParentStatus {
+		return gatewayv1.RouteParentStatus{
+			ParentRef:      ref,
+			ControllerName: controller,
+			Conditions:     []metav1.Condition{{Type: string(gatewayv1.RouteConditionAccepted), Status: accepted}},
+		}
+	}
+	gatewayRef := gatewayv1.ParentReference{Name: "gateway", Namespace: ptr.Of(gatewayv1.Namespace("infra"))}
+	acceptedByGateway := parentStatus(gatewayRef, metav1.ConditionTrue)
+	rejectedByListenerSet := parentStatus(parentRef, metav1.ConditionFalse)
+	unknownByGateway := gatewayv1.RouteParentStatus{ParentRef: gatewayRef, ControllerName: controller}
 	pool := &inferencev1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "app"}}
 
 	testCases := []struct {
-		name   string
-		inputs []any
-		want   []string
+		name         string
+		inputs       []any
+		want         []string
+		wantAccepted metav1.ConditionStatus
 	}{
 		{
-			name:   "uses the parent gateway of the listenerset",
-			inputs: []any{pool, route, gateway, listenerSet},
-			want:   []string{"Gateway/infra/gateway"},
+			name:         "uses the parent gateway of the listenerset",
+			inputs:       []any{pool, route, gateway, listenerSet},
+			want:         []string{"Gateway/infra/gateway"},
+			wantAccepted: metav1.ConditionTrue,
+		},
+		{
+			name:         "is accepted if the listenerset rejects the route before the gateway accepts it",
+			inputs:       []any{pool, routeWithStatuses(rejectedByListenerSet, acceptedByGateway), gateway, listenerSet},
+			want:         []string{"Gateway/infra/gateway"},
+			wantAccepted: metav1.ConditionTrue,
+		},
+		{
+			name:         "is accepted if the gateway accepts the route before the listenerset rejects it",
+			inputs:       []any{pool, routeWithStatuses(acceptedByGateway, rejectedByListenerSet), gateway, listenerSet},
+			want:         []string{"Gateway/infra/gateway"},
+			wantAccepted: metav1.ConditionTrue,
+		},
+		{
+			name:         "is not accepted if the gateway status is unknown before the listenerset rejects the route",
+			inputs:       []any{pool, routeWithStatuses(unknownByGateway, rejectedByListenerSet), gateway, listenerSet},
+			want:         []string{"Gateway/infra/gateway"},
+			wantAccepted: metav1.ConditionFalse,
 		},
 		{
 			name:   "has no parent if the listenerset does not exist",
@@ -127,7 +163,7 @@ func TestInferencePoolStatusListenerSetParent(t *testing.T) {
 				accepted := slices.FindFunc(p.Conditions, func(c metav1.Condition) bool {
 					return c.Type == string(inferencev1.InferencePoolConditionAccepted)
 				})
-				assert.Equal(t, accepted != nil && accepted.Status == metav1.ConditionTrue, true)
+				assert.Equal(t, accepted != nil && accepted.Status == tc.wantAccepted, true)
 			}
 		})
 	}
