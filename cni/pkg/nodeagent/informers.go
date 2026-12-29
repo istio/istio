@@ -316,7 +316,7 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		// if the pod we get an Update event for no longer actually exists in the cluster,
 		// we should just skip handling the update event - we (probably) will get a Delete event.
 		if currentPod == nil {
-			log.Warnf("update event skipped - pod no longer exists")
+			log.Debugf("update event skipped - pod no longer exists")
 			return nil
 		}
 		// NOTE that we *do not* consult the old pod state for `update` events, and that is intentional,
