@@ -128,7 +128,7 @@ func InferencePoolCollection(
 			}
 
 			// Calculate status
-			status := calculateInferencePoolStatus(pool, gatewayParents, services, gateways, routeList)
+			status := calculateInferencePoolStatus(ctx, pool, gatewayParents, services, gateways, routeList)
 
 			return status, inferencePool
 		}, opts.WithName("InferenceExtension")...)
@@ -187,6 +187,7 @@ func createInferencePoolObject(pool *inferencev1.InferencePool, gatewayParents s
 
 // calculateInferencePoolStatus calculates the complete status for an InferencePool
 func calculateInferencePoolStatus(
+	ctx krt.HandlerContext,
 	pool *inferencev1.InferencePool,
 	gatewayParents sets.Set[types.NamespacedName],
 	services krt.Collection[*corev1.Service],
@@ -221,7 +222,7 @@ func calculateInferencePoolStatus(
 
 	// Calculate status for each of our gateway parents
 	for gatewayParent := range gatewayParents {
-		parentStatus := calculateSingleParentStatus(pool, gatewayParent, services, existingParents, routeList)
+		parentStatus := calculateSingleParentStatus(ctx, pool, gatewayParent, services, existingParents, routeList)
 		finalParents = append(finalParents, parentStatus)
 	}
 
@@ -302,6 +303,7 @@ func isInferencePoolBackendRef(backendRef gatewayv1.BackendRef) bool {
 
 // calculateSingleParentStatus calculates the status for a single gateway parent
 func calculateSingleParentStatus(
+	ctx krt.HandlerContext,
 	pool *inferencev1.InferencePool,
 	gatewayParent types.NamespacedName,
 	services krt.Collection[*corev1.Service],
@@ -327,7 +329,7 @@ func calculateSingleParentStatus(
 	acceptedStatus := calculateAcceptedStatus(pool, gatewayParent, routeList)
 
 	// Calculate ResolvedRefs status
-	resolvedRefsStatus := calculateResolvedRefsStatus(pool, services)
+	resolvedRefsStatus := calculateResolvedRefsStatus(ctx, pool, services)
 
 	// Build the final status
 	return inferencev1.ParentStatus{
@@ -415,6 +417,7 @@ func calculateAcceptedStatus(
 // * if the extensionRef is defined
 // * if the service exists in the same namespace as the InferencePool
 func calculateResolvedRefsStatus(
+	ctx krt.HandlerContext,
 	pool *inferencev1.InferencePool,
 	services krt.Collection[*corev1.Service],
 ) *condition {
@@ -441,7 +444,9 @@ func calculateResolvedRefsStatus(
 		}
 	}
 
-	svc := ptr.Flatten(services.GetKey(fmt.Sprintf("%s/%s", pool.Namespace, name)))
+	// Use FetchOne rather than GetKey so that the status is recomputed when the referenced
+	// Service is created, updated, or deleted. GetKey does not register a dependency.
+	svc := ptr.Flatten(krt.FetchOne(ctx, services, krt.FilterKey(fmt.Sprintf("%s/%s", pool.Namespace, name))))
 	if svc == nil {
 		return &condition{
 			reason:  string(inferencev1.InferencePoolReasonInvalidExtensionRef),

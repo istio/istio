@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63602
+releaseNotes:
+  - |
+    **Fixed** an issue where the `ResolvedRefs` status of an `InferencePool` stayed
+    `False` with reason `InvalidExtensionRef` after its endpoint picker `Service`
+    was created, until Istiod was restarted or the `InferencePool` was modified.
