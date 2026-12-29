@@ -53,6 +53,8 @@ import (
 	"istio.io/istio/pkg/config/protocol"
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/log"
+	"istio.io/istio/pkg/maps"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/grpc"
 	"istio.io/istio/pkg/util/sets"
 	"istio.io/istio/pkg/wellknown"
@@ -109,11 +111,14 @@ func BuildSidecarVirtualHostWrapper(routeCache *Cache, node *model.Proxy, push *
 	// dependentDestinationRules includes all the destinationrules referenced by
 	// the virtualservices, which have consistent hash policy.
 	dependentDestinationRules := []*model.ConsolidatedDestRule{}
+	// dependentDestinationServices includes the virtualservice destinations that are not in serviceRegistry.
+	dependentDestinationServices := make(map[host.Name]*model.Service)
 
 	// First build virtual host wrappers for services that have virtual services.
 	for _, virtualService := range virtualServices {
 		hashByDestination, destinationRules := hashForVirtualService(push, node, *virtualService)
 		dependentDestinationRules = append(dependentDestinationRules, destinationRules...)
+		collectDestinationServices(node, serviceRegistry, *virtualService, dependentDestinationServices)
 		wrappers := buildSidecarVirtualHostsForVirtualService(
 			node, virtualService, serviceRegistry, hashByDestination, listenPort, push, mostSpecificWildcardVsIndex,
 		)
@@ -149,9 +154,47 @@ func BuildSidecarVirtualHostWrapper(routeCache *Cache, node *model.Proxy, push *
 
 	if routeCache != nil {
 		routeCache.DestinationRules = dependentDestinationRules
+		routeCache.DestinationServices = slices.SortBy(maps.Values(dependentDestinationServices), func(svc *model.Service) string {
+			return string(svc.Hostname)
+		})
 	}
 
 	return out
+}
+
+// lookupDestinationService resolves a VirtualService destination for a sidecar. serviceRegistry only holds the services
+// the egress listener selects on the listener port, so destinations that are imported only through a VirtualService, or
+// that are exposed on a different port, are resolved from the SidecarScope.
+func lookupDestinationService(node *model.Proxy, serviceRegistry map[host.Name]*model.Service, name host.Name) *model.Service {
+	if svc, f := serviceRegistry[name]; f {
+		return svc
+	}
+	return node.SidecarScope.GetService(name)
+}
+
+// collectDestinationServices adds to out the services that the virtual service routes or mirrors to, and that are not
+// in serviceRegistry. They are tracked by the RDS cache because they are not part of the listener services.
+func collectDestinationServices(node *model.Proxy, serviceRegistry map[host.Name]*model.Service,
+	virtualService config.Config, out map[host.Name]*model.Service,
+) {
+	addDestination := func(destination *networking.Destination) {
+		name := host.Name(destination.GetHost())
+		if _, f := serviceRegistry[name]; f {
+			return
+		}
+		if svc := lookupDestinationService(node, serviceRegistry, name); svc != nil {
+			out[name] = svc
+		}
+	}
+	for _, httpRoute := range virtualService.Spec.(*networking.VirtualService).Http {
+		for _, destination := range httpRoute.Route {
+			addDestination(destination.GetDestination())
+		}
+		addDestination(httpRoute.Mirror)
+		for _, mirror := range httpRoute.Mirrors {
+			addDestination(mirror.GetDestination())
+		}
+	}
 }
 
 // separateVSHostsAndServices splits the virtual service hosts into Services (if they are found in the registry) and
@@ -259,7 +302,7 @@ func buildSidecarVirtualHostsForVirtualService(
 		Mesh:                      push.Mesh,
 		Push:                      push,
 		LookupService: func(name host.Name) *model.Service {
-			return serviceRegistry[name]
+			return lookupDestinationService(node, serviceRegistry, name)
 		},
 		LookupDestinationCluster: GetDestinationCluster,
 		LookupHash: func(destination *networking.HTTPRouteDestination) *networking.LoadBalancerSettings_ConsistentHashLB {
@@ -535,9 +578,12 @@ func TranslateRoute(
 	for _, hostname := range hostnames {
 		svc := opts.LookupService(hostname)
 		perSvcStatefulConfig := util.MaybeBuildStatefulSessionFilterConfig(svc)
+		if perSvcStatefulConfig == nil {
+			continue
+		}
 		// This means we have more than one stateful config for the same route because of weighed destinations.
 		// We should just pick the first and give a warning.
-		if perSvcStatefulConfig != nil && statefulConfig != nil {
+		if statefulConfig != nil {
 			log.Warnf("More than one stateful config for the same route %s. Picking the first one.", routeName)
 			break
 		}
