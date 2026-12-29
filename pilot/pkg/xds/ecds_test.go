@@ -14,6 +14,8 @@
 package xds_test
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -27,13 +29,16 @@ import (
 
 	extensions "istio.io/api/extensions/v1alpha1"
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/serviceregistry/util/xdsfake"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
+	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/spiffe"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -64,6 +69,86 @@ func TestECDS(t *testing.T) {
 	if ec.Name != wantExtensionConfigName {
 		t.Errorf("extension config name got %v want %v", ec.Name, wantExtensionConfigName)
 	}
+}
+
+// When a pod's labels change to select a different extension config, its proxy must receive the new
+// config even if an unrelated Secret changes at the same time.
+func TestECDSLabelChangeWithUnrelatedSecret(t *testing.T) {
+	// Both filters provide the same extension, configured differently for each version of the app.
+	envoyFilter := func(version string) string {
+		return fmt.Sprintf(`
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: extension-%[1]s
+  namespace: default
+spec:
+  workloadSelector:
+    labels:
+      version: %[1]s
+  configPatches:
+  - applyTo: EXTENSION_CONFIG
+    patch:
+      operation: ADD
+      value:
+        name: extension-config
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+          config:
+            name: config-%[1]s
+`, version)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Labels: map[string]string{"version": "v1"}},
+		Status:     corev1.PodStatus{PodIP: "10.0.0.1", Phase: corev1.PodRunning},
+	}
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		KubernetesObjects:    []runtime.Object{pod},
+		ConfigString:         envoyFilter("v1") + "---" + envoyFilter("v2"),
+		EnableFakeXDSUpdater: true,
+	})
+	events := s.XdsUpdater.(*xdsfake.Updater)
+
+	assertConfig := func(resp *discovery.DiscoveryResponse, want string) {
+		t.Helper()
+		ec := xdstest.UnmarshalAny[core.TypedExtensionConfig](t, resp.Resources[0])
+		assert.Equal(t, xdstest.UnmarshalAny[wasm.Wasm](t, ec.TypedConfig).Config.Name, want)
+	}
+	updateUnrelatedSecret := func() {
+		s.Discovery.ConfigUpdate(&model.PushRequest{
+			ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.Secret, Name: "unrelated", Namespace: "default"}),
+			Reason:         model.NewReasonStats(model.SecretTrigger),
+		})
+		s.EnsureSynced(t)
+	}
+
+	// The pod starts with the v1 config.
+	ads := s.ConnectADS().
+		WithType(v3.ExtensionConfigurationType).
+		WithID("sidecar~10.0.0.1~app.default~default.svc.cluster.local").
+		WithMetadata(model.NodeMetadata{ClusterID: constants.DefaultClusterName, Namespace: "default"}).
+		WithTimeout(5 * time.Second)
+	assertConfig(ads.RequestResponseAck(t, &discovery.DiscoveryRequest{ResourceNames: []string{"extension-config"}}), "config-v1")
+
+	// Holding the proxy lock blocks the first push, so the updates queued behind it are merged.
+	proxy := s.Discovery.AllClients()[0].Proxy()
+	func() {
+		proxy.Lock()
+		defer proxy.Unlock()
+		updateUnrelatedSecret()
+
+		// Relabel the pod to v2 while another Secret update arrives.
+		events.Clear()
+		relabeled := pod.DeepCopy()
+		relabeled.Labels["version"] = "v2"
+		_, err := s.KubeClient().Kube().CoreV1().Pods("default").Update(context.Background(), relabeled, metav1.UpdateOptions{})
+		assert.NoError(t, err)
+		events.WaitOrFail(t, "proxy")
+		updateUnrelatedSecret()
+	}()
+
+	// The merged push delivers the v2 config.
+	assertConfig(ads.ExpectResponse(t), "config-v2")
 }
 
 func makeDockerCredentials(name, namespace string, data map[string]string, secretType corev1.SecretType) *corev1.Secret {
@@ -240,6 +325,17 @@ func TestECDSGenerate(t *testing.T) {
 			},
 			watchedResources: []string{"extensions.istio.io/trafficextension/default.default-plugin-with-sec~istio-translated-wasmplugin"},
 			wantExtensions:   sets.String{},
+			wantSecrets:      sets.String{},
+		},
+		{
+			name:           "forced_push_with_non_relevant_secret_update",
+			proxyNamespace: "default",
+			request: &model.PushRequest{
+				Forced:         true,
+				ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.Secret, Name: "unrelated", Namespace: "default"}),
+			},
+			watchedResources: []string{"extensions.istio.io/trafficextension/default.default-extension"},
+			wantExtensions:   sets.String{"extensions.istio.io/trafficextension/default.default-extension": {}},
 			wantSecrets:      sets.String{},
 		},
 		{

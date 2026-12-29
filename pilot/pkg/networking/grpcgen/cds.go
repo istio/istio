@@ -262,7 +262,7 @@ func (b *clusterBuilder) applyLoadBalancing(c *cluster.Cluster, policy *networki
 // [A52]: https://github.com/grpc/proposal/blob/master/A52-xds-custom-lb-policies.md
 // [A58]: https://github.com/grpc/proposal/blob/master/A58-client-side-weighted-round-robin-lb-policy.md
 func applyBackendUtilizationLoadBalancer(c *cluster.Cluster, bu *networking.LoadBalancerSettings_BackendUtilizationLB) {
-	endpointPicking := corexds.BuildBackendUtilizationPolicy(bu)
+	endpointPicking := corexds.BuildBackendUtilizationPolicy(bu, nil)
 	endpointPicking.Policies = append(endpointPicking.Policies, &cluster.LoadBalancingPolicy_Policy{
 		TypedExtensionConfig: &core.TypedExtensionConfig{
 			Name:        wellknown.EnvoyRoundRobinLbPolicy,

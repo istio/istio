@@ -254,7 +254,8 @@ func (configgen *ConfigGeneratorImpl) deltaFromDestinationRules(
 
 // deltaFromSidecarScopeDiff diffs the services visible through the previous and current SidecarScope.
 // It returns the services that need their clusters built, and the hostnames whose watched clusters
-// need reconciliation because the service is no longer visible or now resolves to another namespace.
+// need reconciliation because the service is no longer visible, now resolves to another namespace,
+// or exposes a different set of ports.
 func deltaFromSidecarScopeDiff(proxy *model.Proxy) ([]*model.Service, []host.Name) {
 	var built []*model.Service
 	var reconciled []host.Name
@@ -265,6 +266,12 @@ func deltaFromSidecarScopeDiff(proxy *model.Proxy) ([]*model.Service, []host.Nam
 		if !found {
 			built = append(built, svc)
 		} else if prevSvc.Attributes.Namespace != svc.Attributes.Namespace {
+			built = append(built, svc)
+			reconciled = append(reconciled, hostname)
+		} else if !prevSvc.Ports.EqualsIgnoringTargetPorts(svc.Ports) {
+			// The service stays visible, but a Sidecar egress port filter or a VirtualService destination
+			// changed which of its ports are exposed. Rebuild its clusters and reconcile the watched ones
+			// so clusters (including subsets) for ports that are no longer exposed are removed.
 			built = append(built, svc)
 			reconciled = append(reconciled, hostname)
 		}
