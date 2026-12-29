@@ -248,7 +248,7 @@ func BenchmarkRouteGenerationCacheHit(b *testing.B) {
 }
 
 // BenchmarkRouteGenerationCacheMiss measures the sidecar RDS path with caching enabled but never able to hit,
-// isolating the cost of computing the RDS cache dependency set (DestinationRuleDependencies) that is paid on
+// isolating the cost of computing the RDS cache dependency set (CacheDependencies) that is paid on
 // every miss, on top of BenchmarkRouteGeneration's caching-disabled baseline.
 func BenchmarkRouteGenerationCacheMiss(b *testing.B) {
 	configureBenchmark(b)
