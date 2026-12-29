@@ -1982,6 +1982,27 @@ func TestGRPCRouteMatchRegex(t *testing.T) {
 			},
 		},
 		{
+			name: "empty service and method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of(""), Method: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty service and omitted method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "omitted service and empty method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Method: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
 			name: "invalid method regex",
 			match: k8s.GRPCRouteMatch{
 				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Method: ptr.Of("Get(")},
