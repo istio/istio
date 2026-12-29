@@ -851,21 +851,39 @@ status:
 	)
 
 	for _, tt := range []struct {
-		name    string
-		gateway string
+		name         string
+		gateway      string
+		serviceEntry string
+		extraConfigs []string
 	}{
-		{name: "hostname waypoint", gateway: waypointGateway},
+		{name: "hostname waypoint", gateway: waypointGateway, serviceEntry: appServiceEntry},
 		{
 			name: "IP waypoint",
 			gateway: strings.NewReplacer("type: Hostname", "type: IPAddress",
 				"value: waypoint.default.svc.cluster.local", "value: 3.0.0.0").Replace(waypointGateway),
+			serviceEntry: appServiceEntry,
+		},
+		{
+			name:         "ingress-use-waypoint on namespace",
+			gateway:      waypointGateway,
+			serviceEntry: strings.Replace(appServiceEntry, "    istio.io/ingress-use-waypoint: \"true\"\n", "", 1),
+			extraConfigs: []string{`apiVersion: v1
+kind: Namespace
+metadata:
+  name: default
+  labels:
+    istio.io/ingress-use-waypoint: "true"
+`},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			test.SetForTest(t, &features.EnableHBONESend, true)
 			test.SetForTest(t, &features.EnableAmbientMultiNetwork, false)
-			d, _ := setupWaypointTest(t, tt.gateway, waypointSvc, appServiceEntry, bypassServiceEntry,
-				waypointPod("waypoint-a"), waypointPod("waypoint-b"))
+			configs := append([]string{
+				tt.gateway, waypointSvc, tt.serviceEntry, bypassServiceEntry,
+				waypointPod("waypoint-a"), waypointPod("waypoint-b"),
+			}, tt.extraConfigs...)
+			d, _ := setupWaypointTest(t, configs...)
 			endpointSlices := clienttest.NewWriter[*discoveryv1.EndpointSlice](t, d.KubeClient())
 			endpointSlices.Create(waypointSlice("waypoint-a", "waypoint-b"))
 			retry.UntilOrFail(t, func() bool {
