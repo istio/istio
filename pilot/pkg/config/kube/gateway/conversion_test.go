@@ -1982,6 +1982,27 @@ func TestGRPCRouteMatchRegex(t *testing.T) {
 			},
 		},
 		{
+			name: "empty service and method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of(""), Method: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty service and omitted method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
+			name: "omitted service and empty method",
+			match: k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Method: ptr.Of("")},
+			},
+			wantErr: true,
+		},
+		{
 			name: "invalid method regex",
 			match: k8s.GRPCRouteMatch{
 				Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Method: ptr.Of("Get(")},
@@ -2468,6 +2489,42 @@ func TestBuildHostnameMatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := buildHostnameMatch(krt.TestingDummyContext{}, "default", namespaces, tt.listener)
 			assert.Equal(t, got, tt.want)
+		})
+	}
+}
+
+func TestGRPCRouteRegexPaths(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		service, method *string
+		path            string
+		want            bool
+	}{
+		{"first method", nil, ptr.Of("Get|List"), "/Catalog/Get", true},
+		{"second method", nil, ptr.Of("Get|List"), "/Catalog/List", true},
+		{"other method", nil, ptr.Of("Get|List"), "/Catalog/Delete", false},
+		{"service alternatives", ptr.Of("Catalog|Inventory"), nil, "/Catalog/Get", true},
+		{"both alternatives", ptr.Of("Catalog|Inventory"), ptr.Of("Get|List"), "/Inventory/List", true},
+		{"other service", ptr.Of("Catalog|Inventory"), ptr.Of("Get|List"), "/Other/Get", false},
+		{"empty service", ptr.Of(""), ptr.Of("Get"), "/Catalog/Get", true},
+		{"empty method", ptr.Of("Catalog"), ptr.Of(""), "/Catalog/List", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			uri, err := createGRPCURIMatch(k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{
+					Type:    ptr.Of(k8s.GRPCMethodMatchRegularExpression),
+					Service: tt.service,
+					Method:  tt.method,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Envoy matches the entire request path.
+			re := regexp.MustCompile("^(?:" + uri.GetRegex() + ")$")
+			if got := re.MatchString(tt.path); got != tt.want {
+				t.Errorf("path %q matched by %q: got %v, want %v", tt.path, uri.GetRegex(), got, tt.want)
+			}
 		})
 	}
 }

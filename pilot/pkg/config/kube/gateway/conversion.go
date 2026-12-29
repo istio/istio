@@ -1748,7 +1748,7 @@ func createGRPCURIMatch(match k8s.GRPCRouteMatch) (*istio.StringMatch, *ConfigEr
 	if m.Type != nil {
 		tp = *m.Type
 	}
-	if m.Method == nil && m.Service == nil {
+	if ptr.OrEmpty(m.Method) == "" && ptr.OrEmpty(m.Service) == "" {
 		// Should never happen, invalid per spec
 		return nil, &ConfigError{Reason: InvalidConfiguration, Message: "gRPC match must have method or service defined"}
 	}
@@ -1769,15 +1769,18 @@ func createGRPCURIMatch(match k8s.GRPCRouteMatch) (*istio.StringMatch, *ConfigEr
 			MatchType: &istio.StringMatch_Exact{Exact: "/" + *m.Service + "/" + *m.Method},
 		}, nil
 	case k8s.GRPCMethodMatchRegularExpression:
-		var re string
-		switch {
-		case m.Method == nil:
-			re = "/" + *m.Service + "/.+"
-		case m.Service == nil:
-			re = "/[^/]+/" + *m.Method
-		default:
-			re = "/" + *m.Service + "/" + *m.Method
+		service, method := ptr.OrEmpty(m.Service), ptr.OrEmpty(m.Method)
+		// Keep alternatives local to each component of /<service>/<method>.
+		component := func(pattern, fallback string) string {
+			if pattern == "" {
+				return fallback
+			}
+			if strings.Contains(pattern, "|") {
+				return "(?:" + pattern + ")"
+			}
+			return pattern
 		}
+		re := "/" + component(service, "[^/]+") + "/" + component(method, ".+")
 		if err := validateRegexMatch(re, "method"); err != nil {
 			return nil, err
 		}

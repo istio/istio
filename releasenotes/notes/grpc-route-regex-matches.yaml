@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63641
+releaseNotes:
+  - |
+    **Fixed** an issue where GRPCRoute regular expression matches could miss valid
+    requests when a service or method pattern contained alternatives (`|`) or
+    when one of the two fields was explicitly empty.
