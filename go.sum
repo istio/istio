@@ -52,6 +52,8 @@ github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYW
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5/go.mod h1:wHh0iHkYZB8zMSxRWpUBQtwG5a7fFgvEO+odwuTv2gs=
+github.com/aron-muon/api v0.0.0-20261228104834-f228de398456 h1:Qo23d9AGnmC6YEoVz0hZJmbtsHoekLNTpgEC1Yc3OsM=
+github.com/aron-muon/api v0.0.0-20261228104834-f228de398456/go.mod h1:+brQWcBHoROuyA6fv8rbgg8Kfn0RCGuqoY0duCMuSLA=
 github.com/aws/aws-sdk-go-v2 v1.47.5 h1:5yA+A+BiXbDq1ZLbYwPViwhEGDMdR0MEhL8Jh2LnLS4=
 github.com/aws/aws-sdk-go-v2 v1.47.5/go.mod h1:iNIkogrRvFwm+1OQIUOP2lPBtlXZboOIUWiCa+pHEMw=
 github.com/aws/aws-sdk-go-v2/config v1.33.13 h1:u52x6ISQOx172tpwM0VRxhJzEsTJYpMcEYUGM2A1wrw=
@@ -606,8 +608,6 @@ gotest.tools/v3 v3.5.1 h1:EENdUnS3pdur5nybKYIh2Vfgc8IUNBjxDPSjtiJcOzU=
 gotest.tools/v3 v3.5.1/go.mod h1:isy3WKz7GK6uNw/sbHzfKBLvlvXwUyV06n6brMxxopU=
 helm.sh/helm/v4 v4.3.3 h1:vg9PIJylWMmDbodbGctjtV+BOwRk+wzXLcJvRvCecGA=
 helm.sh/helm/v4 v4.3.3/go.mod h1:BJQR7djmSuM0wKBYqrU+UQAoaLagLPF8MaZ5cIiYv4k=
-istio.io/api v1.32.0-alpha.0.0.20261225020905-36521c27e233 h1:gD+jKoOzcobehBTscNr7JH+g4XGzNSvkV1VYkxFkqmA=
-istio.io/api v1.32.0-alpha.0.0.20261225020905-36521c27e233/go.mod h1:+brQWcBHoROuyA6fv8rbgg8Kfn0RCGuqoY0duCMuSLA=
 istio.io/client-go v1.32.0-alpha.0.0.20261225021404-6823427256d3 h1:TWC5NTJmhIliWALNdWBayaoDqmuMuRB3I9ZVVkcOj4k=
 istio.io/client-go v1.32.0-alpha.0.0.20261225021404-6823427256d3/go.mod h1:nAeOnXximxrsjzOduJ+nVGYW8Ihz2ooj2PhMVqK4qzc=
 k8s.io/api v0.37.2 h1:PnxqnUFy93jr2GcpWDkKOm8wfy25kT9wa572MuQS8oc=
