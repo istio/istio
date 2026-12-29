@@ -54,7 +54,7 @@ spec:
         gateway.istio.io/tls-terminate-mode: ISTIO_MUTUAL
 ---
 # Local and remote Services are known and the local load balancer is pending: only the local ClusterIP is reported,
-# not the remote one that DefaultAddress points to.
+# not the remote one.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
