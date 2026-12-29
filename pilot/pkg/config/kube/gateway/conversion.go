@@ -2257,10 +2257,13 @@ func buildListener(
 		ok = false
 	}
 	hostnames := buildHostnameMatch(ctx, obj.GetNamespace(), namespaces, l)
-	if gatewaycommon.MissingNamespaceSelector(l.AllowedRoutes) {
+	// A bad TLS config already reports Programmed above and is the more specific error, so only
+	// claim the condition when nothing else has.
+	if cond := listenerConditions[string(k8s.ListenerConditionProgrammed)]; cond.Error == nil &&
+		gatewaycommon.MissingNamespaceSelector(l.AllowedRoutes) {
 		// The listener matches no namespace, so point at the missing selector rather than leaving
 		// the attached routes to explain it. The "~/" server is still generated so status works.
-		listenerConditions[string(k8s.ListenerConditionProgrammed)].Error = &gatewaycommon.ListenerStatusConfigError{
+		cond.Error = &gatewaycommon.ListenerStatusConfigError{
 			Reason: string(k8s.ListenerReasonInvalid), Message: gatewaycommon.MissingNamespaceSelectorMessage,
 		}
 	}

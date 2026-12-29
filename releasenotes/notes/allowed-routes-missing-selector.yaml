@@ -8,11 +8,14 @@ releaseNotes:
     so a shared Gateway whose selector was dropped let any namespace attach a route and claim the hostnames that
     listener serves. Such a listener now accepts no routes, which is already the behavior when the selector fails
     to parse and when a `ListenerSet` has the same gap in `allowedListeners`. The listener is also reported as
-    `Programmed: False` with reason `Invalid`.
+    `Programmed: False` with reason `Invalid` in `status.listeners`; the `Gateway` itself stays `Accepted` and
+    `Programmed`.
 upgradeNotes:
   - title: Gateway listeners using a namespace selector must set one
     content: |
       A listener with `allowedRoutes.namespaces.from: Selector` and no `selector` previously allowed routes from
-      every namespace. It now allows none, and is reported as `Programmed: False` with reason `Invalid`. Any route
-      kind attached to such a listener detaches on upgrade with the `NotAllowedByListeners` reason. Set a
-      `selector`, or use `from: All` if every namespace really is intended, before upgrading.
+      every namespace. It now allows none. Any route kind attached to such a listener detaches on upgrade with the
+      `NotAllowedByListeners` reason. The listener entry in the `Gateway`'s `status.listeners` reports
+      `Programmed: False` with reason `Invalid`; the `Gateway`'s own conditions stay `Accepted` and `Programmed`,
+      so look at the listener status rather than the top-level one. Set a `selector`, or use `from: All` if every
+      namespace really is intended, before upgrading.
