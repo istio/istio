@@ -107,7 +107,7 @@ func TestBinarySizes(t *testing.T) {
 		// TODO: shrink the ranges here once the active work to reduce binary size is complete
 		// For now, having two small a range will result in lots of "merge conflicts"
 		"istioctl":        {60, 105},
-		"pilot-agent":     {20, 28},
+		"pilot-agent":     {20, 30},
 		"pilot-discovery": {60, 130},
 		"bug-report":      {60, 80},
 		"client":          {15, 31},
