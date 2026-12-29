@@ -348,6 +348,8 @@ func (sc *SecretManagerClient) addFileWatcher(file string, resourceName string) 
 			err := watcherFunc(file, resourceName)
 			return err
 		})
+		// The file may have changed while it was not being watched, so have it read again.
+		sc.OnSecretUpdate(resourceName)
 	}()
 }
 
@@ -371,7 +373,6 @@ func (sc *SecretManagerClient) tryAddFileWatcher(file string, resourceName strin
 		// Already watching, no need to do anything
 		return nil
 	}
-	sc.fileCerts[key] = struct{}{}
 	// File is not being watched, start watching now and trigger key push.
 	cacheLog.Infof("adding watcher for file certificate %s", file)
 	if err := sc.certWatcher.Add(file); err != nil {
@@ -379,6 +380,8 @@ func (sc *SecretManagerClient) tryAddFileWatcher(file string, resourceName strin
 		numFileWatcherFailures.Increment()
 		return err
 	}
+	// Only record the file once the watch exists, otherwise the retry would treat it as already watched.
+	sc.fileCerts[key] = struct{}{}
 	return nil
 }
 
