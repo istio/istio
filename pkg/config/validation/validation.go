@@ -651,6 +651,18 @@ func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 		v = AppendValidation(v, fmt.Errorf("only one of credential_name, credential_names, server_certificate/private_key, tls_certificates should be specified"))
 	}
 
+	// Checked before the early return below, which otherwise skips it for exactly the modes that
+	// read the CA from a credential. credentialNames is covered too: it takes the same SDS path,
+	// where caCrl is dropped.
+	if tls.CaCrl != "" {
+		if tls.CredentialName != "" || len(tls.CredentialNames) > 0 {
+			v = AppendValidation(v, fmt.Errorf("CRL is not supported with credentialName. CRL has to be specified in the credential"))
+		}
+		if tls.Mode == networking.ServerTLSSettings_SIMPLE {
+			v = AppendValidation(v, fmt.Errorf("CRL is not supported with SIMPLE TLS"))
+		}
+	}
+
 	if (tls.Mode == networking.ServerTLSSettings_SIMPLE || tls.Mode == networking.ServerTLSSettings_MUTUAL ||
 		tls.Mode == networking.ServerTLSSettings_OPTIONAL_MUTUAL) && (tls.CredentialName != "" || len(tls.CredentialNames) > 0) {
 		// If tls mode is SIMPLE or MUTUAL/OPTIONL_MUTUAL, and CredentialName is specified, credentials are fetched
@@ -687,14 +699,6 @@ func validateTLSOptions(tls *networking.ServerTLSSettings) (v Validation) {
 			if cert.PrivateKey == "" {
 				v = AppendValidation(v, fmt.Errorf("%s requires a private key", validationPrefix))
 			}
-		}
-	}
-	if tls.CaCrl != "" {
-		if tls.CredentialName != "" {
-			v = AppendValidation(v, fmt.Errorf("CRL is not supported with credentialName. CRL has to be specified in the credential"))
-		}
-		if tls.Mode == networking.ServerTLSSettings_SIMPLE {
-			v = AppendValidation(v, fmt.Errorf("CRL is not supported with SIMPLE TLS"))
 		}
 	}
 	return v
