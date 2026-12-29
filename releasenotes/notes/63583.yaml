@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: telemetry
+issue:
+  - 63583
+releaseNotes:
+  - |
+    **Fixed** a regression where sidecar injection rejected pods whose `prometheus.io/port` annotation holds the
+    name of a container port. The name is now resolved to the port number. If no container port has that name, the
+    pod is still injected and serves only its proxy metrics.
