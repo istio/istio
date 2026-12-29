@@ -2489,7 +2489,13 @@ func TestGRPCRouteRegexPaths(t *testing.T) {
 		{"empty method", ptr.Of("Catalog"), ptr.Of(""), "/Catalog/List", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			uri, err := createGRPCURIMatch(k8s.GRPCRouteMatch{Method: &k8s.GRPCMethodMatch{Type: ptr.Of(k8s.GRPCMethodMatchRegularExpression), Service: tt.service, Method: tt.method}})
+			uri, err := createGRPCURIMatch(k8s.GRPCRouteMatch{
+				Method: &k8s.GRPCMethodMatch{
+					Type:    ptr.Of(k8s.GRPCMethodMatchRegularExpression),
+					Service: tt.service,
+					Method:  tt.method,
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
