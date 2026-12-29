@@ -996,6 +996,58 @@ spec:
 	g.Expect(dfpFilter.GetTypedConfig().TypeUrl).To(Equal("type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig"))
 }
 
+func TestWaypointDynamicDNSVirtualHostDomains(t *testing.T) {
+	serviceEntry := `apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: wildcard-service-entry
+  namespace: default
+  labels:
+    istio.io/use-waypoint: waypoint
+    istio.io/use-waypoint-namespace: default
+spec:
+  hosts: ["*.domain.com"]
+  ports:
+  - number: 80
+    name: http-1
+    protocol: HTTP
+  - number: 8080
+    name: http-2
+    protocol: HTTP
+  resolution: DYNAMIC_DNS`
+	virtualService := `apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: wildcard-virtual-service
+  namespace: default
+spec:
+  hosts: ["*.domain.com"]
+  http:
+  - timeout: 5s
+    route:
+    - destination:
+        host: "*.domain.com"`
+
+	for name, configs := range map[string][]string{
+		"default route":   {serviceEntry},
+		"virtual service": {serviceEntry, virtualService},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			d, p := setupWaypointTest(t, append([]string{waypointGateway, waypointSvc, waypointInstance}, configs...)...)
+			mainInternal := xdstest.ExtractListener("main_internal", d.Listeners(p))
+			g.Expect(mainInternal).NotTo(BeNil())
+
+			for _, port := range []string{"80", "8080"} {
+				chain := xdstest.ExtractFilterChain("inbound-vip|"+port+"|http|*.domain.com", mainInternal)
+				vhosts := xdstest.ExtractHTTPConnectionManager(t, chain).GetRouteConfig().GetVirtualHosts()
+				g.Expect(vhosts).To(HaveLen(1))
+				g.Expect(vhosts[0].Domains).To(Equal([]string{"*.domain.com", "*.domain.com:" + port}))
+			}
+		})
+	}
+}
+
 func TestWaypointPeerMetadataFilters(t *testing.T) {
 	testCases := []struct {
 		name                                string
