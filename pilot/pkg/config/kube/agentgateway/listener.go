@@ -135,6 +135,16 @@ func buildListener(
 	}
 
 	hostnames := buildHostnameMatch(ctx, obj.GetNamespace(), namespaces, l)
+	// A bad TLS config already reports Programmed above and is the more specific error, so only
+	// claim the condition when nothing else has.
+	if cond := listenerConditions[string(gatewayv1.ListenerConditionProgrammed)]; cond.Error == nil &&
+		gatewaycommon.MissingNamespaceSelector(l.AllowedRoutes) {
+		// The listener matches no namespace, so point at the missing selector rather than leaving
+		// the attached routes to explain it. The "~/" server is still generated so status works.
+		cond.Error = &gatewaycommon.ListenerStatusConfigError{
+			Reason: string(gatewayv1.ListenerReasonInvalid), Message: gatewaycommon.MissingNamespaceSelectorMessage,
+		}
+	}
 	_, perr := listenerProtocolToIstio(controllerName, l.Protocol)
 	if perr != nil {
 		listenerConditions[string(gatewayv1.ListenerConditionAccepted)].Error = &gatewaycommon.ListenerStatusConfigError{
@@ -252,8 +262,9 @@ func namespacesFromSelector(
 	}
 
 	if lr.Namespaces.Selector == nil {
-		// Should never happen, invalid config
-		return []string{"*"}
+		// Invalid config: the Gateway API mandates a selector when From is "Selector". Match no
+		// namespace at all, rather than exposing the listener to every namespace in the cluster.
+		return nil
 	}
 
 	// gateway-api has selectors, but Istio Gateway just has a list of names. We will run the selector

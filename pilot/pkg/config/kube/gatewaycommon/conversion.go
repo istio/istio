@@ -34,6 +34,18 @@ import (
 	"istio.io/istio/pkg/util/sets"
 )
 
+// MissingNamespaceSelectorMessage is reported on a listener that sets
+// allowedRoutes.namespaces.from: Selector without a selector.
+const MissingNamespaceSelectorMessage = "allowedRoutes.namespaces.selector must be set when from is Selector"
+
+// MissingNamespaceSelector reports whether allowedRoutes.namespaces sets from: Selector but omits
+// selector. The Gateway API requires the selector in that case, but the CRD schema does not enforce
+// it, so such a listener reaches us and matches no namespace at all.
+func MissingNamespaceSelector(lr *gatewayv1.AllowedRoutes) bool {
+	return lr != nil && lr.Namespaces != nil && lr.Namespaces.From != nil &&
+		*lr.Namespaces.From == gatewayv1.NamespacesFromSelector && lr.Namespaces.Selector == nil
+}
+
 // ListenerStatusConfigError represents an invalid listener configuration reported in status.
 type ListenerStatusConfigError struct {
 	Reason  string
