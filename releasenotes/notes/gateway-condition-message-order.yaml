@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63634
+releaseNotes:
+  - |
+    **Fixed** nondeterministic ordering of aggregated route status condition messages that caused spurious status writes.
