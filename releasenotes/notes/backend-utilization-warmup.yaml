@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+releaseNotes:
+  - |
+    **Added** support for `warmup` with the `backendUtilization` load balancer policy in `DestinationRule` for Envoy proxies.
+    Previously, the setting was ignored with this policy.
