@@ -57,7 +57,8 @@ func TestBackendPolicyEqualsIncludesTargetAndHost(t *testing.T) {
 		TLS:          &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE, Sni: "api.example.com"},
 		CreationTime: time.Unix(1, 0),
 	}
-	if !base.Equals(base) {
+	same := base
+	if !base.Equals(same) {
 		t.Fatal("a BackendPolicy must equal itself")
 	}
 
