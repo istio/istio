@@ -5,4 +5,4 @@ issue:
   - 63639
 releaseNotes:
   - |
-    **Fixed** `istioctl analyze` so ConfigMap reads stay in the configured Istio namespace.
+    **Fixed** `istioctl analyze` and istiod's in-cluster analysis watching Istio ConfigMaps in every namespace. They now only read ConfigMaps in the Istio namespace.
