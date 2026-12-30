@@ -815,6 +815,141 @@ func TestSidecarStatefulsessionFilter(t *testing.T) {
 	}
 }
 
+func TestSidecarVirtualServiceDestinationServices(t *testing.T) {
+	test.SetAtomicBoolForTest(t, features.EnablePersistentSessionFilter, true)
+	labeled := func(svc *model.Service) *model.Service {
+		svc.Attributes.Labels = map[string]string{"istio.io/persistent-session": "x-session-id"}
+		return svc
+	}
+	destination := func(name string, port uint32) *networking.Destination {
+		d := &networking.Destination{Host: name}
+		if port != 0 {
+			d.Port = &networking.PortSelector{Number: port}
+		}
+		return d
+	}
+	weighted := func(names ...string) *networking.HTTPRoute {
+		r := &networking.HTTPRoute{}
+		for _, name := range names {
+			r.Route = append(r.Route, &networking.HTTPRouteDestination{Destination: destination(name, 0), Weight: 50})
+		}
+		return r
+	}
+	single := func(name string, port uint32) *networking.HTTPRoute {
+		return &networking.HTTPRoute{Route: []*networking.HTTPRouteDestination{{Destination: destination(name, port)}}}
+	}
+	mirrored := single("front.com", 0)
+	mirrored.Mirrors = []*networking.HTTPMirrorPolicy{{Destination: destination("back8080.com", 0)}}
+
+	const onlyFront, everything = "default/front.com", "*/*"
+	cases := []struct {
+		name         string
+		egressHost   string
+		route        *networking.HTTPRoute
+		wantClusters []string
+		wantSession  bool
+		// wantDependencies are the destinations tracked by the RDS cache in addition to the listener services
+		wantDependencies []string
+	}{
+		{"imported", everything, single("back.com", 0), []string{"outbound|80||back.com"}, true, nil},
+		{"only via virtual service", onlyFront, single("back.com", 0), []string{"outbound|80||back.com"}, true, []string{"back.com"}},
+		{
+			"imported, other port", everything, single("back8080.com", 8080),
+			[]string{"outbound|8080||back8080.com"},
+			true,
+			[]string{"back8080.com"},
+		},
+		{
+			"imported, other port inferred", everything, single("back8080.com", 0),
+			[]string{"outbound|8080||back8080.com"},
+			true,
+			[]string{"back8080.com"},
+		},
+		{
+			"only via virtual service, other port inferred", onlyFront, single("back8080.com", 0),
+			[]string{"outbound|8080||back8080.com"},
+			true,
+			[]string{"back8080.com"},
+		},
+		{"unknown destination", onlyFront, single("unknown.com", 0), []string{"outbound|80||unknown.com"}, false, nil},
+		{
+			"weighted, labeled first", onlyFront, weighted("back.com", "front.com"),
+			[]string{"outbound|80||back.com", "outbound|80||front.com"},
+			true,
+			[]string{"back.com"},
+		},
+		{
+			"weighted, labeled last", onlyFront, weighted("front.com", "back.com"),
+			[]string{"outbound|80||front.com", "outbound|80||back.com"},
+			true,
+			[]string{"back.com"},
+		},
+		{
+			"mirror", onlyFront, mirrored,
+			[]string{"outbound|80||front.com", "outbound|8080||back8080.com"},
+			false,
+			[]string{"back8080.com"},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cg := NewConfigGenTest(t, TestOptions{
+				Services: []*model.Service{
+					buildHTTPService("front.com", visibility.Public, "", "default", 80),
+					labeled(buildHTTPService("back.com", visibility.Public, "", "default", 80)),
+					labeled(buildHTTPService("back8080.com", visibility.Public, "", "default", 8080)),
+				},
+				Configs: []config.Config{
+					{
+						Meta: config.Meta{GroupVersionKind: gvk.VirtualService, Name: "vs", Namespace: "default"},
+						Spec: &networking.VirtualService{Hosts: []string{"front.com"}, Http: []*networking.HTTPRoute{tt.route}},
+					},
+					{
+						Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Name: "sidecar", Namespace: "default"},
+						Spec: &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{tt.egressHost}}}},
+					},
+				},
+			})
+			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "default"})
+			vhosts, _, cache := BuildSidecarOutboundVirtualHosts(proxy, cg.PushContext(), "80", 80, nil, model.DisabledCache{})
+
+			var names []string
+			var got *route.Route
+			for _, vh := range vhosts {
+				names = append(names, vh.Name)
+				if vh.Name == "front.com:80" {
+					got = vh.Routes[0]
+				}
+			}
+			// Destinations must not get their own virtual host unless the listener imports them.
+			wantNames := []string{"front.com:80"}
+			if tt.egressHost == everything {
+				wantNames = append(wantNames, "back.com:80")
+			}
+			assert.Equal(t, sets.New(names...), sets.New(wantNames...))
+
+			var clusters []string
+			if c := got.GetRoute().GetCluster(); c != "" {
+				clusters = append(clusters, c)
+			}
+			for _, c := range got.GetRoute().GetWeightedClusters().GetClusters() {
+				clusters = append(clusters, c.Name)
+			}
+			for _, m := range got.GetRoute().GetRequestMirrorPolicies() {
+				clusters = append(clusters, m.Cluster)
+			}
+			assert.Equal(t, clusters, tt.wantClusters)
+			assert.Equal(t, got.TypedPerFilterConfig["envoy.filters.http.stateful_session"] != nil, tt.wantSession)
+
+			var dependencies []string
+			for _, svc := range cache.DestinationServices {
+				dependencies = append(dependencies, string(svc.Hostname))
+			}
+			assert.Equal(t, dependencies, tt.wantDependencies)
+		})
+	}
+}
+
 func TestSidecarOutboundHTTPRouteConfig(t *testing.T) {
 	services := []*model.Service{
 		buildHTTPService("bookinfo.com", visibility.Public, wildcardIPv4, "default", 9999, 70),

@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** sidecar routes ignoring the `Service` of a `VirtualService` destination when the egress listener did not
+    import it explicitly, or when it was exposed on a port other than the listener port. Persistent session
+    configuration is now applied to these routes, and the destination port is inferred for single-port services.
+  - |
+    **Fixed** persistent session configuration being dropped from weighted routes when a destination with a persistent
+    session label was followed by one without it.
