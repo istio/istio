@@ -1,0 +1,18 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+releaseNotes:
+  - |
+    **Fixed** `AuthorizationPolicy` accepting a string match value whose wildcard was not a prefix,
+    suffix or presence match. Such a value was translated into an exact match on the literal, so the
+    clause silently never matched and the rule it belonged to did not take effect.
+upgradeNotes:
+  - title: AuthorizationPolicy string matches reject misplaced wildcards
+    content: |
+      `principals`, `requestPrincipals`, `hosts`, `methods` and `paths` (and their `not` forms), plus
+      the `source.principal`, `request.auth.principal` and `connection.sni` conditions, now reject a
+      value with more than one `*` or with a `*` that is neither the first nor the last character.
+      These values never matched a request, so a policy using one was already not enforcing what it
+      declared, but it is now rejected at admission instead of being silently accepted. `namespaces`
+      is unchanged: it supports a wildcard in any position. Paths using the `{*}` and `{**}` path
+      template operators are unaffected.

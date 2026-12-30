@@ -113,6 +113,30 @@ func TestCheckWildcardValues(t *testing.T) {
 	}
 }
 
+func TestCheckPathValues(t *testing.T) {
+	cases := []struct {
+		name      string
+		values    []string
+		wantError bool
+	}{
+		{name: "exact", values: []string{"/foo/bar"}},
+		{name: "presence", values: []string{"*"}},
+		{name: "prefix", values: []string{"/admin*"}},
+		{name: "suffix", values: []string{"*/metrics"}},
+		{name: "path template", values: []string{"/foo/{*}/bar/{**}"}},
+		{name: "middle wildcard", values: []string{"/foo/*/bar"}, wantError: true},
+		{name: "multiple wildcards", values: []string{"/*/foo/*"}, wantError: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := security.CheckPathValues("key", c.values)
+			if c.wantError == (err == nil) {
+				t.Fatalf("CheckPathValues(%v): want error (%v) but got (%v)", c.values, c.wantError, err)
+			}
+		})
+	}
+}
+
 func TestCheckTrustDomainValues(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -187,6 +211,24 @@ func TestValidateCondition(t *testing.T) {
 		{
 			key:    "source.principal",
 			values: []string{"value"},
+		},
+		{
+			key:       "source.principal",
+			values:    []string{"cluster.local/ns/*/sa/productpage"},
+			wantError: true,
+		},
+		{
+			key:       "request.auth.principal",
+			values:    []string{"iss*uer/sub-1"},
+			wantError: true,
+		},
+		{
+			key:    "request.auth.principal",
+			values: []string{"*/sub-1", "https://example.com/*", "*"},
+		},
+		{
+			key:    "source.namespace",
+			values: []string{"foo*bar*baz"},
 		},
 		{
 			key:       "source.serviceAccount",
@@ -327,6 +369,11 @@ func TestValidateCondition(t *testing.T) {
 		{
 			key:    "connection.sni",
 			values: []string{"value"},
+		},
+		{
+			key:       "connection.sni",
+			values:    []string{"*.example.com*"},
+			wantError: true,
 		},
 		{
 			key:    "experimental.envoy.filters.a.b[c]",
