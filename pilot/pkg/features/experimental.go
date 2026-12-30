@@ -191,6 +191,11 @@ var (
 		"If enabled (default), starts a leader election client and gains leadership before executing controllers. "+
 			"If false, it assumes that only one instance of istiod is running and skips leader election.").Get()
 
+	SidecarMergeStrategy = parseSidecarMergeStrategy(env.Register("PILOT_SIDECAR_MERGE_STRATEGY", sidecarMergeDisabled,
+		"Set to Inherit to let a Sidecar inherit each top-level field it omits from the namespace default, then the mesh default. "+
+			"InheritAndMergeCatchAllEgress also combines hosts from catch-all egress listeners, up to the first level whose egress "+
+			"has only explicit port listeners. Disabled selects a single Sidecar.").Get())
+
 	EnableSidecarServiceInboundListenerMerge = env.Register(
 		"PILOT_ALLOW_SIDECAR_SERVICE_INBOUND_LISTENER_MERGE",
 		false,
@@ -256,3 +261,31 @@ var (
 		"If enabled, verify the backend certificate against validation.hostname for BackendTLSPolicy and XBackend when no subjectAltNames are specified.",
 	).Get()
 )
+
+// Values of PILOT_SIDECAR_MERGE_STRATEGY.
+const (
+	sidecarMergeDisabled       = "Disabled"
+	sidecarMergeInherit        = "Inherit"
+	sidecarMergeCatchAllEgress = "InheritAndMergeCatchAllEgress"
+)
+
+func parseSidecarMergeStrategy(v string) string {
+	switch v {
+	case sidecarMergeDisabled, sidecarMergeInherit, sidecarMergeCatchAllEgress:
+		return v
+	default:
+		log.Warnf("Unknown value for PILOT_SIDECAR_MERGE_STRATEGY: %q, defaulting to %s. Valid values are %s, %s and %s",
+			v, sidecarMergeDisabled, sidecarMergeDisabled, sidecarMergeInherit, sidecarMergeCatchAllEgress)
+		return sidecarMergeDisabled
+	}
+}
+
+// SidecarInheritEnabled reports whether Sidecars inherit from the namespace and mesh defaults.
+func SidecarInheritEnabled() bool {
+	return SidecarMergeStrategy == sidecarMergeInherit || SidecarMergeCatchAllEgressEnabled()
+}
+
+// SidecarMergeCatchAllEgressEnabled reports whether Sidecars also combine hosts from catch-all egress listeners.
+func SidecarMergeCatchAllEgressEnabled() bool {
+	return SidecarMergeStrategy == sidecarMergeCatchAllEgress
+}

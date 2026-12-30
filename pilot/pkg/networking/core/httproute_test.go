@@ -28,6 +28,7 @@ import (
 	cookiev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/cookie/v3"
 	headerv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/header/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/type/http/v3"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/apimachinery/pkg/types"
@@ -3171,5 +3172,106 @@ spec:
 				}
 			})
 		}
+	}
+}
+
+func TestMergedSidecarRoutes(t *testing.T) {
+	for _, strategy := range []string{"Inherit", "InheritAndMergeCatchAllEgress"} {
+		t.Run(strategy, func(t *testing.T) {
+			test.SetForTest(t, &features.SidecarMergeStrategy, strategy)
+			testMergedSidecarRoutes(t, strategy == "InheritAndMergeCatchAllEgress")
+		})
+	}
+}
+
+func testMergedSidecarRoutes(t *testing.T, mergeHosts bool) {
+	services := []*model.Service{
+		buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "app", 8080),
+		buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 8080),
+		buildHTTPService("common.example.com", visibility.Public, "10.0.0.3", "common", 9090),
+	}
+	for _, svc := range services {
+		// DNS clusters are omitted without endpoints, so use EDS.
+		svc.Resolution = model.ClientSideLB
+	}
+	cg := NewConfigGenTest(t, TestOptions{
+		Services: services,
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: namespace
+  namespace: reviews
+spec:
+  egress:
+    - port:
+        number: 8080
+        protocol: HTTP
+        name: http
+      hosts:
+        - "shared/*"
+    - hosts:
+        - "common/*"
+---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: override
+  namespace: reviews
+spec:
+  workloadSelector:
+    labels:
+      app: override
+  egress:
+    - hosts:
+        - "app/*"
+---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: inherit
+  namespace: reviews
+spec:
+  workloadSelector:
+    labels:
+      app: inherit
+  inboundConnectionPool:
+    tcp:
+      maxConnections: 20
+`,
+	})
+	for _, tt := range []struct {
+		app  string
+		want string
+	}{
+		// The namespace's explicit 8080 listener must not hide the workload's own catch-all imports.
+		{"override", "app.example.com"},
+		{"inherit", "shared.example.com"},
+	} {
+		t.Run(tt.app, func(t *testing.T) {
+			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": tt.app}})
+			routes := xdstest.ExtractRouteConfigurations(cg.Routes(proxy))
+			if mergeHosts || tt.app == "inherit" {
+				require.NotNil(t, routes["9090"])
+				common := xdstest.ExtractVirtualHosts(routes["9090"])
+				require.Equal(t, []string{"outbound|9090||common.example.com"}, common["common.example.com"])
+			} else {
+				require.NotContains(t, routes, "9090")
+			}
+			rc := routes["8080"]
+			require.NotNil(t, rc)
+			vhosts := xdstest.ExtractVirtualHosts(rc)
+			clusters := xdstest.ExtractClusters(cg.Clusters(proxy))
+			for _, hostname := range []string{"app.example.com", "shared.example.com"} {
+				clusterName := "outbound|8080||" + hostname
+				if hostname == tt.want {
+					require.Equal(t, []string{clusterName}, vhosts[hostname])
+					require.Contains(t, clusters, clusterName)
+				} else {
+					require.NotContains(t, vhosts, hostname)
+					require.NotContains(t, clusters, clusterName)
+				}
+			}
+		})
 	}
 }

@@ -1,0 +1,211 @@
+# Each level contains the spec of one Sidecar, in descending priority.
+# mergedHosts overrides the expected catch-all hosts for InheritAndMergeCatchAllEgress.
+- name: inherit each omitted field from the nearest level that sets it
+  workload:
+    workloadSelector:
+      labels:
+        app: reviews
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 20
+  namespace:
+    egress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: http
+        hosts:
+          - "shared/*"
+      - hosts:
+          - "./*"
+          - "~payments/*"
+  mesh:
+    ingress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+        defaultEndpoint: 127.0.0.1:9090
+    egress:
+      - hosts:
+          - "istio-system/*"
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+  mergedHosts:
+    - "./*"
+    - "~payments/*"
+    - "istio-system/*"
+  expected:
+    workloadSelector:
+      labels:
+        app: reviews
+    ingress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+        defaultEndpoint: 127.0.0.1:9090
+    egress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: http
+        hosts:
+          - "shared/*"
+      - hosts:
+          - "./*"
+          - "~payments/*"
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 20
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+
+- name: listener lists replace inherited listeners on other ports
+  workload:
+    ingress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: app
+        defaultEndpoint: 127.0.0.1:8080
+    egress:
+      - hosts:
+          - "app/*"
+  namespace:
+    ingress:
+      - port:
+          number: 9090
+          protocol: HTTP
+          name: metrics
+    egress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: http
+        hosts:
+          - "shared/*"
+  mesh:
+    egress:
+      - hosts:
+          - "mesh/*"
+  expected:
+    ingress:
+      - port:
+          number: 8080
+          protocol: HTTP
+          name: app
+        defaultEndpoint: 127.0.0.1:8080
+    egress:
+      - hosts:
+          - "app/*"
+
+- name: catch-all hosts include parent exclusions
+  workload:
+    egress:
+      - hosts:
+          - "payments/api.payments.svc.cluster.local"
+  namespace:
+    egress:
+      - hosts:
+          - "./*"
+          - "~payments/*"
+  mesh:
+    egress:
+      - hosts:
+          - "*/*"
+  mergedHosts:
+    - "payments/api.payments.svc.cluster.local"
+    - "./*"
+    - "~payments/*"
+    - "*/*"
+  expected:
+    egress:
+      - hosts:
+          - "payments/api.payments.svc.cluster.local"
+
+- name: catch-all hosts merge across levels and preserve workload settings
+  workload:
+    egress:
+      - captureMode: NONE
+        hosts:
+          - "./*"
+  namespace:
+    egress:
+      - hosts:
+          - "shared/*"
+          - "./*"
+  mesh:
+    egress:
+      - hosts:
+          - "shared/*"
+          - "mesh/*"
+  mergedHosts:
+    - "./*"
+    - "shared/*"
+    - "mesh/*"
+  expected:
+    egress:
+      - captureMode: NONE
+        hosts:
+          - "./*"
+
+- name: connection pool settings are not combined
+  workload:
+    inboundConnectionPool:
+      http:
+        h2UpgradePolicy: UPGRADE
+  namespace:
+    inboundConnectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        useClientProtocol: true
+  expected:
+    inboundConnectionPool:
+      http:
+        h2UpgradePolicy: UPGRADE
+
+- name: an outbound policy without an egress proxy does not inherit one
+  workload:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+  mesh:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: mesh-proxy.istio-system.svc.cluster.local
+        port:
+          number: 8080
+  expected:
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+
+- name: an inherited outbound policy keeps its egress proxy when catch-all hosts merge
+  workload:
+    egress:
+      - hosts:
+          - "app/*"
+  namespace:
+    egress:
+      - hosts:
+          - "shared/*"
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.shared.svc.cluster.local
+        port:
+          number: 8080
+  mergedHosts:
+    - "app/*"
+    - "shared/*"
+  expected:
+    egress:
+      - hosts:
+          - "app/*"
+    outboundTrafficPolicy:
+      mode: ALLOW_ANY
+      egressProxy:
+        host: proxy.shared.svc.cluster.local
+        port:
+          number: 8080

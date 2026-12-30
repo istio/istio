@@ -157,7 +157,7 @@ type SidecarScope struct {
 	// This is the namespace where the sidecar takes effect,
 	// maybe different from the ns where sidecar resides if sidecar is in root ns.
 	Namespace string
-	// The cr itself. Can be nil if we are constructing the default
+	// The cr itself, plus any fields inherited from parent Sidecars. Can be nil if we are constructing the default
 	// sidecar scope
 	Sidecar *networking.Sidecar
 

@@ -23,6 +23,19 @@ import (
 	"istio.io/istio/pkg/test/util/assert"
 )
 
+func TestParseSidecarMergeStrategy(t *testing.T) {
+	for v, want := range map[string]string{
+		"Disabled":                      "Disabled",
+		"Inherit":                       "Inherit",
+		"InheritAndMergeCatchAllEgress": "InheritAndMergeCatchAllEgress",
+		"inherit":                       "Disabled",
+		"Merge":                         "Disabled",
+		"":                              "Disabled",
+	} {
+		assert.Equal(t, parseSidecarMergeStrategy(v), want)
+	}
+}
+
 func TestBlockedCIDRsInTrafficExtensionFetchEnvironment(t *testing.T) {
 	// The value is read at package initialization, so each scenario needs a fresh process.
 	const (
