@@ -83,7 +83,7 @@ func (a *SecretAnalyzer) Analyze(ctx analysis.Context) {
 			if cn == "" {
 				continue
 			}
-			// builtin:// refers to the workload's own mTLS certificate, not a Secret.
+			// Built-in credentials use the workload certificate instead of a Secret.
 			if strings.HasPrefix(cn, credentials.BuiltinGatewaySecretTypeURI) {
 				continue
 			}
