@@ -28,8 +28,22 @@ import (
 // scopeForSidecar combines at most one Sidecar per level before resolving services.
 // Workload selection still returns the first matching scope in precedence order.
 func (ps *PushContext) scopeForSidecar(cfg, namespaceDefault *config.Config) *SidecarScope {
+	spec, parents := ps.effectiveSidecar(cfg, namespaceDefault)
+	effective := *cfg
+	effective.Spec = spec
+	scope := convertToSidecarScope(ps, &effective, cfg.Namespace)
+	for _, parent := range parents {
+		scope.AddConfigDependencies(ConfigKey{
+			Kind: kind.Sidecar, Namespace: parent.Namespace, Name: parent.Name,
+		}.HashCode())
+	}
+	return scope
+}
+
+// effectiveSidecar returns the spec of cfg including anything it inherits, and the Sidecars it can inherit from.
+func (ps *PushContext) effectiveSidecar(cfg, namespaceDefault *config.Config) (*networking.Sidecar, []*config.Config) {
 	if !features.SidecarInheritEnabled() {
-		return convertToSidecarScope(ps, cfg, cfg.Namespace)
+		return cfg.Spec.(*networking.Sidecar), nil
 	}
 	matches := []*config.Config{cfg}
 	if cfg.Spec.(*networking.Sidecar).WorkloadSelector != nil && namespaceDefault != nil {
@@ -39,17 +53,9 @@ func (ps *PushContext) scopeForSidecar(cfg, namespaceDefault *config.Config) *Si
 		matches = append(matches, root)
 	}
 	if len(matches) == 1 {
-		return convertToSidecarScope(ps, cfg, cfg.Namespace)
+		return cfg.Spec.(*networking.Sidecar), nil
 	}
-	effective := *cfg
-	effective.Spec = mergeSidecars(matches)
-	scope := convertToSidecarScope(ps, &effective, cfg.Namespace)
-	for _, parent := range matches[1:] {
-		scope.AddConfigDependencies(ConfigKey{
-			Kind: kind.Sidecar, Namespace: parent.Namespace, Name: parent.Name,
-		}.HashCode())
-	}
-	return scope
+	return mergeSidecars(matches), matches[1:]
 }
 
 // mergeSidecars receives matching resources from highest to lowest priority. Each top-level field is taken

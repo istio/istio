@@ -11,11 +11,14 @@ releaseNotes:
     on istiod to `Inherit` to inherit omitted top-level fields from the namespace default, then the mesh
     default. Explicit fields replace inherited values, including entire listener lists.
     Use `InheritAndMergeCatchAllEgress` to also combine `hosts` when both child and parent define a
-    catch-all `egress` listener (one without a port), so that
-    shared hosts do not need to be repeated in every workload `Sidecar`. The result is the same as listing all the hosts in the
-    child's listener, and the child's other listener settings apply to all of them. Exclusions therefore apply
-    to the combined hosts, so an exclusion in a default also removes hosts that a workload imports. If the hosts
-    import the same hostname from several namespaces, the usual selection applies, regardless of which `Sidecar`
-    or position each host comes from. Explicit port listeners are not merged.
+    catch-all `egress` listener (one without a port), so that shared hosts do not need to be repeated in every
+    workload `Sidecar`. The result is the same as listing all the hosts in the child's listener, and the
+    child's other listener settings apply to all of them. Exclusions therefore apply to the combined hosts, so
+    an exclusion in a default also removes hosts that a workload imports. If the hosts import the same hostname
+    from several namespaces, the usual selection applies, regardless of which `Sidecar` or position each host
+    comes from.
+    Explicit port listeners are not merged. An `egress` list with only explicit port listeners also stops
+    inheritance from higher levels: if a namespace default has one, workloads in that namespace do not get
+    catch-all hosts from the mesh default. To keep them, add a catch-all listener to the namespace default.
     If you inherit an `outboundTrafficPolicy` with an egress proxy, make sure the effective `egress`
     imports the proxy's host. The default, `Disabled`, continues to select a single `Sidecar`.

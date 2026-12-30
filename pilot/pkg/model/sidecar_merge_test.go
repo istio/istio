@@ -344,6 +344,128 @@ func TestSidecarInheritIncrementalUpdate(t *testing.T) {
 	}
 }
 
+// TestSidecarInheritNamespaceReuse verifies which scopes in a namespace are rebuilt when one of its Sidecars changes.
+func TestSidecarInheritNamespaceReuse(t *testing.T) {
+	sidecarFunc := func(ns, name string, created int64, host string) config.Config {
+		sc := &networking.Sidecar{Egress: []*networking.IstioEgressListener{{Hosts: []string{host}}}}
+		if ns == "reviews" && name != "default" && name != "renamed" {
+			sc.WorkloadSelector = &networking.WorkloadSelector{Labels: map[string]string{"app": name}}
+		}
+		return config.Config{
+			Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Name: name, Namespace: ns, CreationTimestamp: time.Unix(created, 0)},
+			Spec: sc,
+		}
+	}
+	for _, strategy := range []string{"Disabled", "Inherit", "InheritAndMergeCatchAllEgress"} {
+		inherit := strategy != "Disabled"
+		for _, tt := range []struct {
+			name    string
+			apply   func(store ConfigStore) error
+			changed []string
+			// Whether the unchanged workload Sidecar and the namespace default are rebuilt.
+			rebuildsSibling, rebuildsDefault bool
+		}{
+			{
+				name: "edit workload",
+				apply: func(store ConfigStore) error {
+					_, err := store.Update(sidecarFunc("reviews", "app", 1, "b/*"))
+					return err
+				},
+				changed: []string{"app"},
+			},
+			{
+				name: "edit namespace default",
+				apply: func(store ConfigStore) error {
+					_, err := store.Update(sidecarFunc("reviews", "default", 1, "c/*"))
+					return err
+				},
+				changed:         []string{"default"},
+				rebuildsSibling: inherit,
+				rebuildsDefault: true,
+			},
+			{
+				// The event for the default has not arrived yet, but the store already has its new spec.
+				name: "edit workload with pending default change",
+				apply: func(store ConfigStore) error {
+					if _, err := store.Update(sidecarFunc("reviews", "default", 1, "c/*")); err != nil {
+						return err
+					}
+					_, err := store.Update(sidecarFunc("reviews", "app", 1, "b/*"))
+					return err
+				},
+				changed: []string{"app"},
+				// With Inherit, the sibling sets its own egress, so nothing it inherits changes.
+				rebuildsSibling: strategy == "InheritAndMergeCatchAllEgress",
+				rebuildsDefault: true,
+			},
+			{
+				name: "replace namespace default with the same spec",
+				apply: func(store ConfigStore) error {
+					_, err := store.Create(sidecarFunc("reviews", "renamed", 0, "default/*"))
+					return err
+				},
+				changed:         []string{"renamed"},
+				rebuildsSibling: inherit,
+				rebuildsDefault: true,
+			},
+			{
+				name: "delete namespace default",
+				apply: func(store ConfigStore) error {
+					return store.Delete(gvk.Sidecar, "default", "reviews", nil)
+				},
+				changed:         []string{"default"},
+				rebuildsSibling: inherit,
+				rebuildsDefault: true,
+			},
+		} {
+			t.Run(strategy+"/"+tt.name, func(t *testing.T) {
+				test.SetForTest(t, &features.SidecarMergeStrategy, strategy)
+				store := NewFakeStore()
+				go store.Run(test.NewStop(t))
+				for _, cfg := range []config.Config{
+					sidecarFunc("root", "mesh", 1, "mesh/*"),
+					sidecarFunc("reviews", "default", 1, "default/*"),
+					sidecarFunc("reviews", "app", 1, "a/*"),
+					sidecarFunc("reviews", "sibling", 1, "a/*"),
+				} {
+					_, err := store.Create(cfg)
+					require.NoError(t, err)
+				}
+				env := &Environment{ConfigStore: store}
+				newPushContextFunc := func() *PushContext {
+					ps := NewPushContext()
+					ps.Mesh = mesh.DefaultMeshConfig()
+					ps.Mesh.RootNamespace = "root"
+					return ps
+				}
+				scopeFunc := func(ps *PushContext, app string) *SidecarScope {
+					return ps.getSidecarScope(&Proxy{Type: SidecarProxy, ConfigNamespace: "reviews"}, labels.Instance{"app": app})
+				}
+				old := newPushContextFunc()
+				old.initSidecarScopes(env)
+				require.NoError(t, tt.apply(store))
+				changed := sets.New[types.NamespacedName]()
+				for _, name := range tt.changed {
+					changed.Insert(types.NamespacedName{Namespace: "reviews", Name: name})
+				}
+				updated := newPushContextFunc()
+				updated.updateSidecarScopes(env, old, changed)
+
+				require.Equal(t, tt.rebuildsSibling, scopeFunc(old, "sibling") != scopeFunc(updated, "sibling"))
+				require.Equal(t, tt.rebuildsDefault, scopeFunc(old, "none") != scopeFunc(updated, "none"))
+				full := newPushContextFunc()
+				full.initSidecarScopes(env)
+				for _, app := range []string{"app", "sibling", "none"} {
+					want, got := scopeFunc(full, app), scopeFunc(updated, app)
+					require.Equal(t, want.Name, got.Name)
+					require.Empty(t, cmp.Diff(want.Sidecar, got.Sidecar, protocmp.Transform()), app)
+					require.Equal(t, want.configDependencies, got.configDependencies, app)
+				}
+			})
+		}
+	}
+}
+
 // listHookStore calls afterList once, after the first listing of the given namespace.
 type listHookStore struct {
 	ConfigStore

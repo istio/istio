@@ -2147,22 +2147,37 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 
 		prevNs := oldPushContext.sidecarIndex.sidecarsByNamespace[ns]
 		prevByName := make(map[string]*SidecarScope, len(prevNs))
+		prevDefault := ""
 		for _, sc := range prevNs {
 			prevByName[sc.Name] = sc
+			if prevDefault == "" && sc.Sidecar.GetWorkloadSelector() == nil {
+				prevDefault = sc.Name
+			}
+		}
+		// Scopes that inherit from the namespace default also depend on its name, so they cannot be reused if a
+		// different Sidecar became the default, even one with the same spec.
+		defaultChanged := false
+		if inheritEnabled {
+			if nsDefault == nil {
+				defaultChanged = prevDefault != ""
+			} else {
+				defaultChanged = prevDefault != nsDefault.Name || changed.Contains(nsDefault.NamespacedName())
+			}
 		}
 
 		scopes := make([]*SidecarScope, len(sidecarConfigs))
 		var toConvert []config.Config
 		var toConvertIdx []int
 		for i, sidecarConfig := range sidecarConfigs {
-			// Scopes inherit from the namespace default, so none in a changed namespace can be reused.
-			if !inheritEnabled && !changed.Contains(sidecarConfig.NamespacedName()) {
+			if !defaultChanged && !changed.Contains(sidecarConfig.NamespacedName()) {
 				// The store may already hold a newer spec whose event is still pending. Ordering above uses that
-				// spec, so a scope is reused only if it was built from the same spec.
-				if prev, ok := prevByName[sidecarConfig.Name]; ok && proto.Equal(prev.Sidecar, sidecarConfig.Spec.(*networking.Sidecar)) {
-					// Reused scopes intentionally keep their old Version, matching pushes that share the full index.
-					scopes[i] = prev
-					continue
+				// spec, so a scope is reused only if it was built from the same spec, including inherited fields.
+				if prev, ok := prevByName[sidecarConfig.Name]; ok {
+					if spec, _ := ps.effectiveSidecar(&sidecarConfigs[i], nsDefault); proto.Equal(prev.Sidecar, spec) {
+						// Reused scopes intentionally keep their old Version, matching pushes that share the full index.
+						scopes[i] = prev
+						continue
+					}
 				}
 			}
 			toConvert = append(toConvert, sidecarConfig)
