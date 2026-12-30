@@ -1,0 +1,20 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 63677
+releaseNotes:
+- |
+  **Fixed** an issue where adding, removing, or renaming a listener in a `ListenerSet`
+  could rename or reorder ports on the managed Gateway Service even when the exposed
+  ports and protocols stayed the same. This could trigger unnecessary load balancer updates.
+upgradeNotes:
+- title: Service port names for ListenerSets
+  content: |
+    Istio now names ports supplied only by ListenerSets by port number, for example
+    `port-443` and `port-443-quic`. Ports declared directly on the Gateway keep their
+    names and take precedence in case of a name collision.
+
+    Upgrading can trigger a one-time update to the Service and its load balancer.
+    Check any configuration that refers to these Service ports by name and use port
+    numbers where supported. Listener names and route references to listeners are unchanged.

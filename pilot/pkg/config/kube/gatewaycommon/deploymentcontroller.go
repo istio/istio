@@ -955,12 +955,13 @@ func extractServicePorts(gw gateway.Gateway, listenerSets []gateway.Listener) []
 	})
 	portNums := sets.New[int32]()
 	usedNames := sets.New("status-port")
-	// Listener set order is not stable; sort so a port's name doesn't flip between reconciles.
+	// Order ListenerSet ports by number so a new hostname can't move a shared port.
+	// Keep the existing tie-breakers for choosing appProtocol on the same port.
 	sortedSets := slices.SortFunc(slices.Clone(listenerSets), func(a, b gateway.Listener) int {
 		return cmp.Or(
-			strings.Compare(string(a.Name), string(b.Name)),
 			cmp.Compare(a.Port, b.Port),
-			strings.Compare(string(a.Protocol), string(b.Protocol)),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Protocol, b.Protocol),
 		)
 	})
 	allListeners := append(slices.Clone(gw.Spec.Listeners), sortedSets...)
@@ -969,10 +970,16 @@ func extractServicePorts(gw gateway.Gateway, listenerSets []gateway.Listener) []
 			continue
 		}
 		portNums.Insert(l.Port)
-		name := sanitizeListenerNameForPort(string(l.Name))
-		if name == "" {
-			// Should not happen since name is required, but in case an invalid resource gets in...
+		var name string
+		switch {
+		case i >= len(gw.Spec.Listeners):
+			// ListenerSets can share a port. No single listener owns its name.
+			name = fmt.Sprintf("port-%d", l.Port)
+		case l.Name == "":
+			// A Gateway listener name is required, but guard against invalid resources.
 			name = fmt.Sprintf("%s-%d", strings.ToLower(string(l.Protocol)), i)
+		default:
+			name = sanitizeListenerNameForPort(string(l.Name))
 		}
 		name = uniquePortName(name, l.Port, usedNames)
 		appProtocol := strings.ToLower(string(l.Protocol))
