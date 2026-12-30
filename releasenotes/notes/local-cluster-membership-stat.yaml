@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63528
+releaseNotes:
+  - |
+    **Fixed** `local_cluster_rate_limit` keeping the limit per replica when self-discovery is enabled, by including the `cluster.local_cluster;.membership_total` stat that Envoy divides the token bucket by.
