@@ -1561,7 +1561,7 @@ func (ps *PushContext) updateContext(
 	oldPushContext *PushContext,
 	pushReq *PushRequest,
 ) {
-	var servicesChanged, virtualServicesChanged, destinationRulesChanged, gatewayChanged,
+	var servicesChanged, endpointsChanged, virtualServicesChanged, destinationRulesChanged, gatewayChanged,
 		authnChanged, authzChanged, envoyFiltersChanged, sidecarsChanged, telemetryChanged,
 		trafficExtensionsChanged, proxyConfigsChanged bool
 
@@ -1574,6 +1574,8 @@ func (ps *PushContext) updateContext(
 		switch conf.Kind {
 		case kind.ServiceEntry, kind.DNSName:
 			servicesChanged = true
+		case kind.Endpoints:
+			endpointsChanged = true
 		case kind.DestinationRule:
 			destinationRulesChanged = true
 		case kind.VirtualService:
@@ -1607,9 +1609,12 @@ func (ps *PushContext) updateContext(
 		// make sure we copy over things that would be generated in initServiceRegistry
 		ps.ServiceIndex = oldPushContext.ServiceIndex
 		ps.serviceAccounts = oldPushContext.serviceAccounts
+		if endpointsChanged {
+			ps.refreshServiceEndpoints(env, pushReq.ConfigsUpdated)
+		}
 	}
 
-	if servicesChanged {
+	if servicesChanged || endpointsChanged {
 		// Gateway status depends on services, so recompute if they change as well
 		ps.initKubernetesGateways(env)
 	} else {
@@ -1693,6 +1698,35 @@ func (ps *PushContext) updateContext(
 		oldPushContext.sidecarIndex.derivedSidecarMutex.RLock()
 		ps.sidecarIndex = oldPushContext.sidecarIndex
 		oldPushContext.sidecarIndex.derivedSidecarMutex.RUnlock()
+	}
+}
+
+// refreshServiceEndpoints updates only the endpoint cache entries named by an endpoint push. Endpoint updates
+// already carry the current shards in EndpointIndex; rebuilding the full service registry here would invalidate
+// unrelated service-derived caches and scopes on every endpoint change.
+func (ps *PushContext) refreshServiceEndpoints(env *Environment, configsUpdated sets.Set[ConfigKey]) {
+	ps.ServiceIndex.instancesByPort = maps.Clone(ps.ServiceIndex.instancesByPort)
+	for config := range configsUpdated {
+		if config.Kind != kind.Endpoints {
+			continue
+		}
+		svc := ps.ServiceIndex.HostnameAndNamespace[host.Name(config.Name)][config.Namespace]
+		if svc == nil {
+			continue
+		}
+
+		portMap := make(map[string]int, len(svc.Ports))
+		ports := sets.NewWithLength[int](len(svc.Ports))
+		for _, port := range svc.Ports {
+			portMap[port.Name] = port.Port
+			ports.Insert(port.Port)
+		}
+
+		instancesByPort := map[int][]*IstioEndpoint{}
+		if shards, ok := env.EndpointIndex.ShardsForService(string(svc.Hostname), svc.Attributes.Namespace); ok {
+			instancesByPort = shards.CopyEndpoints(portMap, ports)
+		}
+		ps.ServiceIndex.instancesByPort[svc.Key()] = instancesByPort
 	}
 }
 
