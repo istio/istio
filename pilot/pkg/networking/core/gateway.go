@@ -798,8 +798,10 @@ func buildGatewayListenerTLSContext(
 		return nil // We don't need to setup TLS context for passthrough mode
 	}
 
-	server.Tls.CipherSuites = security.FilterCipherSuites(server.Tls.CipherSuites)
-	return BuildListenerTLSContext(server.Tls, proxy, push, transportProtocol, gateway.IsTCPServerWithTLSTermination(server))
+	// server is shared by every proxy, so filter on a copy.
+	tlsSettings := server.Tls.DeepCopy()
+	tlsSettings.CipherSuites = security.FilterCipherSuites(tlsSettings.CipherSuites)
+	return BuildListenerTLSContext(tlsSettings, proxy, push, transportProtocol, gateway.IsTCPServerWithTLSTermination(server))
 }
 
 func convertTLSProtocol(in networking.ServerTLSSettings_TLSProtocol) tls.TlsParameters_TlsProtocol {

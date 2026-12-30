@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+releaseNotes:
+  - |
+    **Fixed** a data race where building gateway listeners modified the shared Gateway TLS cipher suites while other proxies were reading them.

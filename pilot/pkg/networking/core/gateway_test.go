@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -5975,5 +5976,38 @@ func TestGatewayFileCRLSDS(t *testing.T) {
 				assert.Equal(t, ctx.CommonTlsContext.TlsCertificateSdsSecretConfigs[0].Name, "file-cert:/cert.pem~/key.pem")
 			}
 		})
+	}
+}
+
+func TestBuildGatewayListenerTLSContextDoesNotMutateServer(t *testing.T) {
+	server := &networking.Server{
+		Hosts: []string{"*"},
+		Port:  &networking.Port{Protocol: string(protocol.HTTPS)},
+		Tls: &networking.ServerTLSSettings{
+			Mode:           networking.ServerTLSSettings_SIMPLE,
+			CredentialName: "cred",
+			CipherSuites:   []string{"ECDHE-RSA-AES128-GCM-SHA256", "not-a-cipher", "ECDHE-RSA-AES128-GCM-SHA256"},
+		},
+	}
+	want := server.Tls.DeepCopy()
+	push := &pilot_model.PushContext{Mesh: &meshconfig.MeshConfig{}}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := buildGatewayListenerTLSContext(push, server, &pilot_model.Proxy{
+				Metadata: &pilot_model.NodeMetadata{},
+			}, istionetworking.TransportProtocolTCP)
+			got := ctx.GetCommonTlsContext().GetTlsParams().GetCipherSuites()
+			if !reflect.DeepEqual(got, []string{"ECDHE-RSA-AES128-GCM-SHA256"}) {
+				t.Errorf("unexpected cipher suites sent to Envoy: %v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if diff := cmp.Diff(want, server.Tls, protocmp.Transform()); diff != "" {
+		t.Errorf("shared server TLS settings were modified: %v", diff)
 	}
 }
