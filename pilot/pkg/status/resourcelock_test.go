@@ -17,11 +17,13 @@ package status
 import (
 	"context"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"istio.io/istio/pkg/config"
@@ -37,9 +39,10 @@ func TestLockLoop(t *testing.T) {
 	}
 	allowWork := make(chan struct{})
 	c1 := mgr.CreateIstioStatusController(fakefunc)
-	wp := NewWorkerPool(func(c *config.Config) {
+	wp := NewWorkerPool(func(c *config.Config) error {
 		g <- struct{}{}
 		<-allowWork
+		return nil
 	}, func(resource Resource) *config.Config {
 		return &config.Config{
 			Meta: config.Meta{Generation: 11},
@@ -111,7 +114,8 @@ func TestResourceLock_Lock(t *testing.T) {
 	}
 	c1 := mgr.CreateIstioStatusController(fakefunc)
 	c2 := mgr.CreateIstioStatusController(fakefunc)
-	workers := NewWorkerPool(func(_ *config.Config) {
+	workers := NewWorkerPool(func(_ *config.Config) error {
+		return nil
 	}, func(resource Resource) *config.Config {
 		// The live object is at whatever generation was last observed and pushed.
 		gen, _ := strconv.ParseInt(resource.Generation, 10, 64)
@@ -176,8 +180,9 @@ func TestWorkerPoolSkipsStaleGeneration(t *testing.T) {
 	wrote := make(chan struct{}, 1)
 	mgr := NewManager(nil)
 	c := mgr.CreateIstioStatusController(func(status Manipulator, context any) {})
-	workers := NewWorkerPool(func(_ *config.Config) {
+	workers := NewWorkerPool(func(_ *config.Config) error {
 		wrote <- struct{}{}
+		return nil
 	}, func(_ Resource) *config.Config {
 		// live object has moved on
 		return &config.Config{Meta: config.Meta{Generation: 12}}
@@ -195,4 +200,138 @@ func TestWorkerPoolSkipsStaleGeneration(t *testing.T) {
 	workers.Push(stale, c, nil)
 
 	g.Consistently(wrote, 100*time.Millisecond).ShouldNot(Receive())
+}
+
+// fakeStatusStore is a minimal status store for worker tests. Writes can be made to conflict, and a hook
+// can change the live status before the next read, as another controller would.
+type fakeStatusStore struct {
+	mu         sync.Mutex
+	status     any
+	conflicts  int
+	writes     []any
+	onConflict func(s *fakeStatusStore)
+}
+
+func (s *fakeStatusStore) get(_ Resource) *config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return &config.Config{Meta: config.Meta{Generation: 2, UID: "uid"}, Status: s.status}
+}
+
+func (s *fakeStatusStore) write(c *config.Config) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes = append(s.writes, c.Status)
+	if s.conflicts > 0 {
+		s.conflicts--
+		if s.onConflict != nil {
+			s.onConflict(s)
+		}
+		return kerrors.NewConflict(schema.GroupResource{Resource: "listenersets"}, "ls", nil)
+	}
+	s.status = c.Status
+	return nil
+}
+
+func (s *fakeStatusStore) result() (any, []any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status, append([]any(nil), s.writes...)
+}
+
+var statusTestResource = Resource{
+	GroupVersionResource: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "listenersets"},
+	Namespace:            "default",
+	Name:                 "ls",
+	Generation:           "2",
+}
+
+func replaceStatus(s Manipulator, context any) {
+	s.SetInner(context)
+}
+
+// runStatusBatch queues all work for statusTestResource before starting a worker, so it is processed
+// in a single batch, and waits for the worker to finish.
+func runStatusBatch(t *testing.T, store *fakeStatusStore, work map[*Controller]any) {
+	t.Helper()
+	wp := NewWorkerPool(store.write, store.get, 1).(*WorkerPool)
+	for c, w := range work {
+		wp.q.Push(statusTestResource, c, w)
+	}
+	wp.maybeAddWorker()
+	g := NewWithT(t)
+	g.Eventually(func() bool {
+		wp.lock.Lock()
+		defer wp.lock.Unlock()
+		return wp.workerCount == 0
+	}, 5*time.Second, time.Millisecond).Should(BeTrue())
+}
+
+// TestWorkerPoolAppliesClearBeforeUpdate covers a ListenerSet moving between two controllers that share a
+// status manager. The old owner's clear and the new owner's status land in the same batch, and the new
+// owner's status must win regardless of map iteration order.
+func TestWorkerPoolAppliesClearBeforeUpdate(t *testing.T) {
+	g := NewWithT(t)
+	mgr := NewManager(nil)
+	oldOwner := mgr.CreateGenericController(replaceStatus)
+	newOwner := mgr.CreateGenericController(replaceStatus)
+	// Map iteration order is random, so repeat to cover both orders.
+	for range 50 {
+		store := &fakeStatusStore{status: "old owner status"}
+		runStatusBatch(t, store, map[*Controller]any{
+			oldOwner: conditionalStatusClear{empty: "", previous: []any{"old owner status"}, uid: "uid"},
+			newOwner: "new owner status",
+		})
+		status, writes := store.result()
+		g.Expect(status).To(Equal("new owner status"))
+		g.Expect(writes).To(HaveLen(1))
+	}
+}
+
+func TestWorkerPoolRetriesConflictingClear(t *testing.T) {
+	old := statusClearRetryBackoff
+	statusClearRetryBackoff = time.Millisecond
+	t.Cleanup(func() { statusClearRetryBackoff = old })
+	mgr := NewManager(nil)
+	oldOwner := mgr.CreateGenericController(replaceStatus)
+	clearRequest := conditionalStatusClear{empty: "", previous: []any{"old owner status"}, uid: "uid"}
+
+	t.Run("status unchanged after conflict", func(t *testing.T) {
+		g := NewWithT(t)
+		// A metadata-only update makes the first write conflict without changing status.
+		store := &fakeStatusStore{status: "old owner status", conflicts: 1}
+		runStatusBatch(t, store, map[*Controller]any{oldOwner: clearRequest})
+		status, writes := store.result()
+		g.Expect(status).To(Equal(""))
+		g.Expect(writes).To(HaveLen(2))
+	})
+
+	t.Run("new owner writes after conflict", func(t *testing.T) {
+		g := NewWithT(t)
+		store := &fakeStatusStore{status: "old owner status", conflicts: 1, onConflict: func(s *fakeStatusStore) {
+			s.status = "new owner status"
+		}}
+		runStatusBatch(t, store, map[*Controller]any{oldOwner: clearRequest})
+		status, writes := store.result()
+		g.Expect(status).To(Equal("new owner status"))
+		g.Expect(writes).To(HaveLen(1))
+	})
+
+	t.Run("retries are bounded", func(t *testing.T) {
+		g := NewWithT(t)
+		store := &fakeStatusStore{status: "old owner status", conflicts: 100}
+		runStatusBatch(t, store, map[*Controller]any{oldOwner: clearRequest})
+		status, writes := store.result()
+		g.Expect(status).To(Equal("old owner status"))
+		g.Expect(writes).To(HaveLen(maxStatusClearConflictRetries + 1))
+	})
+
+	t.Run("ordinary updates are not retried", func(t *testing.T) {
+		g := NewWithT(t)
+		store := &fakeStatusStore{status: "old owner status", conflicts: 1}
+		runStatusBatch(t, store, map[*Controller]any{oldOwner: "updated status"})
+		status, writes := store.result()
+		g.Expect(status).To(Equal("old owner status"))
+		g.Expect(writes).To(HaveLen(1))
+	})
 }
