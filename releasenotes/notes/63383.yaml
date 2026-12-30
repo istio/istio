@@ -7,9 +7,15 @@ issue:
 
 releaseNotes:
   - |
-    **Added** experimental support for inheriting `Sidecar` settings. A workload `Sidecar` inherits each
-    top-level field that it omits from the namespace default, then from the mesh default. A field that is
-    set replaces the inherited value entirely, including the complete `ingress` or `egress` listener list.
-    A workload that sets `egress` and inherits an `outboundTrafficPolicy` with an egress proxy must import
-    the proxy's host itself. To enable this feature, set `PILOT_SIDECAR_MERGE_STRATEGY=Inherit` on istiod.
-    By default, Istio continues to select a single `Sidecar`.
+    **Added** experimental support for inheriting `Sidecar` settings. Set `PILOT_SIDECAR_MERGE_STRATEGY`
+    on istiod to `Inherit` to inherit omitted top-level fields from the namespace default, then the mesh
+    default. Explicit fields replace inherited values, including entire listener lists.
+    Use `InheritAndMergeCatchAllEgress` to also combine `hosts` when both child and parent define a
+    catch-all `egress` listener (one without a port), so that
+    shared hosts do not need to be repeated in every workload `Sidecar`. The result is the same as listing all the hosts in the
+    child's listener, and the child's other listener settings apply to all of them. Exclusions therefore apply
+    to the combined hosts, so an exclusion in a default also removes hosts that a workload imports. If the hosts
+    import the same hostname from several namespaces, the usual selection applies, regardless of which `Sidecar`
+    or position each host comes from. Explicit port listeners are not merged.
+    If you inherit an `outboundTrafficPolicy` with an egress proxy, make sure the effective `egress`
+    imports the proxy's host. The default, `Disabled`, continues to select a single `Sidecar`.

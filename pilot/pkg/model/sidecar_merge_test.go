@@ -433,11 +433,12 @@ func TestMergeSidecars(t *testing.T) {
 	data, err := os.ReadFile("testdata/sidecar-merge.yaml")
 	require.NoError(t, err)
 	var cases []struct {
-		Name      string
-		Workload  json.RawMessage
-		Namespace json.RawMessage
-		Mesh      json.RawMessage
-		Expected  json.RawMessage
+		Name        string
+		Workload    json.RawMessage
+		Namespace   json.RawMessage
+		Mesh        json.RawMessage
+		Expected    json.RawMessage
+		MergedHosts []string
 	}
 	require.NoError(t, yaml.UnmarshalStrict(data, &cases))
 	require.NotEmpty(t, cases)
@@ -461,9 +462,16 @@ func TestMergeSidecars(t *testing.T) {
 				originals = append(originals, protomarshal.Clone(sc))
 			}
 			require.GreaterOrEqual(t, len(matches), 2)
-			want := parseSidecarFunc(tc.Expected)
-			got := mergeSidecars(matches)
-			require.Empty(t, cmp.Diff(want, got, protocmp.Transform()))
+			for _, strategy := range []string{"Inherit", "InheritAndMergeCatchAllEgress"} {
+				t.Run(strategy, func(t *testing.T) {
+					test.SetForTest(t, &features.SidecarMergeStrategy, strategy)
+					want := parseSidecarFunc(tc.Expected)
+					if strategy == "InheritAndMergeCatchAllEgress" && tc.MergedHosts != nil {
+						want.Egress[len(want.Egress)-1].Hosts = tc.MergedHosts
+					}
+					require.Empty(t, cmp.Diff(want, mergeSidecars(matches), protocmp.Transform()))
+				})
+			}
 			for i, cfg := range matches {
 				require.Empty(t, cmp.Diff(originals[i], cfg.Spec, protocmp.Transform()), "input %d changed", i)
 			}
@@ -494,7 +502,7 @@ func BenchmarkSidecarMerge(b *testing.B) {
 			addSidecarFunc("reviews", name, &networking.WorkloadSelector{Labels: map[string]string{"app": name}})
 		}
 		env := &Environment{ConfigStore: store}
-		for _, strategy := range []string{"Disabled", "Inherit"} {
+		for _, strategy := range []string{"Disabled", "Inherit", "InheritAndMergeCatchAllEgress"} {
 			b.Run("levels="+strconv.Itoa(levels)+"/"+strategy, func(b *testing.B) {
 				test.SetForTest(b, &features.SidecarMergeStrategy, strategy)
 				ps := NewPushContext()

@@ -1,4 +1,5 @@
 # Each level contains the spec of one Sidecar, in descending priority.
+# mergedHosts overrides the expected catch-all hosts for InheritAndMergeCatchAllEgress.
 - name: inherit each omitted field from the nearest level that sets it
   workload:
     workloadSelector:
@@ -30,6 +31,10 @@
           - "istio-system/*"
     outboundTrafficPolicy:
       mode: REGISTRY_ONLY
+  mergedHosts:
+    - "./*"
+    - "~payments/*"
+    - "istio-system/*"
   expected:
     workloadSelector:
       labels:
@@ -80,6 +85,10 @@
           name: http
         hosts:
           - "shared/*"
+  mesh:
+    egress:
+      - hosts:
+          - "mesh/*"
   expected:
     ingress:
       - port:
@@ -91,7 +100,7 @@
       - hosts:
           - "app/*"
 
-- name: inherited exclusions do not affect workload imports
+- name: catch-all hosts include parent exclusions
   workload:
     egress:
       - hosts:
@@ -101,10 +110,45 @@
       - hosts:
           - "./*"
           - "~payments/*"
+  mesh:
+    egress:
+      - hosts:
+          - "*/*"
+  mergedHosts:
+    - "payments/api.payments.svc.cluster.local"
+    - "./*"
+    - "~payments/*"
+    - "*/*"
   expected:
     egress:
       - hosts:
           - "payments/api.payments.svc.cluster.local"
+
+- name: catch-all hosts merge across levels and preserve workload settings
+  workload:
+    egress:
+      - captureMode: NONE
+        hosts:
+          - "./*"
+  namespace:
+    egress:
+      - hosts:
+          - "shared/*"
+          - "./*"
+  mesh:
+    egress:
+      - hosts:
+          - "shared/*"
+          - "mesh/*"
+  mergedHosts:
+    - "./*"
+    - "shared/*"
+    - "mesh/*"
+  expected:
+    egress:
+      - captureMode: NONE
+        hosts:
+          - "./*"
 
 - name: connection pool settings are not combined
   workload:
@@ -137,7 +181,7 @@
     outboundTrafficPolicy:
       mode: ALLOW_ANY
 
-- name: an inherited outbound policy keeps its egress proxy when egress is overridden
+- name: an inherited outbound policy keeps its egress proxy when catch-all hosts merge
   workload:
     egress:
       - hosts:
@@ -152,6 +196,9 @@
         host: proxy.shared.svc.cluster.local
         port:
           number: 8080
+  mergedHosts:
+    - "app/*"
+    - "shared/*"
   expected:
     egress:
       - hosts:

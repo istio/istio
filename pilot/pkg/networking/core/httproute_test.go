@@ -3036,10 +3036,19 @@ spec:
 }
 
 func TestMergedSidecarRoutes(t *testing.T) {
-	test.SetForTest(t, &features.SidecarMergeStrategy, "Inherit")
+	for _, strategy := range []string{"Inherit", "InheritAndMergeCatchAllEgress"} {
+		t.Run(strategy, func(t *testing.T) {
+			test.SetForTest(t, &features.SidecarMergeStrategy, strategy)
+			testMergedSidecarRoutes(t, strategy == "InheritAndMergeCatchAllEgress")
+		})
+	}
+}
+
+func testMergedSidecarRoutes(t *testing.T, mergeHosts bool) {
 	services := []*model.Service{
 		buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "app", 8080),
 		buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 8080),
+		buildHTTPService("common.example.com", visibility.Public, "10.0.0.3", "common", 9090),
 	}
 	for _, svc := range services {
 		// DNS clusters are omitted without endpoints, so use EDS.
@@ -3061,6 +3070,8 @@ spec:
         name: http
       hosts:
         - "shared/*"
+    - hosts:
+        - "common/*"
 ---
 apiVersion: networking.istio.io/v1
 kind: Sidecar
@@ -3099,7 +3110,15 @@ spec:
 	} {
 		t.Run(tt.app, func(t *testing.T) {
 			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": tt.app}})
-			rc := xdstest.ExtractRouteConfigurations(cg.Routes(proxy))["8080"]
+			routes := xdstest.ExtractRouteConfigurations(cg.Routes(proxy))
+			if mergeHosts || tt.app == "inherit" {
+				require.NotNil(t, routes["9090"])
+				common := xdstest.ExtractVirtualHosts(routes["9090"])
+				require.Equal(t, []string{"outbound|9090||common.example.com"}, common["common.example.com"])
+			} else {
+				require.NotContains(t, routes, "9090")
+			}
+			rc := routes["8080"]
 			require.NotNil(t, rc)
 			vhosts := xdstest.ExtractVirtualHosts(rc)
 			clusters := xdstest.ExtractClusters(cg.Clusters(proxy))

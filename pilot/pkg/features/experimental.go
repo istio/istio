@@ -193,7 +193,7 @@ var (
 
 	SidecarMergeStrategy = env.Register("PILOT_SIDECAR_MERGE_STRATEGY", "Disabled",
 		"Set to Inherit to let a Sidecar inherit each top-level field it omits from the namespace default, then the mesh default. "+
-			"Fields that are set replace the inherited value entirely. Disabled selects a single Sidecar.").Get()
+			"InheritAndMergeCatchAllEgress also combines hosts from catch-all egress listeners. Disabled selects a single Sidecar.").Get()
 
 	EnableSidecarServiceInboundListenerMerge = env.Register(
 		"PILOT_ALLOW_SIDECAR_SERVICE_INBOUND_LISTENER_MERGE",
@@ -263,5 +263,9 @@ var (
 
 // SidecarInheritEnabled preserves single-resource selection for unknown strategies.
 func SidecarInheritEnabled() bool {
-	return SidecarMergeStrategy == "Inherit"
+	return SidecarMergeStrategy == "Inherit" || SidecarMergeCatchAllEgressEnabled()
+}
+
+func SidecarMergeCatchAllEgressEnabled() bool {
+	return SidecarMergeStrategy == "InheritAndMergeCatchAllEgress"
 }
