@@ -83,13 +83,15 @@ func (a *SecretAnalyzer) Analyze(ctx analysis.Context) {
 			if cn == "" {
 				continue
 			}
+			// builtin:// refers to the workload's own mTLS certificate, not a Secret.
+			if strings.HasPrefix(cn, credentials.BuiltinGatewaySecretTypeURI) {
+				continue
+			}
 
 			var secret *resource.Instance
-			gatewayNamespace := gwNs
 			if strings.HasPrefix(cn, credentials.KubernetesGatewaySecretType+"://") {
 				// Gateway API credential names carry the Secret namespace, so the selected Pod namespace does not apply.
 				if sr, err := credentials.ParseResourceName(cn, "", "", ""); err == nil {
-					gatewayNamespace = r.Metadata.FullName.Namespace
 					secret = ctx.Find(gvk.Secret, resource.NewFullName(resource.Namespace(sr.Namespace), resource.LocalName(sr.Name)))
 				}
 			} else {
@@ -106,7 +108,7 @@ func (a *SecretAnalyzer) Analyze(ctx analysis.Context) {
 				continue
 			}
 			if !isValidSecret(secret) {
-				m := msg.NewInvalidGatewayCredential(r, r.Metadata.FullName.Name.String(), gatewayNamespace.String())
+				m := msg.NewInvalidGatewayCredential(r, r.Metadata.FullName.Name.String(), r.Metadata.FullName.Namespace.String())
 
 				if line, ok := util.ErrorLine(r, fmt.Sprintf(util.CredentialName, i)); ok {
 					m.Line = line

@@ -233,6 +233,7 @@ var testGrid = []testCase{
 			{msg.ReferencedResourceNotFound, "Gateway k8sgw-wrong-uri-namespace"},
 			{msg.ReferencedResourceNotFound, "Gateway k8sgw-malformed-uri"},
 			{msg.InvalidGatewayCredential, "Gateway gateway-ns/k8sgw-invalid-uri"},
+			{msg.InvalidGatewayCredential, "Gateway gateway-ns/plaingw-invalid-secret"},
 		},
 	},
 	{
@@ -1345,11 +1346,11 @@ func TestAnalyzersHaveDescription(t *testing.T) {
 	}
 }
 
-// A kubernetes-gateway:// credential should report the Gateway's own namespace, not the selected Pod or Secret namespace.
-func TestGatewaySecretURIGatewayNamespace(t *testing.T) {
+// Invalid credentials should report the Gateway's own namespace, not the selected Pod or Secret namespace.
+func TestGatewaySecretGatewayNamespace(t *testing.T) {
 	g := NewWithT(t)
 	tc := testCase{
-		name:       "gatewaySecretURIGatewayNamespace",
+		name:       "gatewaySecretGatewayNamespace",
 		inputFiles: []string{"testdata/gateway-secrets.yaml"},
 		analyzer:   &gateway.SecretAnalyzer{},
 	}
@@ -1358,17 +1359,25 @@ func TestGatewaySecretURIGatewayNamespace(t *testing.T) {
 	result, err := runAnalyzer(sa)
 	g.Expect(err).ToNot(HaveOccurred())
 
-	found := false
+	expected := map[string]bool{
+		"Gateway k8sgw-invalid-uri in namespace gateway-ns":      false,
+		"Gateway plaingw-invalid-secret in namespace gateway-ns": false,
+	}
 	for _, m := range result.Messages {
 		if m.Type != msg.InvalidGatewayCredential {
 			continue
 		}
-		found = true
-		g.Expect(m.String()).To(ContainSubstring("Gateway k8sgw-invalid-uri in namespace gateway-ns"))
-		g.Expect(m.String()).ToNot(ContainSubstring("istio-system"))
-		g.Expect(m.String()).ToNot(ContainSubstring("secret-ns"))
+		for substring := range expected {
+			if strings.Contains(m.String(), substring) {
+				expected[substring] = true
+				g.Expect(m.String()).ToNot(ContainSubstring("istio-system"))
+				g.Expect(m.String()).ToNot(ContainSubstring("secret-ns"))
+			}
+		}
 	}
-	g.Expect(found).To(BeTrue())
+	for substring, found := range expected {
+		g.Expect(found).To(BeTrue(), "expected message containing %q", substring)
+	}
 }
 
 func setupAnalyzerForCase(tc testCase, cr local.CollectionReporterFn) (*local.IstiodAnalyzer, error) {
