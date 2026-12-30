@@ -1264,3 +1264,114 @@ func (s *ambientTestServer) rotateRemoteCluster(
 	<-oldStop
 	return cc.remotes()[0]
 }
+
+func TestMulticlusterAmbientIndex_NoDuplicateCanonicalServices(t *testing.T) {
+	test.SetForTest(t, &features.EnableAmbientMultiNetwork, true)
+	s := newAmbientTestServer(t, testC, testNW, "")
+	s.AddSecret("s1", "remote-cluster")
+	cc := s.newClusterClients(t, test.NewStop(t))
+
+	const (
+		remoteNetwork = "remote-network"
+		squatterNS    = "squatter"
+		genuineNS     = "genuine"
+		svcName       = "app"
+	)
+	hostname := fmt.Sprintf("%s.%s.svc.%s", svcName, genuineNS, s.DomainSuffix)
+	squatterKey := fmt.Sprintf("%s/%s", squatterNS, hostname)
+	genuineKey := fmt.Sprintf("%s/%s", genuineNS, hostname)
+
+	remoteClient := cc.waitForRemotes(t, 1)[0]
+	localClient := cc.local
+
+	localClient.ns.Create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: squatterNS}})
+	remoteClient.ns.Create(&corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   systemNS,
+			Labels: map[string]string{label.TopologyNetwork.Name: remoteNetwork},
+		},
+	})
+	remoteClient.ns.Create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: genuineNS}})
+
+	assertCanonicalState := func(wantSquatterCanonical bool, wantGenuineExists bool) {
+		t.Helper()
+		retry.UntilSuccessOrFail(t, func() error {
+			sq := s.lookupService(squatterKey)
+			if sq == nil {
+				return fmt.Errorf("squatter service %s not found", squatterKey)
+			}
+			if sq.Service.Canonical != wantSquatterCanonical {
+				return fmt.Errorf("squatter Service.Canonical = %v, want %v", sq.Service.Canonical, wantSquatterCanonical)
+			}
+			if got := sq.AsAddress.Address.GetService().GetCanonical(); got != wantSquatterCanonical {
+				return fmt.Errorf("squatter precomputed AsAddress Canonical = %v, want %v", got, wantSquatterCanonical)
+			}
+
+			gen := s.lookupService(genuineKey)
+			if wantGenuineExists {
+				if gen == nil {
+					return fmt.Errorf("genuine service %s not found", genuineKey)
+				}
+				if !gen.Service.Canonical {
+					return fmt.Errorf("genuine Service.Canonical = false, want true")
+				}
+				if got := gen.AsAddress.Address.GetService().GetCanonical(); !got {
+					return fmt.Errorf("genuine precomputed AsAddress Canonical = false, want true")
+				}
+			} else if gen != nil {
+				return fmt.Errorf("expected genuine service %s to be deleted", genuineKey)
+			}
+
+			// Verify at most one canonical service exists for this hostname in the full index.
+			canonicalNames := []string{}
+			for _, addr := range s.All() {
+				svc := addr.Address.GetService()
+				if svc != nil && svc.Hostname == hostname && svc.Canonical {
+					canonicalNames = append(canonicalNames, fmt.Sprintf("%s/%s", svc.Namespace, svc.Hostname))
+				}
+			}
+			wantCanonical := squatterKey
+			if wantGenuineExists {
+				wantCanonical = genuineKey
+			}
+			if len(canonicalNames) != 1 || canonicalNames[0] != wantCanonical {
+				return fmt.Errorf("canonical services for %s = %v, want [%s]", hostname, canonicalNames, wantCanonical)
+			}
+			return nil
+		}, retry.Timeout(5*time.Second))
+	}
+
+	// Step 1: Local cluster has a ServiceEntry in "squatter" claiming app.genuine.svc.<domain>.
+	// With no remote K8s Service yet, the ServiceEntry is canonical.
+	s.addServiceEntryForClient(t, hostname, []string{"240.240.0.1"}, svcName, squatterNS, nil, []string{"10.0.0.50"}, localClient.se)
+	assertCanonicalState(true, false)
+
+	// Step 2: Remote cluster adds a global K8s Service in "genuine" with the same hostname.
+	// Only the genuine K8s Service must be canonical; the local squatter ServiceEntry must lose canonical status.
+	remoteClient.sc.CreateOrUpdate(generateService(
+		svcName,
+		genuineNS,
+		map[string]string{"istio.io/global": "true"},
+		map[string]string{},
+		[]int32{80},
+		map[string]string{"app": "genuine"},
+		"127.1.0.10",
+	))
+	assertCanonicalState(false, true)
+
+	// Step 3: Deleting the remote K8s Service restores canonical status to the local ServiceEntry.
+	remoteClient.sc.Delete(svcName, genuineNS)
+	assertCanonicalState(true, false)
+
+	// Step 4: Re-adding the remote K8s Service demotes the local ServiceEntry again.
+	remoteClient.sc.CreateOrUpdate(generateService(
+		svcName,
+		genuineNS,
+		map[string]string{"istio.io/global": "true"},
+		map[string]string{},
+		[]int32{80},
+		map[string]string{"app": "genuine"},
+		"127.1.0.10",
+	))
+	assertCanonicalState(false, true)
+}

@@ -86,18 +86,49 @@ func (a Builder) ServicesCollection(
 	return WorkloadServices
 }
 
+// isBetterServiceInfo reports whether a has higher precedence than b:
+// a is older than b and b is not a Kubernetes Service. Equal creation times
+// tie-break by resource name for determinism.
+func isBetterServiceInfo(a, b *model.ServiceInfo) bool {
+	if b.Source.Kind == kind.Service {
+		return false
+	}
+	if a.CreationTime.Equal(b.CreationTime) {
+		return a.ResourceName() < b.ResourceName()
+	}
+	return a.CreationTime.Before(b.CreationTime)
+}
+
+// markCanonicalService selects the single canonical service among services sharing a hostname
+// and returns services with Canonical updated where needed without mutating inputs.
+// A Kubernetes Service always wins; otherwise the oldest non-namespace-scoped ServiceEntry wins.
+func markCanonicalService(serviceInfos []*model.ServiceInfo) []*model.ServiceInfo {
+	var canonical *model.ServiceInfo
+	for _, si := range serviceInfos {
+		switch {
+		case si.Source.Kind == kind.Service:
+			canonical = si
+		case si.Service.GetVisibility() == workloadapi.Service_NAMESPACE:
+			continue
+		default:
+			if canonical == nil || isBetterServiceInfo(si, canonical) {
+				canonical = si
+			}
+		}
+	}
+
+	res := make([]*model.ServiceInfo, len(serviceInfos))
+	for i, si := range serviceInfos {
+		res[i] = withCanonical(si, canonical != nil && si == canonical)
+	}
+	return res
+}
+
 // selectWorkloadServices resolves the set of services sharing a hostname down to one winner per
 // namespace and marks the single canonical service.
 func selectWorkloadServices(typedServiceInfos []*TypedServiceInfo) []*model.ServiceInfo {
 	bestByNamespace := make(map[string]*model.ServiceInfo)
 
-	// check if a is a better ServiceInfo than b
-	// better meaning both:
-	//     a is older than b
-	//     b is not a Kubernetes Service
-	isBetter := func(a, b *model.ServiceInfo) bool {
-		return a.CreationTime.Before(b.CreationTime) && b.Source.Kind != kind.Service
-	}
 	// Pick the winner for each namespace: a Kubernetes Service always wins, else the oldest.
 	for _, tsi := range typedServiceInfos {
 		tsiNamespace := tsi.GetNamespace()
@@ -106,31 +137,12 @@ func selectWorkloadServices(typedServiceInfos []*TypedServiceInfo) []*model.Serv
 			continue
 		}
 		currentBest, found := bestByNamespace[tsiNamespace]
-		if !found || isBetter(tsi.ServiceInfo, currentBest) {
+		if !found || isBetterServiceInfo(tsi.ServiceInfo, currentBest) {
 			bestByNamespace[tsiNamespace] = tsi.ServiceInfo
 		}
 	}
 
-	// select and mark Canonical from bestByNamespace
-	var canonical *model.ServiceInfo
-	for ns := range bestByNamespace {
-		si := bestByNamespace[ns]
-		switch {
-		case si.Source.Kind == kind.Service:
-			canonical = si
-		case si.Service.GetVisibility() == workloadapi.Service_NAMESPACE:
-			continue
-		default:
-			if canonical == nil || isBetter(si, canonical) {
-				canonical = si
-			}
-		}
-	}
-	if canonical != nil {
-		bestByNamespace[canonical.GetNamespace()] = setCanonical(canonical)
-	}
-
-	return maps.Values(bestByNamespace)
+	return markCanonicalService(maps.Values(bestByNamespace))
 }
 
 func GlobalNestedWorkloadServicesCollection(
@@ -733,16 +745,23 @@ func precomputeService(w *model.ServiceInfo) *model.ServiceInfo {
 	return w
 }
 
-// setCanonical sets the canonical field in a WDS service without mangling the ServiceInfo.
-// It copies the ServiceInfo and clones the Service proto before modifying and precomputing the result.
-func setCanonical(se *model.ServiceInfo) *model.ServiceInfo {
-	if se.Service.Canonical {
+// withCanonical updates the canonical field in a WDS service without mangling the ServiceInfo.
+// It returns se unchanged when Canonical already matches the desired value; otherwise it copies
+// the ServiceInfo, clones the Service proto, updates Canonical, and precomputes the result.
+func withCanonical(se *model.ServiceInfo, canonical bool) *model.ServiceInfo {
+	if se.Service.Canonical == canonical {
 		return se
 	}
 	result := *se
 	result.Service = protomarshal.ShallowClone(se.Service)
-	result.Service.Canonical = true
+	result.Service.Canonical = canonical
 	return precomputeService(&result)
+}
+
+// setCanonical sets the canonical field in a WDS service without mangling the ServiceInfo.
+// It copies the ServiceInfo and clones the Service proto before modifying and precomputing the result.
+func setCanonical(se *model.ServiceInfo) *model.ServiceInfo {
+	return withCanonical(se, true)
 }
 
 // ingressUseWaypointFromLabels returns whether the ingress-use-waypoint label is
