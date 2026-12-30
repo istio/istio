@@ -608,7 +608,7 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 			DNSDomain:       node.DNSDomain,
 			DNSCapture:      bool(node.Metadata.DNSCapture),
 			DNSAutoAllocate: bool(node.Metadata.DNSAutoAllocate),
-			AllowAny:        util.IsAllowAnyOutbound(node) || util.IsAllowAnyDynamicDNSOutbound(node),
+			CatchAllCluster: catchAllCluster(node),
 			ListenerPort:    listenerPort,
 			Services:        services,
 			VirtualServices: virtualServices,
@@ -1013,6 +1013,23 @@ func getUniqueAndSharedDNSDomain(fqdnHostname, proxyDomain string) (partsUnique 
 	return partsUnique, partsShared
 }
 
+// catchAllCluster returns the cluster that receives HTTP traffic to unknown destinations.
+func catchAllCluster(node *model.Proxy) string {
+	switch {
+	case util.IsAllowAnyDynamicDNSOutbound(node):
+		return util.AllowAnyDynamicDNSCluster
+	case util.IsAllowAnyOutbound(node):
+		if egressProxy := node.SidecarScope.OutboundTrafficPolicy.EgressProxy; egressProxy != nil {
+			// user has provided an explicit destination for all the unknown traffic.
+			// build a cluster out of this destination
+			return istio_route.GetDestinationCluster(egressProxy, nil, 0)
+		}
+		return util.PassthroughCluster
+	default:
+		return util.BlackHoleCluster
+	}
+}
+
 func buildCatchAllVirtualHost(node *model.Proxy, includeRequestAttemptCount bool, appendXForwardedHost bool) *route.VirtualHost {
 	if util.IsAllowAnyDynamicDNSOutbound(node) {
 		notimeout := durationpb.New(0)
@@ -1040,19 +1057,9 @@ func buildCatchAllVirtualHost(node *model.Proxy, includeRequestAttemptCount bool
 	}
 
 	if util.IsAllowAnyOutbound(node) {
-		egressCluster := util.PassthroughCluster
 		notimeout := durationpb.New(0)
-
-		// no need to check for nil value as the previous if check has checked
-		if node.SidecarScope.OutboundTrafficPolicy.EgressProxy != nil {
-			// user has provided an explicit destination for all the unknown traffic.
-			// build a cluster out of this destination
-			egressCluster = istio_route.GetDestinationCluster(node.SidecarScope.OutboundTrafficPolicy.EgressProxy,
-				nil, 0)
-		}
-
 		routeAction := &route.RouteAction{
-			ClusterSpecifier: &route.RouteAction_Cluster{Cluster: egressCluster},
+			ClusterSpecifier: &route.RouteAction_Cluster{Cluster: catchAllCluster(node)},
 			// Disable timeout instead of assuming some defaults.
 			Timeout: notimeout,
 			// Use deprecated value for now as the replacement MaxStreamDuration has some regressions.

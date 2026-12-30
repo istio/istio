@@ -28,6 +28,7 @@ import (
 	cookiev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/cookie/v3"
 	headerv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/stateful_session/header/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/type/http/v3"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +41,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/core/route/retry"
 	"istio.io/istio/pilot/pkg/networking/telemetry"
+	"istio.io/istio/pilot/pkg/networking/util"
 	authzbuilder "istio.io/istio/pilot/pkg/security/authz/builder"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pilot/pkg/util/protoconv"
@@ -3172,4 +3174,118 @@ spec:
 			})
 		}
 	}
+}
+
+// TestSidecarRouteCacheEgressProxy verifies that workloads with the same imports but different outbound
+// traffic policies do not share cached routes.
+func TestSidecarRouteCacheEgressProxy(t *testing.T) {
+	const egressProxyFmt = `
+  outboundTrafficPolicy:
+    mode: ALLOW_ANY
+    egressProxy:
+      host: %s
+      port:
+        number: 8080`
+	sidecarFunc := func(name, spec string) string {
+		return fmt.Sprintf(`---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: %s
+  namespace: reviews
+spec:%s
+`, name, spec)
+	}
+	selectorFunc := func(app string) string {
+		return fmt.Sprintf(`
+  workloadSelector:
+    labels:
+      app: %s`, app)
+	}
+	sidecars := sidecarFunc("app-proxy", selectorFunc("app-proxy")+fmt.Sprintf(egressProxyFmt, "app.example.com")) +
+		sidecarFunc("shared-proxy", selectorFunc("shared-proxy")+fmt.Sprintf(egressProxyFmt, "shared.example.com")) +
+		sidecarFunc("shared-proxy-2", selectorFunc("shared-proxy-2")+fmt.Sprintf(egressProxyFmt, "shared.example.com")) +
+		sidecarFunc("passthrough", selectorFunc("passthrough")+`
+  outboundTrafficPolicy:
+    mode: ALLOW_ANY`)
+
+	cg := NewConfigGenTest(t, TestOptions{
+		Services: []*model.Service{
+			buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "app", 8080),
+			buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 8080),
+		},
+		ConfigString: sidecars,
+	})
+	cg.ConfigGen.Cache = model.NewXdsCache()
+	req := &model.PushRequest{Push: cg.PushContext(), Start: time.Now()}
+	catchAllFunc := func(app string) string {
+		proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": app}})
+		resources, _ := cg.ConfigGen.BuildHTTPRoutes(proxy, req, []string{"8080"})
+		require.Len(t, resources, 1)
+		rc := &route.RouteConfiguration{}
+		require.NoError(t, resources[0].Resource.UnmarshalTo(rc))
+		for _, vh := range rc.VirtualHosts {
+			if vh.Name == util.Passthrough {
+				return vh.Routes[0].GetRoute().GetCluster()
+			}
+		}
+		return ""
+	}
+	require.Equal(t, "outbound|8080||app.example.com", catchAllFunc("app-proxy"))
+	require.Equal(t, "outbound|8080||shared.example.com", catchAllFunc("shared-proxy"))
+	require.Equal(t, util.PassthroughCluster, catchAllFunc("passthrough"))
+	require.Len(t, cg.ConfigGen.Cache.Keys(model.RDSType), 3)
+
+	// Workloads with the same effective policy still share an entry.
+	require.Equal(t, "outbound|8080||shared.example.com", catchAllFunc("shared-proxy-2"))
+	require.Len(t, cg.ConfigGen.Cache.Keys(model.RDSType), 3)
+}
+
+// TestSidecarRouteCacheEgressProxyUpdate verifies that changing only the egress proxy of a Sidecar does not
+// leave the workload with the previously cached route. Cached routes do not depend on the Sidecar, so the
+// update does not evict them.
+func TestSidecarRouteCacheEgressProxyUpdate(t *testing.T) {
+	cache := model.NewXdsCache()
+	catchAllFunc := func(egressHost string) string {
+		cg := NewConfigGenTest(t, TestOptions{
+			Services: []*model.Service{
+				buildHTTPService("old.example.com", visibility.Public, "10.0.0.1", "old", 8080),
+				buildHTTPService("new.example.com", visibility.Public, "10.0.0.2", "new", 8080),
+			},
+			ConfigString: fmt.Sprintf(`
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: default
+  namespace: reviews
+spec:
+  outboundTrafficPolicy:
+    mode: ALLOW_ANY
+    egressProxy:
+      host: %s
+      port:
+        number: 8080
+`, egressHost),
+		})
+		cg.ConfigGen.Cache = cache
+		proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews"})
+		req := &model.PushRequest{Push: cg.PushContext(), Start: time.Now()}
+		resources, _ := cg.ConfigGen.BuildHTTPRoutes(proxy, req, []string{"8080"})
+		require.Len(t, resources, 1)
+		rc := &route.RouteConfiguration{}
+		require.NoError(t, resources[0].Resource.UnmarshalTo(rc))
+		for _, vh := range rc.VirtualHosts {
+			if vh.Name == util.Passthrough {
+				return vh.Routes[0].GetRoute().GetCluster()
+			}
+		}
+		return ""
+	}
+
+	require.Equal(t, "outbound|8080||old.example.com", catchAllFunc("old.example.com"))
+	require.Len(t, cache.Keys(model.RDSType), 1)
+
+	// Invalidate the cache the same way a push for the Sidecar update does.
+	cache.Clear(sets.New(model.ConfigKey{Kind: kind.Sidecar, Name: "default", Namespace: "reviews"}))
+	require.Equal(t, "outbound|8080||new.example.com", catchAllFunc("new.example.com"))
 }

@@ -46,8 +46,9 @@ type Cache struct {
 	// This allows resolving ServiceEntries, which is especially useful for distinguishing TCP traffic
 	// This depends on DNSCapture.
 	DNSAutoAllocate bool
-	// AllowAny indicates if the proxy should allow all outbound traffic or only known registries
-	AllowAny bool
+	// CatchAllCluster is the cluster that receives traffic to unknown destinations. It reflects the proxy's
+	// outbound traffic policy, including any egress proxy.
+	CatchAllCluster string
 
 	ListenerPort int
 	Services     []*model.Service
@@ -146,7 +147,7 @@ func (r *Cache) Key() any {
 	h.Write(Separator)
 	h.WriteString(strconv.FormatBool(r.DNSAutoAllocate))
 	h.Write(Separator)
-	h.WriteString(strconv.FormatBool(r.AllowAny))
+	h.WriteString(r.CatchAllCluster)
 	h.Write(Separator)
 
 	for _, svc := range r.Services {
