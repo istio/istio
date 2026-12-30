@@ -15,7 +15,6 @@
 package gateway
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +34,7 @@ import (
 	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/ptr"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -57,7 +57,9 @@ func TestBackendPolicyEqualsIncludesTargetAndHost(t *testing.T) {
 		TLS:          &networking.ClientTLSSettings{Mode: networking.ClientTLSSettings_SIMPLE, Sni: "api.example.com"},
 		CreationTime: time.Unix(1, 0),
 	}
-	assert.Equal(t, base.Equals(base), true)
+	if !base.Equals(base) {
+		t.Fatal("a BackendPolicy must equal itself")
+	}
 
 	targetChanged := base
 	targetChanged.Target = TypedNamespacedName{
