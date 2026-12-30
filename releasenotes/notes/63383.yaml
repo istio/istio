@@ -7,7 +7,9 @@ issue:
 
 releaseNotes:
   - |
-    **Added** experimental support for combining workload, namespace and mesh
-    `Sidecar` settings. Workloads can inherit shared settings and add their own
-    service imports. To enable this feature, set `PILOT_SIDECAR_MERGE_STRATEGY=Merge`
-    on istiod. By default, Istio continues to select a single `Sidecar`.
+    **Added** experimental support for inheriting `Sidecar` settings. A workload `Sidecar` inherits each
+    top-level field that it omits from the namespace default, then from the mesh default. A field that is
+    set replaces the inherited value entirely, including the complete `ingress` or `egress` listener list.
+    A workload that sets `egress` and inherits an `outboundTrafficPolicy` with an egress proxy must import
+    the proxy's host itself. To enable this feature, set `PILOT_SIDECAR_MERGE_STRATEGY=Inherit` on istiod.
+    By default, Istio continues to select a single `Sidecar`.

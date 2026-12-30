@@ -192,7 +192,8 @@ var (
 			"If false, it assumes that only one instance of istiod is running and skips leader election.").Get()
 
 	SidecarMergeStrategy = env.Register("PILOT_SIDECAR_MERGE_STRATEGY", "Disabled",
-		"Set to Merge to combine matching workload, namespace and mesh Sidecars. Disabled selects a single Sidecar.").Get()
+		"Set to Inherit to let a Sidecar inherit each top-level field it omits from the namespace default, then the mesh default. "+
+			"Fields that are set replace the inherited value entirely. Disabled selects a single Sidecar.").Get()
 
 	EnableSidecarServiceInboundListenerMerge = env.Register(
 		"PILOT_ALLOW_SIDECAR_SERVICE_INBOUND_LISTENER_MERGE",
@@ -260,7 +261,7 @@ var (
 	).Get()
 )
 
-// SidecarMergeEnabled preserves single-resource selection for unknown strategies.
-func SidecarMergeEnabled() bool {
-	return SidecarMergeStrategy == "Merge"
+// SidecarInheritEnabled preserves single-resource selection for unknown strategies.
+func SidecarInheritEnabled() bool {
+	return SidecarMergeStrategy == "Inherit"
 }

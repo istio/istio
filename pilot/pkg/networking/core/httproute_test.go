@@ -3036,34 +3036,18 @@ spec:
 }
 
 func TestMergedSidecarRoutes(t *testing.T) {
-	test.SetForTest(t, &features.SidecarMergeStrategy, "Merge")
-	opts := TestOptions{
-		Services: []*model.Service{
-			buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "reviews", 80),
-			buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 80),
-			buildHTTPService("payments.example.com", visibility.Public, "10.0.0.3", "payments", 80),
-			buildHTTPService("blocked.example.com", visibility.Public, "10.0.0.5", "payments", 80),
-			buildHTTPService("other.example.com", visibility.Public, "10.0.0.4", "other", 80),
-		},
+	test.SetForTest(t, &features.SidecarMergeStrategy, "Inherit")
+	services := []*model.Service{
+		buildHTTPService("app.example.com", visibility.Public, "10.0.0.1", "app", 8080),
+		buildHTTPService("shared.example.com", visibility.Public, "10.0.0.2", "shared", 8080),
+	}
+	for _, svc := range services {
+		// DNS clusters are omitted without endpoints, so use EDS.
+		svc.Resolution = model.ClientSideLB
+	}
+	cg := NewConfigGenTest(t, TestOptions{
+		Services: services,
 		ConfigString: `
-apiVersion: networking.istio.io/v1
-kind: Sidecar
-metadata:
-  name: mesh
-  namespace: istio-system
-spec:
-  egress:
-    - hosts:
-        - "./*"
-        - "~payments/blocked.example.com"
-  outboundTrafficPolicy:
-    mode: ALLOW_ANY
-    egressProxy:
-      host: mesh-proxy.istio-system.svc.cluster.local
-      subset: v1
-      port:
-        number: 8080
----
 apiVersion: networking.istio.io/v1
 kind: Sidecar
 metadata:
@@ -3071,68 +3055,63 @@ metadata:
   namespace: reviews
 spec:
   egress:
-    - hosts:
+    - port:
+        number: 8080
+        protocol: HTTP
+        name: http
+      hosts:
         - "shared/*"
-  outboundTrafficPolicy:
-    mode: REGISTRY_ONLY
 ---
 apiVersion: networking.istio.io/v1
 kind: Sidecar
 metadata:
-  name: workload
+  name: override
   namespace: reviews
 spec:
   workloadSelector:
     labels:
-      app: reviews
+      app: override
   egress:
     - hosts:
-        - "payments/payments.example.com"
-        - "payments/blocked.example.com"
-  outboundTrafficPolicy:
-    mode: ALLOW_ANY
-{{if .}}    egressProxy:
-      host: workload-proxy.reviews.svc.cluster.local
-      port:
-        number: 9090
-{{end}}`,
-	}
+        - "app/*"
+---
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: inherit
+  namespace: reviews
+spec:
+  workloadSelector:
+    labels:
+      app: inherit
+  inboundConnectionPool:
+    tcp:
+      maxConnections: 20
+`,
+	})
 	for _, tt := range []struct {
-		name        string
-		override    bool
-		wantCluster string
+		app  string
+		want string
 	}{
-		{"explicit workload proxy", true, "outbound|9090||workload-proxy.reviews.svc.cluster.local"},
-		{"inherit mesh proxy across registry only namespace", false, "outbound|8080|v1|mesh-proxy.istio-system.svc.cluster.local"},
+		// The namespace's explicit 8080 listener must not hide the workload's own catch-all imports.
+		{"override", "app.example.com"},
+		{"inherit", "shared.example.com"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			opts.ConfigTemplateInput = tt.override
-			cg := NewConfigGenTest(t, opts)
-			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": "reviews"}})
-			vo := xdstest.ExtractListener(model.VirtualOutboundListenerName, cg.Listeners(proxy))
-			chain := xdstest.ExtractFilterChain(model.VirtualOutboundCatchAllTCPFilterChainName, vo)
-			require.Equal(t, tt.wantCluster, xdstest.ExtractTCPProxy(t, chain).GetCluster())
-
-			var httpCluster string
-			routes := sets.New[string]()
-			for _, rc := range cg.Routes(proxy) {
-				if rc.Name == "80" {
-					xdstest.ValidateRouteConfiguration(t, rc)
-					for _, vh := range rc.VirtualHosts {
-						routes.Insert(vh.Name)
-						if len(vh.Domains) == 1 && vh.Domains[0] == "*" {
-							httpCluster = vh.Routes[0].GetRoute().GetCluster()
-						}
-					}
+		t.Run(tt.app, func(t *testing.T) {
+			proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": tt.app}})
+			rc := xdstest.ExtractRouteConfigurations(cg.Routes(proxy))["8080"]
+			require.NotNil(t, rc)
+			vhosts := xdstest.ExtractVirtualHosts(rc)
+			clusters := xdstest.ExtractClusters(cg.Clusters(proxy))
+			for _, hostname := range []string{"app.example.com", "shared.example.com"} {
+				clusterName := "outbound|8080||" + hostname
+				if hostname == tt.want {
+					require.Equal(t, []string{clusterName}, vhosts[hostname])
+					require.Contains(t, clusters, clusterName)
+				} else {
+					require.NotContains(t, vhosts, hostname)
+					require.NotContains(t, clusters, clusterName)
 				}
-			}
-			require.Equal(t, tt.wantCluster, httpCluster)
-			// The mesh "./*" resolves in reviews, and its exclusion wins over the workload import.
-			for _, name := range []string{"app", "shared", "payments", "other", "blocked"} {
-				want := name != "other" && name != "blocked"
-				hostname := name + ".example.com"
-				require.Equal(t, want, routes.Contains(hostname+":80"), hostname)
-				require.Equal(t, want, proxy.SidecarScope.GetService(host.Name(hostname)) != nil, hostname)
 			}
 		})
 	}

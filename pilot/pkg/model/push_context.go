@@ -1217,10 +1217,26 @@ func (ps *PushContext) doGetSidecarScope(proxy *Proxy, workloadLabels labels.Ins
 	case SidecarProxy:
 		if hasSidecar {
 			for _, wrapper := range sidecars {
-				// Workload selectors precede namespace defaults. An empty selector matches all workloads.
-				if wrapper.workloadSelector.SubsetOf(workloadLabels) {
+				if wrapper.Sidecar != nil {
+					sidecar := wrapper.Sidecar
+					// if there is no workload selector, the config applies to all workloads
+					// if there is a workload selector, check for matching workload labels
+					if sidecar.GetWorkloadSelector() != nil {
+						workloadSelector := labels.Instance(sidecar.GetWorkloadSelector().GetLabels())
+						// exclude workload selector that not match
+						if !workloadSelector.SubsetOf(workloadLabels) {
+							continue
+						}
+					}
+
+					// it is guaranteed sidecars with selectors are put in front
+					// and the sidecars are sorted by creation timestamp,
+					// return exact/wildcard matching one directly
 					return wrapper
 				}
+
+				// this happens at last, it is the default sidecar scope
+				return wrapper
 			}
 		}
 		ps.sidecarIndex.derivedSidecarMutex.Lock()
@@ -2015,9 +2031,13 @@ func (ps *PushContext) initDefaultExportMaps() {
 // scope.
 func (ps *PushContext) initSidecarScopes(env *Environment) {
 	sidecarConfigs := orderSidecarConfigs(env.List(gvk.Sidecar, NamespaceAll))
+	// The oldest selectorless Sidecar in each namespace is its default.
 	defaults := make(map[string]*config.Config)
 	for i := range sidecarConfigs {
-		if sidecarConfigs[i].Spec.(*networking.Sidecar).WorkloadSelector == nil {
+		if sidecarConfigs[i].Spec.(*networking.Sidecar).WorkloadSelector != nil {
+			continue
+		}
+		if _, found := defaults[sidecarConfigs[i].Namespace]; !found {
 			defaults[sidecarConfigs[i].Namespace] = &sidecarConfigs[i]
 		}
 	}
@@ -2047,14 +2067,34 @@ func orderSidecarConfigs(rawSidecarConfigs []config.Config) []config.Config {
 			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
 		}
 	}
-	// Only the first selectorless Sidecar in each namespace can win.
-	seenDefault := sets.New[string]()
 	for _, sidecarConfig := range rawSidecarConfigs {
-		if sidecarConfig.Spec.(*networking.Sidecar).WorkloadSelector == nil && !seenDefault.InsertContains(sidecarConfig.Namespace) {
+		sidecar := sidecarConfig.Spec.(*networking.Sidecar)
+		// sidecars without selector placed behind
+		if sidecar.WorkloadSelector == nil {
 			sidecarConfigs = append(sidecarConfigs, sidecarConfig)
 		}
 	}
 	return sidecarConfigs
+}
+
+// defaultSidecarConfig returns the selectorless Sidecar that applies to a namespace, or nil if there is none.
+// The configs must all be from that namespace and ordered by orderSidecarConfigs.
+func defaultSidecarConfig(ordered []config.Config) *config.Config {
+	for i := range ordered {
+		if ordered[i].Spec.(*networking.Sidecar).WorkloadSelector == nil {
+			return &ordered[i]
+		}
+	}
+	return nil
+}
+
+// sidecarConfigChanged reports whether a namespace's default Sidecar was added, removed, replaced or updated.
+func sidecarConfigChanged(prev, cur *config.Config, changed sets.Set[types.NamespacedName]) bool {
+	if prev == nil || cur == nil {
+		return prev != cur
+	}
+	return prev.Name != cur.Name || changed.Contains(cur.NamespacedName()) ||
+		!proto.Equal(prev.Spec.(*networking.Sidecar), cur.Spec.(*networking.Sidecar))
 }
 
 func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *PushContext, changed sets.Set[types.NamespacedName]) {
@@ -2063,11 +2103,18 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 		changedNamespaces.Insert(ck.Namespace)
 	}
 
-	mergeEnabled := features.SidecarMergeEnabled()
-	// Every merged scope inherits from the root default, so a root namespace change invalidates all of them.
-	if mergeEnabled && changedNamespaces.Contains(ps.Mesh.RootNamespace) {
-		ps.initSidecarScopes(env)
-		return
+	inheritEnabled := features.SidecarInheritEnabled()
+	// Scopes in every namespace can inherit from the root default, so rebuild all of them if it changed. Check
+	// before converting any namespace, since conversion reads the root default. The loop below must reuse this
+	// listing: a second one could see a newer root default without rebuilding the scopes that inherit from it.
+	var rootSidecarConfigs []config.Config
+	if inheritEnabled && changedNamespaces.Contains(ps.Mesh.RootNamespace) {
+		rootSidecarConfigs = orderSidecarConfigs(env.List(gvk.Sidecar, ps.Mesh.RootNamespace))
+		root := defaultSidecarConfig(rootSidecarConfigs)
+		if sidecarConfigChanged(oldPushContext.sidecarIndex.meshRootSidecarConfig, root, changed) {
+			ps.initSidecarScopes(env)
+			return
+		}
 	}
 
 	if len(oldPushContext.sidecarIndex.sidecarsByNamespace) > 0 {
@@ -2077,8 +2124,13 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 
 	rootNSChanged := false
 	for ns := range changedNamespaces {
-		rawSidecarConfigs := env.List(gvk.Sidecar, ns)
-		if len(rawSidecarConfigs) == 0 {
+		var sidecarConfigs []config.Config
+		if inheritEnabled && ns == ps.Mesh.RootNamespace {
+			sidecarConfigs = rootSidecarConfigs
+		} else {
+			sidecarConfigs = orderSidecarConfigs(env.List(gvk.Sidecar, ns))
+		}
+		if len(sidecarConfigs) == 0 {
 			delete(ps.sidecarIndex.sidecarsByNamespace, ns)
 			if ns == ps.Mesh.RootNamespace && ps.sidecarIndex.meshRootSidecarConfig != nil {
 				ps.sidecarIndex.meshRootSidecarConfig = nil
@@ -2087,21 +2139,9 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 			continue
 		}
 
-		sidecarConfigs := orderSidecarConfigs(rawSidecarConfigs)
-		var nsDefault *config.Config
-		for i, sidecarConfig := range sidecarConfigs {
-			if sidecarConfig.Spec.(*networking.Sidecar).WorkloadSelector == nil {
-				nsDefault = &sidecarConfigs[i]
-				break
-			}
-		}
+		nsDefault := defaultSidecarConfig(sidecarConfigs)
 		if ns == ps.Mesh.RootNamespace {
-			oldRoot := oldPushContext.sidecarIndex.meshRootSidecarConfig
-			if (oldRoot == nil) != (nsDefault == nil) ||
-				(nsDefault != nil && (oldRoot.Name != nsDefault.Name || changed.Contains(nsDefault.NamespacedName()) ||
-					!proto.Equal(oldRoot.Spec.(*networking.Sidecar), nsDefault.Spec.(*networking.Sidecar)))) {
-				rootNSChanged = true
-			}
+			rootNSChanged = sidecarConfigChanged(oldPushContext.sidecarIndex.meshRootSidecarConfig, nsDefault, changed)
 			ps.sidecarIndex.meshRootSidecarConfig = nsDefault
 		}
 
@@ -2115,8 +2155,8 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 		var toConvert []config.Config
 		var toConvertIdx []int
 		for i, sidecarConfig := range sidecarConfigs {
-			// Merged scopes inherit from the namespace default, so none in a changed namespace can be reused.
-			if !mergeEnabled && !changed.Contains(sidecarConfig.NamespacedName()) {
+			// Scopes inherit from the namespace default, so none in a changed namespace can be reused.
+			if !inheritEnabled && !changed.Contains(sidecarConfig.NamespacedName()) {
 				// The store may already hold a newer spec whose event is still pending. Ordering above uses that
 				// spec, so a scope is reused only if it was built from the same spec.
 				if prev, ok := prevByName[sidecarConfig.Name]; ok && proto.Equal(prev.Sidecar, sidecarConfig.Spec.(*networking.Sidecar)) {
@@ -2183,7 +2223,9 @@ func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.C
 	taskItems := make(chan taskItem)
 	sidecarScopes := make([]*SidecarScope, len(sidecarConfigs))
 	for i := 0; i < features.ConvertSidecarScopeConcurrency; i++ {
-		wg.Go(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for {
 				item, ok := <-taskItems
 				if !ok {
@@ -2192,7 +2234,7 @@ func (ps *PushContext) concurrentConvertToSidecarScope(sidecarConfigs []config.C
 				sc := ps.scopeForSidecar(&item.cfg, defaults[item.cfg.Namespace])
 				sidecarScopes[item.idx] = sc
 			}
-		})
+		}()
 	}
 
 	// note: sidecarScopes order matters and needs to be kept in the same order as sidecarConfigs.
