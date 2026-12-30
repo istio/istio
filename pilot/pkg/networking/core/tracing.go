@@ -335,6 +335,16 @@ func datadogConfig(serviceName, hostname, cluster string) (*anypb.Any, error) {
 	return protoconv.MessageToAnyWithError(dc)
 }
 
+func supportsOTelParentSampling(proxy *model.Proxy) bool {
+	// ParseIstioVersion accepts numeric prefixes and treats unknown versions as latest.
+	// Only enable the field for full release versions, since earlier dev builds lack it.
+	v := proxy.IstioVersion
+	if v == nil || v.Major != 1 || v.Minor >= model.MaxIstioVersion.Minor || v.Patch >= model.MaxIstioVersion.Patch {
+		return false
+	}
+	return v.Minor >= 33 && proxy.GetIstioVersion() == v.String()
+}
+
 func otelConfig(serviceName string, otelProvider *meshconfig.MeshConfig_ExtensionProvider_OpenTelemetryTracingProvider,
 	pushCtx *model.PushContext, proxy *model.Proxy,
 ) (*anypb.Any, bool, error) {
@@ -352,7 +362,8 @@ func otelConfig(serviceName string, otelProvider *meshconfig.MeshConfig_Extensio
 
 	hasCustomSampler := false
 	oc := &tracingcfg.OpenTelemetryConfig{
-		ServiceName: serviceName,
+		ServiceName:                 serviceName,
+		HonorParentSamplingDecision: supportsOTelParentSampling(proxy),
 	}
 
 	if otelProvider.GetHttp() != nil {

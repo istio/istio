@@ -56,6 +56,61 @@ func TestConfigureTracingExhaustiveness(t *testing.T) {
 	model.AssertProvidersHandled(configureFromProviderConfigHandled)
 }
 
+func TestConfigureTracingOTelParentSampling(t *testing.T) {
+	oldLookup := clusterLookupFn
+	clusterLookupFn = func(*model.PushContext, string, int) (string, string, error) {
+		return "testhost", "testcluster", nil
+	}
+	t.Cleanup(func() { clusterLookupFn = oldLookup })
+
+	assert.Equal(t, false, supportsOTelParentSampling(&model.Proxy{}))
+	assert.Equal(t, false, supportsOTelParentSampling(&model.Proxy{IstioVersion: model.ParseIstioVersion("1.33.0")}))
+
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{"1.32.2", false},
+		{"1.33.0", true},
+		{"1.33.1", true},
+		{"1.34.0", true},
+		{"", false},
+		{"unknown", false},
+		{"1.33", false},
+		{"1.33bogus", false},
+		{"1.33.0-alpha.1", false},
+		{"1.33.0-dev", false},
+		{"1.33.0-custom", false},
+		{"release-1.33", false},
+		{"65535.65535.65535", false},
+		{"1.33.65535", false},
+		{"1.65535.0", false},
+		{"65536.65536.65536", false},
+	} {
+		for name, provider := range map[string]*meshconfig.MeshConfig_ExtensionProvider{
+			"grpc": fakeOpenTelemetryGrpc(),
+			"http": fakeOpenTelemetryHTTP(),
+		} {
+			t.Run(name+"/"+tc.version, func(t *testing.T) {
+				opts := fakeOptsOnlyOpenTelemetryGrpcTelemetryAPI()
+				opts.proxy.Metadata.IstioVersion = tc.version
+				opts.proxy.IstioVersion = model.ParseIstioVersion(tc.version)
+				cm := &hcm.HttpConnectionManager{}
+				spec := fakeTracingSpec(provider, 10, false, true, true)
+				configureTracingFromTelemetry(spec, opts.push, opts.proxy, cm, 0, nil)
+				cfg := &tracingcfg.OpenTelemetryConfig{}
+				if err := cm.GetTracing().GetProvider().GetTypedConfig().UnmarshalTo(cfg); err != nil {
+					t.Fatal(err)
+				}
+				assert.Equal(t, tc.want, cfg.HonorParentSamplingDecision)
+				assert.Equal(t, name == "http", cfg.HttpService != nil)
+				assert.Equal(t, name == "grpc", cfg.GrpcService != nil)
+				assert.Equal(t, 10.0, cm.Tracing.GetRandomSampling().GetValue())
+			})
+		}
+	}
+}
+
 func TestConfigureTracing(t *testing.T) {
 	clusterName := "testcluster"
 	authority := "testhost"
