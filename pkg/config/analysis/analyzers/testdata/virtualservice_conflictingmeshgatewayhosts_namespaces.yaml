@@ -1,0 +1,37 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: inherited
+  namespace: test1
+spec:
+  hosts: [example.org]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: local
+  namespace: test1
+spec:
+  hosts: [example.org]
+  exportTo:
+  - '.'
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: local
+  namespace: ns1
+spec:
+  hosts: [example.org]
+  exportTo:
+  - '.'
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: local
+  namespace: other
+spec:
+  hosts: [example.org]
+  exportTo:
+  - '.'
