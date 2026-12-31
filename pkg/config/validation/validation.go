@@ -22,7 +22,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -32,6 +31,7 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/lestrrat-go/jwx/jwk"
 	"google.golang.org/protobuf/types/known/durationpb"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	"istio.io/api/annotation"
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -57,6 +57,7 @@ import (
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/kube/apimirror"
 	"istio.io/istio/pkg/log"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/grpc"
 	netutil "istio.io/istio/pkg/util/net"
@@ -3538,9 +3539,11 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 			validateWorkloadSelector(spec.GetSelector()),
 			validatePolicyTargetReference(spec.GetTargetRef()),
 			validatePolicyTargetReferences(spec.GetTargetRefs()),
-			validateWasmPluginURL(spec.Url),
-			validateWasmPluginSHA(spec),
-			validateWasmPluginImagePullSecret(spec),
+			validateExtensionModuleURL(spec.Url),
+			validateExtensionSHA(spec.Sha256),
+			validateExtensionURLDigest(spec.Url, spec.Sha256),
+			validateWasmLocalSHA(spec.Url, spec.Sha256),
+			validateExtensionImagePullSecret(spec.ImagePullSecret),
 			validateWasmPluginName(spec),
 			validateWasmPluginVMConfig(spec.VmConfig),
 			validateWasmPluginMatch(spec.Match),
@@ -3548,52 +3551,35 @@ var ValidateWasmPlugin = RegisterValidateFunc("ValidateWasmPlugin",
 		return errs.Unwrap()
 	})
 
-func validateWasmPluginURL(pluginURL string) error {
+// validateExtensionModuleURL validates the URL of a Wasm or dynamic module binary. It parses the URL
+// as xDS generation does, so a URL without a scheme is read as an OCI reference.
+func validateExtensionModuleURL(pluginURL string) error {
 	if pluginURL == "" {
 		return fmt.Errorf("url field needs to be set")
 	}
 	validSchemes := map[string]bool{
-		"": true, "file": true, "http": true, "https": true, "oci": true,
+		"file": true, "http": true, "https": true, "oci": true,
 	}
 
-	u, err := strictParseURL(pluginURL)
+	u, err := pm.ParseExtensionModuleURL(pluginURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to parse url: %v", err)
 	}
-	if _, found := validSchemes[u.Scheme]; !found {
+	if !validSchemes[u.Scheme] {
 		return fmt.Errorf("url contains unsupported scheme: %s", u.Scheme)
 	}
 	return nil
 }
 
-func strictParseURL(originalURL string) (*url.URL, error) {
-	u := originalURL
-	ur, err := url.ParseRequestURI(u)
-	if err != nil {
-		u = "http://" + originalURL
-		nu, nerr := url.ParseRequestURI(u)
-		if nerr != nil {
-			return nil, fmt.Errorf("failed to parse url: %s", err) // return original err
-		}
-		if _, err := url.Parse(u); err != nil {
-			return nil, fmt.Errorf("failed to strict parse url: %s", err)
-		}
-		return nu, nil
-	}
-	if _, err := url.Parse(u); err != nil {
-		return nil, fmt.Errorf("failed to strict parse url: %s", err)
-	}
-	return ur, nil
-}
-
-func validateWasmPluginSHA(plugin *extensions.WasmPlugin) error {
-	if plugin.Sha256 == "" {
+// validateExtensionSHA validates the optional checksum of a Wasm or DynamicModule binary.
+func validateExtensionSHA(sha256 string) error {
+	if sha256 == "" {
 		return nil
 	}
-	if len(plugin.Sha256) != 64 {
+	if len(sha256) != 64 {
 		return fmt.Errorf("sha256 field must be 64 characters long")
 	}
-	for _, r := range plugin.Sha256 {
+	for _, r := range sha256 {
 		if !('a' <= r && r <= 'f' || '0' <= r && r <= '9') {
 			return fmt.Errorf("sha256 field must match [a-f0-9]{64} pattern")
 		}
@@ -3601,8 +3587,65 @@ func validateWasmPluginSHA(plugin *extensions.WasmPlugin) error {
 	return nil
 }
 
-func validateWasmPluginImagePullSecret(plugin *extensions.WasmPlugin) error {
-	if len(plugin.ImagePullSecret) > 253 {
+// validateExtensionURLDigest checks that the optional sha256 field matches the digest of an OCI URL
+// that references an image by digest, as the API requires.
+func validateExtensionURLDigest(moduleURL, sha256 string) error {
+	if sha256 == "" {
+		return nil
+	}
+	u, err := pm.ParseExtensionModuleURL(moduleURL)
+	if err != nil || u.Scheme != "oci" {
+		return nil
+	}
+	if _, digest, found := strings.Cut(u.Path, "@sha256:"); found && digest != sha256 {
+		return fmt.Errorf("sha256 field %q does not match the digest %q in the url", sha256, digest)
+	}
+	return nil
+}
+
+// validateDynamicModuleLocalSHA rejects a sha256 on a file:// DynamicModule. Envoy loads a local module by
+// name and cannot verify its checksum, so the checksum would be silently ignored.
+func validateDynamicModuleLocalSHA(moduleURL, sha256 string) error {
+	if isLocalModuleWithSHA(moduleURL, sha256) {
+		return fmt.Errorf("sha256 is not supported for file:// dynamic modules: the checksum of a local module cannot be verified")
+	}
+	return nil
+}
+
+// validateWasmLocalSHA warns about a sha256 on a file:// Wasm module, which Envoy loads without checking
+// it. It is only a warning, because such Wasm configurations were accepted before and rejecting them
+// would break existing users.
+func validateWasmLocalSHA(moduleURL, sha256 string) error {
+	if isLocalModuleWithSHA(moduleURL, sha256) {
+		return WrapWarning(fmt.Errorf("sha256 is ignored for file:// Wasm modules: the checksum of a local module is not verified"))
+	}
+	return nil
+}
+
+func isLocalModuleWithSHA(moduleURL, sha256 string) bool {
+	if sha256 == "" {
+		return false
+	}
+	u, err := pm.ParseExtensionModuleURL(moduleURL)
+	return err == nil && u.Scheme == "file"
+}
+
+// validateDynamicModuleImagePullSecret requires the pull secret of a DynamicModule to be a Secret name.
+// Pilot discards a DynamicModule whose pull secret it cannot resolve, so that the agent never falls back
+// to its default credentials.
+func validateDynamicModuleImagePullSecret(imagePullSecret string) error {
+	if imagePullSecret == "" {
+		return nil
+	}
+	if errs := k8svalidation.IsDNS1123Subdomain(imagePullSecret); len(errs) > 0 {
+		return fmt.Errorf("imagePullSecret must be the name of a Secret in the same namespace: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// validateExtensionImagePullSecret validates the optional pull secret name of a Wasm or DynamicModule image.
+func validateExtensionImagePullSecret(imagePullSecret string) error {
+	if len(imagePullSecret) > 253 {
 		return fmt.Errorf("imagePullSecret field must be less than 253 characters long")
 	}
 	return nil
@@ -3680,7 +3723,8 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 		lua := spec.GetLua()
 		dynamicModule := spec.GetDynamicModule()
 
-		if spec.GetFilterConfig() == nil {
+		// The protobuf oneof permits at most one filter. Require a populated config.
+		if wasm == nil && lua == nil && dynamicModule == nil {
 			errs = AppendValidation(errs, fmt.Errorf("exactly one of wasm, lua or dynamicModule must be set"))
 		}
 
@@ -3699,21 +3743,29 @@ var ValidateTrafficExtension = RegisterValidateFunc("ValidateTrafficExtension",
 		// Validate WASM config if present
 		if wasm != nil {
 			errs = AppendValidation(errs,
-				validateWasmPluginURL(wasm.Url),
-				validateWasmConfigSHA(wasm),
-				validateWasmConfigImagePullSecret(wasm),
-				validateWasmConfigName(wasm),
+				validateExtensionModuleURL(wasm.Url),
+				validateExtensionSHA(wasm.Sha256),
+				validateExtensionURLDigest(wasm.Url, wasm.Sha256),
+				validateWasmLocalSHA(wasm.Url, wasm.Sha256),
+				validateExtensionImagePullSecret(wasm.ImagePullSecret),
+				validateExtensionPluginName(wasm.PluginName),
 				validateWasmPluginVMConfig(wasm.VmConfig),
 			)
 		}
 
 		if dynamicModule != nil {
 			errs = AppendValidation(errs,
-				validateWasmPluginURL(dynamicModule.Url),
-				validateWasmConfigSHA(&extensions.WasmConfig{Sha256: dynamicModule.Sha256}),
-				validateWasmConfigImagePullSecret(&extensions.WasmConfig{ImagePullSecret: dynamicModule.ImagePullSecret}),
-				validateWasmConfigName(&extensions.WasmConfig{PluginName: dynamicModule.PluginName}),
+				validateExtensionModuleURL(dynamicModule.Url),
+				validateExtensionSHA(dynamicModule.Sha256),
+				validateExtensionURLDigest(dynamicModule.Url, dynamicModule.Sha256),
+				validateDynamicModuleImagePullSecret(dynamicModule.ImagePullSecret),
+				validateExtensionPluginName(dynamicModule.PluginName),
+				validateDynamicModuleLocalSHA(dynamicModule.Url, dynamicModule.Sha256),
 			)
+			if dynamicModule.VerificationKey != "" {
+				errs = AppendValidation(errs, WrapWarning(fmt.Errorf(
+					"dynamicModule.verificationKey is not supported yet and is ignored: the module signature is not verified")))
+			}
 		}
 
 		// Validate match selectors
@@ -3735,22 +3787,9 @@ func validateLuaConfig(lua *extensions.LuaConfig) error {
 	return nil
 }
 
-func validateWasmConfigSHA(wasm *extensions.WasmConfig) error {
-	if wasm.Sha256 == "" {
-		return nil
-	}
-	return validateWasmPluginSHA(&extensions.WasmPlugin{Sha256: wasm.Sha256})
-}
-
-func validateWasmConfigImagePullSecret(wasm *extensions.WasmConfig) error {
-	if wasm.ImagePullSecret == "" {
-		return nil
-	}
-	return validateWasmPluginImagePullSecret(&extensions.WasmPlugin{ImagePullSecret: wasm.ImagePullSecret})
-}
-
-func validateWasmConfigName(wasm *extensions.WasmConfig) error {
-	if len(wasm.PluginName) > 256 {
+// validateExtensionPluginName validates the optional plugin name of a Wasm or DynamicModule filter.
+func validateExtensionPluginName(pluginName string) error {
+	if len(pluginName) > 256 {
 		return fmt.Errorf("pluginName field must be less than 256 characters long")
 	}
 	return nil

@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/apimachinery/pkg/types"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	extensions "istio.io/api/extensions/v1alpha1"
 	typeapi "istio.io/api/type/v1beta1"
@@ -42,7 +43,6 @@ import (
 const (
 	defaultRuntime = "envoy.wasm.runtime.v8"
 	fileScheme     = "file"
-	ociScheme      = "oci"
 
 	WasmSecretEnv          = pm.WasmSecretEnv
 	WasmPolicyEnv          = pm.WasmPolicyEnv
@@ -189,10 +189,37 @@ func (e *TrafficExtensionWrapper) NamespacedName() types.NamespacedName {
 	return types.NamespacedName{Name: e.Name, Namespace: e.Namespace}
 }
 
+// dynamicModuleMinProxyVersion is the first proxy version whose agent understands DynamicModule ECDS resources.
+var dynamicModuleMinProxyVersion = &IstioVersion{Major: 1, Minor: 33, Patch: -1}
+
+// SupportedByProxy reports whether the extension can be sent to the given proxy.
+// DynamicModules run unsandboxed in Envoy, so they are only sent to proxies that opted in with
+// ISTIO_META_ENABLE_DYNAMIC_MODULES. Otherwise any TrafficExtension that selects a shared proxy, such as
+// a waypoint, could load native code into it.
+// Agents older than dynamicModuleMinProxyVersion do not convert DynamicModule resources, so they would
+// forward the remote source and the agent-only envelope, including any image pull secret, to Envoy.
+// A proxy whose version is unknown is not sent DynamicModule extensions: ParseIstioVersion maps a missing
+// or unparseable version to MaxIstioVersion, which would otherwise pass the version check.
+func (e *TrafficExtensionWrapper) SupportedByProxy(proxy *Proxy) bool {
+	if e.GetDynamicModule() == nil {
+		return true
+	}
+	if proxy == nil || proxy.Metadata == nil || !bool(proxy.Metadata.EnableDynamicModules) {
+		return false
+	}
+	if proxy.IstioVersion == nil || *proxy.IstioVersion == *MaxIstioVersion {
+		return false
+	}
+	return proxy.VersionGreaterOrEqual(dynamicModuleMinProxyVersion)
+}
+
 func (e *TrafficExtensionWrapper) MatchType(chainType FilterChainType) bool {
 	if e.GetLua() != nil {
 		// Lua only supports HTTP filters
 		return chainType == FilterChainTypeAny || chainType == FilterChainTypeHTTP
+	}
+	if d := e.GetDynamicModule(); d != nil {
+		return chainType == FilterChainTypeAny || chainType == filterChainTypeFromPluginType(d.Type)
 	}
 	// For WASM, check the type field
 	wasmType := filterChainTypeFromPluginType(e.GetWasm().GetType())
@@ -236,14 +263,10 @@ func (e *TrafficExtensionWrapper) buildWasmConfig() *wasmextensions.PluginConfig
 		})
 	}
 
-	u, err := url.Parse(e.GetWasm().Url)
+	u, err := pm.ParseExtensionModuleURL(e.GetWasm().Url)
 	if err != nil {
 		log.Warnf("trafficextension %v/%v discarded due to failure to parse URL: %s", e.Namespace, e.Name, err)
 		return nil
-	}
-	// when no scheme is given, default to oci://
-	if u.Scheme == "" {
-		u.Scheme = ociScheme
 	}
 
 	datasource := buildDataSource(u, e.GetWasm().Url, e.GetWasm().Sha256)
@@ -298,14 +321,9 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			log.Warnf("trafficextension %v/%v discarded: wasm.url is required", plugin.Namespace, plugin.Name)
 			return nil
 		}
-		u, err := url.Parse(wasm.Url)
-		if err != nil {
+		if _, err := pm.ParseExtensionModuleURL(wasm.Url); err != nil {
 			log.Warnf("trafficextension %v/%v discarded due to failure to parse wasm URL: %s", plugin.Namespace, plugin.Name, err)
 			return nil
-		}
-		// when no scheme is given, default to oci://
-		if u.Scheme == "" {
-			u.Scheme = ociScheme
 		}
 		// Validate plugin config can be marshaled
 		if wasm.PluginConfig != nil && len(wasm.PluginConfig.Fields) > 0 {
@@ -331,6 +349,40 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 				wasm.ImagePullSecret = sr.KubernetesResourceName()
 			}
 		}
+	} else if d := trafficExt.GetDynamicModule(); d != nil {
+		if d.Url == "" {
+			log.Warnf("trafficextension %v/%v discarded: dynamicModule.url is required", plugin.Namespace, plugin.Name)
+			return nil
+		}
+		u, err := pm.ParseExtensionModuleURL(d.Url)
+		if err != nil {
+			log.Warnf("trafficextension %v/%v discarded due to failure to parse DynamicModule URL: %s", plugin.Namespace, plugin.Name, err)
+			return nil
+		}
+		// Envoy loads a local module by name and cannot verify its checksum. Discard the extension
+		// rather than load a module whose checksum is silently not checked.
+		if u.Scheme == fileScheme && d.Sha256 != "" {
+			log.Warnf("trafficextension %v/%v discarded: sha256 is not supported for file:// dynamic modules", plugin.Namespace, plugin.Name)
+			return nil
+		}
+		// Normalize the image pull secret to the full resource name. Discard the extension if the secret
+		// cannot be resolved: clearing it would also clear PullSecretRequired, and the agent would then
+		// pull the module with its default credentials.
+		if d.ImagePullSecret != "" {
+			if errs := k8svalidation.IsDNS1123Subdomain(d.ImagePullSecret); len(errs) > 0 {
+				log.Warnf("trafficextension %v/%v discarded: dynamicModule.imagePullSecret %q is not a Secret name: %s",
+					plugin.Namespace, plugin.Name, d.ImagePullSecret, strings.Join(errs, "; "))
+				return nil
+			}
+			sr, err := credentials.ParseResourceName(credentials.ToResourceName(d.ImagePullSecret), plugin.Namespace, "", "")
+			if err != nil {
+				log.Warnf("trafficextension %v/%v discarded: failed to parse dynamicModule.imagePullSecret: %v", plugin.Namespace, plugin.Name, err)
+				return nil
+			}
+			// The secret must be co-located with the TrafficExtension, as for Wasm.
+			sr.Namespace = plugin.Namespace
+			d.ImagePullSecret = sr.KubernetesResourceName()
+		}
 	} else if lua != nil {
 		// Validate Lua config
 		if len(lua.InlineCode) == 0 {
@@ -342,7 +394,7 @@ func convertToTrafficExtensionWrapper(originConfig config.Config) *TrafficExtens
 			return nil
 		}
 	} else {
-		log.Warnf("trafficextension %v/%v discarded: neither wasm nor lua is set", plugin.Namespace, plugin.Name)
+		log.Warnf("trafficextension %v/%v discarded: none of wasm, lua or dynamicModule is set", plugin.Namespace, plugin.Name)
 		return nil
 	}
 

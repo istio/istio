@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"go.uber.org/atomic"
 	google_rpc "google.golang.org/genproto/googleapis/rpc/status"
@@ -34,7 +35,6 @@ import (
 
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pilot/cmd/pilot-agent/status/ready"
-	"istio.io/istio/pilot/pkg/features"
 	istiogrpc "istio.io/istio/pilot/pkg/grpc"
 	"istio.io/istio/pkg/channels"
 	"istio.io/istio/pkg/config/constants"
@@ -100,8 +100,10 @@ type XdsProxy struct {
 	initialDeltaHealthRequest *discovery.DeltaDiscoveryRequest
 	connectedMutex            sync.RWMutex
 
-	// The extension cache and ECDS channel replace remote extension sources with local files.
+	// The extension cache and ECDS channel replace remote Wasm and DynamicModule sources with local files.
 	extensionCache trafficextension.Cache
+	// enableDynamicModules is the proxy owner's opt-in to DynamicModule extension configs.
+	enableDynamicModules bool
 
 	// ecds version and nonce uses atomic only to prevent race in testing.
 	// In reality there should not be race as istiod will only have one
@@ -147,6 +149,7 @@ func initXdsProxy(ia *Agent) (*XdsProxy, error) {
 		xdsHeaders:            ia.cfg.XDSHeaders,
 		xdsUdsPath:            ia.cfg.XdsUdsPath,
 		extensionCache:        cache,
+		enableDynamicModules:  ia.cfg.EnableDynamicModules,
 		proxyAddresses:        ia.cfg.ProxyIPAddresses,
 		ia:                    ia,
 		downstreamGrpcOptions: ia.cfg.DownstreamGrpcOptions,
@@ -515,20 +518,14 @@ func (p *XdsProxy) handleUpstreamResponse(con *ProxyConnection) {
 			}
 			switch resp.TypeUrl {
 			case model.ExtensionConfigurationType:
-				if features.WasmRemoteLoadConversion {
-					// If Wasm remote load conversion feature is enabled, rewrite and send.
-					go p.rewriteAndForward(con, resp, func(resp *discovery.DiscoveryResponse) {
-						// Forward the response using the thread of `handleUpstreamResponse`
-						// to prevent concurrent access to forwardToEnvoy
-						select {
-						case forwardEnvoyCh <- resp:
-						case <-con.stopChan:
-						}
-					})
-				} else {
-					// Otherwise, forward ECDS resource update directly to Envoy.
-					forwardToEnvoy(con, resp)
-				}
+				go p.rewriteAndForward(con, resp, func(resp *discovery.DiscoveryResponse) {
+					// Forward the response using the thread of `handleUpstreamResponse`
+					// to prevent concurrent access to forwardToEnvoy
+					select {
+					case forwardEnvoyCh <- resp:
+					case <-con.stopChan:
+					}
+				})
 			default:
 				forwardToEnvoy(con, resp)
 			}
@@ -541,8 +538,11 @@ func (p *XdsProxy) handleUpstreamResponse(con *ProxyConnection) {
 }
 
 func (p *XdsProxy) rewriteAndForward(con *ProxyConnection, resp *discovery.DiscoveryResponse, forward func(resp *discovery.DiscoveryResponse)) {
-	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache); err != nil {
-		proxyLog.Debugf("sending NACK for ECDS resources %+v, err: %+v", resp.Resources, err)
+	if err := trafficextension.MaybeConvertExtensionConfig(resp.Resources, p.extensionCache, p.enableDynamicModules); err != nil {
+		// Log names only: resources can carry agent-only fields such as image pull secrets.
+		if proxyLog.DebugEnabled() {
+			proxyLog.WithLabels("resources", ecdsResourceNames(resp.Resources)).Debugf("sending NACK for ECDS resources, err: %v", err)
+		}
 		con.sendRequest(&discovery.DiscoveryRequest{
 			VersionInfo:   p.ecdsLastAckVersion.Load(),
 			TypeUrl:       resp.TypeUrl,
@@ -554,8 +554,25 @@ func (p *XdsProxy) rewriteAndForward(con *ProxyConnection, resp *discovery.Disco
 		})
 		return
 	}
-	proxyLog.Debugf("forward ECDS resources %+v", resp.Resources)
+	if proxyLog.DebugEnabled() {
+		proxyLog.WithLabels("resources", ecdsResourceNames(resp.Resources)).Debugf("forward ECDS")
+	}
 	forward(resp)
+}
+
+// ecdsResourceNames returns the names of ECDS resources for logging, without their configuration.
+// Resources that are not TypedExtensionConfigs are reported by type URL.
+func ecdsResourceNames(resources []*anypb.Any) []string {
+	names := make([]string, 0, len(resources))
+	for _, r := range resources {
+		ec := &core.TypedExtensionConfig{}
+		if err := r.UnmarshalTo(ec); err != nil {
+			names = append(names, "<"+r.GetTypeUrl()+">")
+			continue
+		}
+		names = append(names, ec.GetName())
+	}
+	return names
 }
 
 func forwardToEnvoy(con *ProxyConnection, resp *discovery.DiscoveryResponse) {

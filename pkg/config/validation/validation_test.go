@@ -36,6 +36,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/validation/agent"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -9451,6 +9452,173 @@ func TestValidateAuthorizationPolicyMixedHTTPRouteTargetRefs(t *testing.T) {
 			}
 			if !tc.valid && err != nil && !strings.Contains(err.Error(), "must not be combined") {
 				t.Errorf("rejected for the wrong reason: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateExtensionModuleURL(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{url: "ghcr.io/istio/module:v1", valid: true},
+		{url: "localhost:5000/module:v1", valid: true},
+		{url: "registry.local:5000/module:v1", valid: true},
+		{url: "127.0.0.1:5000/module:v1", valid: true},
+		{url: "oci://localhost:5000/module:v1", valid: true},
+		{url: "https://example.com/module.so", valid: true},
+		{url: "file:///opt/module.so", valid: true},
+		{url: "", valid: false},
+		{url: "ftp://example.com/module.so", valid: false},
+		{url: ":#0", valid: false},
+		{url: "://example.com/module.so", valid: false},
+		{url: "http://foo\x7fbar", valid: false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			err := validateExtensionModuleURL(tc.url)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+			// Validation must accept exactly the URLs that xDS generation can parse.
+			if tc.valid {
+				if _, err := pm.ParseExtensionModuleURL(tc.url); err != nil {
+					t.Fatalf("validation accepted a URL that xDS generation rejects: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateDynamicModuleVerificationKeyWarning(t *testing.T) {
+	for _, key := range []string{"", "key"} {
+		warn, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{
+			DynamicModule: &extensions.DynamicModuleConfig{Url: "oci://registry/module:v1", VerificationKey: key},
+		}}})
+		assert.NoError(t, err)
+		if (warn != nil) != (key != "") {
+			t.Fatalf("verificationKey %q: got warning %v", key, warn)
+		}
+	}
+}
+
+// A sha256 on a file:// module cannot be verified. Dynamic modules reject it, while Wasm only warns,
+// because existing Wasm configurations rely on it being accepted.
+func TestValidateLocalModuleSHA(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name     string
+		url, sha string
+		warn     bool
+	}{
+		{name: "file with sha", url: "file:///opt/filter.wasm", sha: sha, warn: true},
+		{name: "file without sha", url: "file:///opt/filter.wasm"},
+		{name: "oci with sha", url: "oci://registry/filter:v1", sha: sha},
+		{name: "https with sha", url: "https://example.com/filter.wasm", sha: sha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(kind string, warn Warning, err error) {
+				t.Helper()
+				assert.NoError(t, err)
+				if (warn != nil) != tc.warn {
+					t.Fatalf("%s: want warning %v, got %v", kind, tc.warn, warn)
+				}
+			}
+			warn, err := ValidateWasmPlugin(config.Config{Spec: &extensions.WasmPlugin{Url: tc.url, Sha256: tc.sha}})
+			check("WasmPlugin", warn, err)
+			warn, err = ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+				FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: tc.url, Sha256: tc.sha}},
+			}})
+			check("Wasm TrafficExtension", warn, err)
+
+			_, err = ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+				FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: tc.url, Sha256: tc.sha}},
+			}})
+			if (err != nil) != tc.warn {
+				t.Fatalf("DynamicModule: want rejection %v, got %v", tc.warn, err)
+			}
+		})
+	}
+}
+
+func TestValidateExtensionURLDigest(t *testing.T) {
+	sha, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name     string
+		url, sha string
+		valid    bool
+	}{
+		{name: "no sha", url: "oci://registry/module@sha256:" + sha, valid: true},
+		{name: "matching digest", url: "oci://registry/module@sha256:" + sha, sha: sha, valid: true},
+		{name: "mismatching digest", url: "oci://registry/module@sha256:" + sha, sha: other, valid: false},
+		{name: "schemeless mismatching digest", url: "registry/module@sha256:" + sha, sha: other, valid: false},
+		{name: "tagged url", url: "oci://registry/module:v1", sha: other, valid: true},
+		{name: "https url", url: "https://example.com/module@sha256:" + sha, sha: other, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateExtensionURLDigest(tc.url, tc.sha)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
+			}
+		})
+	}
+	// WasmPlugin and Wasm TrafficExtensions are checked too.
+	url := "oci://registry/module@sha256:" + sha
+	if _, err := ValidateWasmPlugin(config.Config{Spec: &extensions.WasmPlugin{Url: url, Sha256: other}}); err == nil {
+		t.Fatal("expected WasmPlugin with mismatching digest to be rejected")
+	}
+	if _, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: url, Sha256: other}},
+	}}); err == nil {
+		t.Fatal("expected Wasm TrafficExtension with mismatching digest to be rejected")
+	}
+}
+
+func TestValidateDynamicModule(t *testing.T) {
+	digest, otherDigest := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name            string
+		url, sha        string
+		pluginName      string
+		imagePullSecret string
+		valid           bool
+	}{
+		{name: "oci", url: "oci://registry/module:v1", valid: true},
+		{name: "oci with port", url: "oci://registry:5000/module:v1", valid: true},
+		{name: "no scheme", url: "127.0.0.1:5000/module:v1", valid: true},
+		{name: "no scheme with registry hostname and port", url: "localhost:5000/module:v1", valid: true},
+		{name: "file", url: "file:///lib/module.so", valid: true},
+		{name: "file with sha", url: "file:///lib/module.so", sha: strings.Repeat("a", 64), valid: false},
+		{name: "https with sha", url: "https://registry/module.so", sha: strings.Repeat("a", 64), valid: true},
+		{name: "https", url: "https://registry/module.so", valid: true},
+		{name: "empty url", url: "", valid: false},
+		{name: "unsupported scheme", url: "ftp://registry/module.so", valid: false},
+		{name: "invalid sha", url: "oci://registry/module:v1", sha: "invalid", valid: false},
+		{name: "sha matches url digest", url: "oci://registry/module@sha256:" + digest, sha: digest, valid: true},
+		{name: "schemeless sha matches url digest", url: "registry/module@sha256:" + digest, sha: digest, valid: true},
+		{name: "sha does not match url digest", url: "oci://registry/module@sha256:" + digest, sha: otherDigest, valid: false},
+		{name: "schemeless sha does not match url digest", url: "registry:5000/module@sha256:" + digest, sha: otherDigest, valid: false},
+		{name: "sha with tagged url", url: "oci://registry/module:v1", sha: otherDigest, valid: true},
+		{name: "pluginName at limit", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 256), valid: true},
+		{name: "pluginName too long", url: "oci://registry/module:v1", pluginName: strings.Repeat("a", 257), valid: false},
+		{name: "imagePullSecret at limit", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 253), valid: true},
+		{name: "imagePullSecret too long", url: "oci://registry/module:v1", imagePullSecret: strings.Repeat("a", 254), valid: false},
+		{name: "imagePullSecret", url: "oci://registry/module:v1", imagePullSecret: "registry-secret.v1", valid: true},
+		{name: "imagePullSecret uppercase", url: "oci://registry/module:v1", imagePullSecret: "Registry", valid: false},
+		{name: "imagePullSecret with namespace", url: "oci://registry/module:v1", imagePullSecret: "other-ns/pull", valid: false},
+		{name: "imagePullSecret with scheme", url: "oci://registry/module:v1", imagePullSecret: "kubernetes://pull", valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateTrafficExtension(config.Config{Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{
+				DynamicModule: &extensions.DynamicModuleConfig{
+					Url:             tc.url,
+					Sha256:          tc.sha,
+					PluginName:      tc.pluginName,
+					ImagePullSecret: tc.imagePullSecret,
+				},
+			}}})
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v: %v", tc.valid, err)
 			}
 		})
 	}

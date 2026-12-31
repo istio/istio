@@ -31,7 +31,9 @@ import (
 
 	admin "github.com/envoyproxy/go-control-plane/envoy/admin/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	httpdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	httpwasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/wasm/v3"
+	networkdynamic "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	networkwasm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/wasm/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	wasmextensions "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
@@ -51,6 +53,7 @@ import (
 	"istio.io/istio/pkg/config/xds"
 	istiolog "istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/maps"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/spiffe"
@@ -758,6 +761,21 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 							Name:     w.GetConfig().GetName(),
 							Resource: protoconv.MessageToAny(w),
 						})
+					case pm.DynamicModuleHTTPFilterType, pm.DynamicModuleNetworkFilterType:
+						// Redact the image pull secret sent to the agent inside the filter config.
+						redacted, err := redactDynamicModulePullSecret(tce)
+						if err != nil {
+							// Leave the entry out of the dump on purpose: a filter that cannot be decoded cannot be
+							// confirmed free of the pull secret, so serving it could leak the secret. The Wasm cases
+							// skip undecodable filters the same way.
+							istiolog.Warnf("failed to redact dynamic module filter %s, omitting it from the config dump: %v", rr.GetName(), err)
+							continue
+						}
+						if redacted {
+							// tce is a local copy, so the generated resource, which may be shared, is left untouched.
+							rr = &discoveryv3.Resource{Name: rr.GetName(), Resource: protoconv.MessageToAny(tce)}
+						}
+						dumps[resourceType] = append(dumps[resourceType], rr)
 					case xds.WasmNetworkFilterType:
 						w := &networkwasm.Wasm{}
 						if err := tce.GetTypedConfig().UnmarshalTo(w); err != nil {
@@ -787,6 +805,35 @@ func (s *DiscoveryServer) getConfigDumpByResourceType(conn *Connection, req *mod
 	}
 
 	return dumps
+}
+
+// redactDynamicModulePullSecret replaces the image pull secret that istiod sends to the agent inside the
+// filter config of a DynamicModule filter. The agent removes it before forwarding the config to Envoy,
+// so it must not be served by the debug interface either.
+// It reports whether the extension config was modified.
+func redactDynamicModulePullSecret(tce *core.TypedExtensionConfig) (bool, error) {
+	var filter proto.Message
+	var filterConfig **anypb.Any
+	switch tce.GetTypedConfig().GetTypeUrl() {
+	case pm.DynamicModuleHTTPFilterType:
+		f := &httpdynamic.DynamicModuleFilter{}
+		filter, filterConfig = f, &f.FilterConfig
+	case pm.DynamicModuleNetworkFilterType:
+		f := &networkdynamic.DynamicModuleNetworkFilter{}
+		filter, filterConfig = f, &f.FilterConfig
+	default:
+		return false, nil
+	}
+	if err := tce.GetTypedConfig().UnmarshalTo(filter); err != nil {
+		return false, err
+	}
+	redacted, err := pm.RedactDynamicModuleConfigEnvelope(*filterConfig)
+	if redacted == nil || err != nil {
+		return false, err
+	}
+	*filterConfig = redacted
+	tce.TypedConfig = protoconv.MessageToAny(filter)
+	return true, nil
 }
 
 // connectionConfigDump converts the connection internal state into an Envoy Admin API config dump proto

@@ -55,6 +55,9 @@ func TestDependencies(t *testing.T) {
 				`envoy/service/(discovery|secret)/v3`,
 				`envoy/extensions/wasm/`,
 				`envoy/extensions/filters/(http|network)/wasm/`,
+				`envoy/extensions/dynamic_modules/`,
+				// Required by the network DynamicModule filter.
+				`envoy/data/accesslog/`,
 				`github.com/envoyproxy/protoc-gen-validate/validate`,
 				`github.com/envoyproxy/go-control-plane/envoy/config`,
 				`github.com/envoyproxy/go-control-plane/envoy/extensions/filters`,

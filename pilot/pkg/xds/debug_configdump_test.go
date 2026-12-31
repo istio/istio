@@ -30,6 +30,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/util/protomarshal"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -200,5 +201,25 @@ func TestConfigDumpExtensionWithoutTypedConfig(t *testing.T) {
 	}
 	if got[0].GetName() != "default.extension" {
 		t.Errorf("dumped resource name is %q, want %q", got[0].GetName(), "default.extension")
+	}
+}
+
+// A DynamicModule filter that cannot be decoded must be reported as an error, so the config dump leaves it out
+// instead of serving a filter whose pull secret could not be redacted.
+func TestRedactDynamicModulePullSecretRejectsUndecodableFilter(t *testing.T) {
+	for _, typeURL := range []string{pm.DynamicModuleHTTPFilterType, pm.DynamicModuleNetworkFilterType} {
+		t.Run(typeURL, func(t *testing.T) {
+			tce := &core.TypedExtensionConfig{
+				Name:        "extensions.istio.io/trafficextension/default.module",
+				TypedConfig: &anypb.Any{TypeUrl: typeURL, Value: []byte{0xff, 0xff, 0xff}},
+			}
+			redacted, err := redactDynamicModulePullSecret(tce)
+			if err == nil {
+				t.Fatal("expected an error for an undecodable filter")
+			}
+			if redacted {
+				t.Fatal("an undecodable filter must not be reported as redacted")
+			}
+		})
 	}
 }

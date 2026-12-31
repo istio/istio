@@ -50,6 +50,7 @@ func NewAgentOptions(proxy *ProxyArgs, cfg *meshconfig.ProxyConfig, sds istioage
 			HTTPRequestTimeout:    trafficExtensionHTTPRequestTimeout,
 			HTTPRequestMaxRetries: trafficExtensionHTTPRequestMaxRetries,
 		},
+		EnableDynamicModules:          EnableDynamicModules.Get(),
 		ProxyIPAddresses:              proxy.IPAddresses,
 		ServiceNode:                   proxy.ServiceNode(),
 		EnvoyStatusPort:               envoyStatusPortEnv,

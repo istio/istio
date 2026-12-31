@@ -69,7 +69,7 @@ metadata:
   name: "all-fields"
 spec:
   dynamicModule:
-    url: "file:///opt/filters/libfilter.so"
+    url: "oci://registry.example.com/filter:v1"
     pluginName: "my-filter"
     sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     imagePullPolicy: "Always"

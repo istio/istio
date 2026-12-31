@@ -100,9 +100,11 @@ meshConfig:
 func SetupSuite(ctx resource.Context) (err error) {
 	echos := (&cdeployment.Config{}).DefaultEchoConfigs(ctx)
 	customBuckets := `{"istio":[1,5,10,50,100,500,1000,5000,10000]}`
+	// The workloads opt in to DynamicModules, which istiod only sends to proxies that enable them.
 	proxyMetadata := fmt.Sprintf(`
 proxyMetadata:
-  TRAFFIC_EXTENSION_INSECURE_REGISTRIES: %q`, registry.Address())
+  TRAFFIC_EXTENSION_INSECURE_REGISTRIES: %q
+  ISTIO_META_ENABLE_DYNAMIC_MODULES: "true"`, registry.Address())
 	for _, e := range echos {
 		if e.Subsets[0].Annotations == nil {
 			e.Subsets[0].Annotations = map[string]string{}

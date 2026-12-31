@@ -20,12 +20,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 
-	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/backoff"
 )
 
@@ -75,8 +75,9 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int) *HTTPFetc
 	}
 }
 
-// Fetch downloads an extension module with HTTP get.
-func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool) ([]byte, error) {
+// Fetch downloads an extension module with HTTP get. Responses and unpacked archives are limited to maxSize bytes.
+// Gzip and tar archives are unpacked until the content is a Wasm binary, or a DynamicModule when dynamic is set.
+func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool, maxSize int64, dynamic bool) ([]byte, error) {
 	c := f.client
 	if allowInsecure {
 		c = f.insecureClient
@@ -105,19 +106,18 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool)
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, features.MaxWasmBinarySizeBytes))
-			if err != nil {
-				return nil, err
+			body, err := readAllWithLimit(resp.Body, maxSize)
+			if cerr := resp.Body.Close(); cerr != nil {
+				trafficextensionLog.Infof("module server connection is not closed: %v", cerr)
 			}
-			err = resp.Body.Close()
 			if err != nil {
-				trafficextensionLog.Infof("module server connection is not closed: %v", err)
+				return nil, fmt.Errorf("module download from %s failed: %w", url, err)
 			}
-			return unboxIfPossible(body), err
+			return unboxIfPossible(body, maxSize, dynamic)
 		}
 		lastError = fmt.Errorf("module download request failed: status code %v", resp.StatusCode)
 		if retryable(resp.StatusCode) {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, features.MaxWasmBinarySizeBytes))
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
 			if err != nil {
 				return nil, err
 			}
@@ -149,68 +149,96 @@ func isPosixTar(b []byte) bool {
 	return len(b) > 262 && bytes.Equal(b[257:262], tarMagicNumber)
 }
 
-// wasm plugin should be the only file in the tarball.
-func getFirstFileFromTar(b []byte) []byte {
+// errModuleTooLarge reports a module, or an archived file, larger than the configured maximum binary size.
+var errModuleTooLarge = errors.New("module exceeds the maximum binary size")
+
+// readAllWithLimit reads r to the end, failing rather than truncating when it holds more than maxSize bytes.
+// A truncated module can still pass the header checks, so it must not be returned.
+func readAllWithLimit(r io.Reader, maxSize int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxSize {
+		return nil, fmt.Errorf("%w of %d bytes", errModuleTooLarge, maxSize)
+	}
+	return b, nil
+}
+
+// The module should be the only file in the tarball.
+// It returns nil when the archive cannot be read, and errModuleTooLarge when the file is over maxSize.
+func getFirstFileFromTar(b []byte, maxSize int64) ([]byte, error) {
 	buf := bytes.NewBuffer(b)
 
-	tr := tar.NewReader(io.LimitReader(buf, features.MaxWasmBinarySizeBytes))
+	tr := tar.NewReader(io.LimitReader(buf, maxSize))
 
 	h, err := tr.Next()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 
 	// archive/tar only rejects a negative Size for regular files, so a header-only
 	// entry can declare any size. Bound it before it is used as an allocation size.
-	if h.Size < 0 || h.Size > features.MaxWasmBinarySizeBytes {
-		return nil
+	if h.Size < 0 {
+		return nil, nil
+	}
+	if h.Size > maxSize {
+		return nil, fmt.Errorf("%w of %d bytes", errModuleTooLarge, maxSize)
 	}
 
 	ret := make([]byte, h.Size)
 	_, err = io.ReadFull(tr, ret)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return ret
+	return ret, nil
 }
 
 func isGZ(b []byte) bool {
 	return len(b) > 2 && bytes.Equal(b[:2], gzMagicNumber)
 }
 
-func getFileFromGZ(b []byte) []byte {
+// getFileFromGZ returns nil when the stream cannot be read, and errModuleTooLarge when it unpacks to over maxSize.
+func getFileFromGZ(b []byte, maxSize int64) ([]byte, error) {
 	buf := bytes.NewBuffer(b)
 
 	zr, err := gzip.NewReader(buf)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 
-	ret, err := io.ReadAll(io.LimitReader(zr, features.MaxWasmBinarySizeBytes))
-	if err != nil {
-		return nil
+	ret, err := readAllWithLimit(zr, maxSize)
+	if errors.Is(err, errModuleTooLarge) {
+		return nil, err
 	}
-	return ret
+	if err != nil {
+		return nil, nil
+	}
+	return ret, nil
 }
 
+// unboxIfPossible unpacks gzip and tar layers until the content is a valid module of the extension type.
 // Just do the best effort.
-// If an error is encountered, just return the original bytes.
-// Errors will be handled upper layers.
-func unboxIfPossible(origin []byte) []byte {
+// If an archive cannot be read, just return the original bytes; errors will be handled upper layers.
+// An archived file over maxSize fails, since truncating it could still yield a valid module header.
+func unboxIfPossible(origin []byte, maxSize int64, dynamic bool) ([]byte, error) {
 	b := origin
 	for {
-		if isValidWasmBinary(b) {
-			return b
+		var err error
+		if isValidModule(dynamic, b) {
+			return b, nil
 		} else if isGZ(b) {
-			if b = getFileFromGZ(b); b == nil {
-				return origin
-			}
+			b, err = getFileFromGZ(b, maxSize)
 		} else if isPosixTar(b) {
-			if b = getFirstFileFromTar(b); b == nil {
-				return origin
-			}
+			b, err = getFirstFileFromTar(b, maxSize)
 		} else {
-			return origin
+			return origin, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if b == nil {
+			return origin, nil
 		}
 	}
 }

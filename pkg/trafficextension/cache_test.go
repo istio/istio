@@ -39,6 +39,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
+	"istio.io/istio/pkg/monitoring/monitortest"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -641,6 +643,42 @@ func TestWasmCache(t *testing.T) {
 			wantVisitServer: true,
 		},
 		{
+			// A checksum that contradicts the URL digest is rejected before the cache lookup, so the
+			// result does not depend on whether a module with that checksum is cached.
+			name:                 "oci digest mismatch with cold cache",
+			initialCachedModules: map[moduleKey]cacheEntry{},
+			fetchURL:             ociURLWithDigest,
+			getOptions: GetOptions{
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+				Checksum:        cacheHitSum,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  fmt.Sprintf("checksum %v does not match the digest %v in Wasm module URL", cacheHitSum, dockerImageDigest),
+			wantVisitServer:     false,
+		},
+		{
+			name: "oci digest mismatch with warm cache",
+			initialCachedModules: map[moduleKey]cacheEntry{
+				{name: moduleNameFromURL(ociURLWithDigest), checksum: cacheHitSum}: {modulePath: "test.wasm"},
+			},
+			fetchURL: ociURLWithDigest,
+			getOptions: GetOptions{
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+				Checksum:        cacheHitSum,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: moduleNameFromURL(ociURLWithDigest), checksum: cacheHitSum}: {modulePath: "test.wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  fmt.Sprintf("checksum %v does not match the digest %v in Wasm module URL", cacheHitSum, dockerImageDigest),
+			wantVisitServer:     false,
+		},
+		{
 			name:                 "fetch invalid oci",
 			initialCachedModules: map[moduleKey]cacheEntry{},
 			fetchURL:             fmt.Sprintf("oci://%s/test/invalid", ou.Host),
@@ -684,11 +722,11 @@ func TestWasmCache(t *testing.T) {
 				}
 				mkey := moduleKey{name: k.name, checksum: k.checksum}
 
-				cache.modules[mkey] = &cacheEntry{modulePath: filePath, last: initTime}
+				cache.wasmModules[mkey] = &cacheEntry{modulePath: filePath, last: initTime}
 				if m.referencingURLs != nil {
-					cache.modules[mkey].referencingURLs = m.referencingURLs.Copy()
+					cache.wasmModules[mkey].referencingURLs = m.referencingURLs.Copy()
 				} else {
-					cache.modules[mkey].referencingURLs = sets.New[string]()
+					cache.wasmModules[mkey].referencingURLs = sets.New[string]()
 				}
 
 				if moduleNameFromURL(c.fetchURL) == k.name && c.getOptions.Checksum == k.checksum {
@@ -740,13 +778,18 @@ func TestWasmCache(t *testing.T) {
 			}
 
 			cache.mux.Lock()
+			// A rejected request must not use the cached module, so only a successful get updates its access time.
 			if cacheHitKey != nil {
-				if entry, ok := cache.modules[*cacheHitKey]; ok && entry.last == initTime {
+				entry, ok := cache.wasmModules[*cacheHitKey]
+				if c.wantErrorMsgPrefix == "" && ok && entry.last == initTime {
 					t.Errorf("Wasm module cache entry's last access time not updated after get operation, key: %v", *cacheHitKey)
+				}
+				if c.wantErrorMsgPrefix != "" && ok && entry.last != initTime {
+					t.Errorf("Wasm module cache entry was used by a rejected get operation, key: %v", *cacheHitKey)
 				}
 			}
 
-			if diff := cmp.Diff(c.wantCachedModules, cache.modules,
+			if diff := cmp.Diff(c.wantCachedModules, cache.wasmModules,
 				cmpopts.IgnoreFields(cacheEntry{}, "last", "referencingURLs"),
 				cmp.AllowUnexported(cacheEntry{}),
 			); diff != "" {
@@ -908,6 +951,61 @@ func TestWasmCachePolicyChangesUsingHTTP(t *testing.T) {
 	testWasmGet(url2, Always, "4", wantFilePath2, 3)
 }
 
+// A failed pull with the Always policy must not record the new resource version. Otherwise a retry
+// with the same resource version would reuse the module of the previous version.
+func TestAlwaysPullRetryAfterFailure(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		t.Run(moduleKind(dynamic), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			cache := NewLocalFileCache(tmpDir, defaultOptions())
+			defer close(cache.stopChan)
+
+			binary1, binary2 := append(append([]byte{}, wasmHeader...), 1), append(append([]byte{}, wasmHeader...), 2)
+			suffix := ".wasm"
+			if dynamic {
+				binary1, binary2 = testDynamicModuleBinary(), append(testDynamicModuleBinary(), 2)
+				suffix = ".so"
+			}
+			var serve []byte
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serve == nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.Write(serve)
+			}))
+			defer ts.Close()
+
+			get := func(resourceVersion string) (string, error) {
+				return cache.Get(ts.URL, GetOptions{
+					ResourceName:    "namespace.resource",
+					ResourceVersion: resourceVersion,
+					RequestTimeout:  time.Second * 10,
+					PullPolicy:      Always,
+					DynamicModule:   dynamic,
+				})
+			}
+
+			serve = binary1
+			path1, err := get("1")
+			assert.NoError(t, err)
+			assert.Equal(t, path1, generateModulePath(t, tmpDir, ts.URL, fmt.Sprintf("%x%s", sha256.Sum256(binary1), suffix)))
+
+			// The pull for the new resource version fails.
+			serve = nil
+			if _, err := get("2"); err == nil {
+				t.Fatal("expected the pull to fail")
+			}
+
+			// The retry with the same resource version must pull again instead of reusing binary1.
+			serve = binary2
+			path2, err := get("2")
+			assert.NoError(t, err)
+			assert.Equal(t, path2, generateModulePath(t, tmpDir, ts.URL, fmt.Sprintf("%x%s", sha256.Sum256(binary2), suffix)))
+		})
+	}
+}
+
 func TestAllInsecureServer(t *testing.T) {
 	tmpDir := t.TempDir()
 	options := defaultOptions()
@@ -956,4 +1054,43 @@ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) st
 		}
 	}
 	return filepath.Join(moduleDir, filename)
+}
+
+func TestCacheMetricExtensionTypes(t *testing.T) {
+	metrics := monitortest.New(t)
+	cache := NewLocalFileCache(t.TempDir(), Options{PurgeInterval: 5 * time.Millisecond, ModuleExpiry: time.Hour})
+	defer cache.Cleanup()
+	keys := []cacheKey{
+		{moduleKey: moduleKey{name: "wasm-one", checksum: "one"}, downloadURL: "http://test/wasm-one"},
+		{moduleKey: moduleKey{name: "wasm-two", checksum: "two"}, downloadURL: "http://test/wasm-two"},
+		{moduleKey: moduleKey{name: "wasm-one", checksum: "one"}, downloadURL: "http://test/wasm-one", dynamicModule: true},
+	}
+	for _, key := range keys {
+		if _, err := cache.addEntry(key, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metrics.Assert(trafficExtensionCacheEntries.Name(), map[string]string{"extension_type": wasmExtensionType}, monitortest.Exactly(2))
+	metrics.Assert(trafficExtensionCacheEntries.Name(), map[string]string{"extension_type": dynamicModuleExtensionType}, monitortest.Exactly(1))
+	// The deprecated Wasm metric only counts Wasm modules.
+	metrics.Assert(wasmCacheEntries.Name(), map[string]string{}, monitortest.Exactly(2))
+	for _, key := range []cacheKey{keys[0], keys[2]} {
+		if entry, _ := cache.getEntry(key, true); entry == nil {
+			t.Fatal("expected cache hit")
+		}
+		key.name = "missing"
+		if entry, _ := cache.getEntry(key, true); entry != nil {
+			t.Fatal("expected cache miss")
+		}
+	}
+	for _, extensionType := range []string{wasmExtensionType, dynamicModuleExtensionType} {
+		for _, hit := range []string{"true", "false"} {
+			metrics.Assert(trafficExtensionCacheLookupCount.Name(), map[string]string{"extension_type": extensionType, "hit": hit}, monitortest.Exactly(1))
+		}
+	}
+	cache.mux.Lock()
+	cache.dynamicModules[keys[2].moduleKey].last = time.Now().Add(-2 * time.Hour)
+	cache.mux.Unlock()
+	metrics.Assert(trafficExtensionCacheEntries.Name(), map[string]string{"extension_type": dynamicModuleExtensionType}, monitortest.Exactly(0))
+	metrics.Assert(trafficExtensionCacheEntries.Name(), map[string]string{"extension_type": wasmExtensionType}, monitortest.Exactly(2))
 }

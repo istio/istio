@@ -1,0 +1,16 @@
+apiVersion: extensions.istio.io/v1alpha1
+kind: TrafficExtension
+metadata:
+  name: {{ .TrafficExtensionName }}
+spec:
+  phase: STATS
+  targetRefs:
+  - kind: {{ .TargetKind }}
+    group: {{ .TargetGroup }}
+    name: {{ .TargetName }}
+  dynamicModule:
+    url: {{ .ModuleURL }}
+    imagePullSecret: reg-cred
+    pluginName: header-injector
+    pluginConfig:
+      responseHeader: {{ .ResponseHeader }}

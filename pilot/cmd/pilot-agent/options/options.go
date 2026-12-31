@@ -110,6 +110,10 @@ var (
 	// DNSCaptureByAgent is a copy of the env var in the init code.
 	DNSCaptureByAgent = env.Register("ISTIO_META_DNS_CAPTURE", false,
 		"If set to true, enable the capture of outgoing DNS packets on port 53, redirecting to istio-agent on :15053")
+	EnableDynamicModules = env.Register("ISTIO_META_ENABLE_DYNAMIC_MODULES", false,
+		"If set to true, the proxy accepts TrafficExtension DynamicModule filters. DynamicModules are native code that "+
+			"runs unsandboxed in Envoy, so istiod does not send them to a proxy, and pilot-agent does not fetch them, "+
+			"unless this is enabled. DynamicModules configured with an EnvoyFilter are not affected")
 	DeltaNDS = env.Register("ISTIO_META_DELTA_NDS", false,
 		"If set to true, enable incremental Name Discovery Service updates on Delta ADS streams. Agents using the legacy IP "+
 			"allocator (PILOT_ENABLE_IP_AUTOALLOCATE=false with ISTIO_META_DNS_AUTO_ALLOCATE) receive full tables")

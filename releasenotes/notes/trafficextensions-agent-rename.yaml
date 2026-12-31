@@ -22,8 +22,9 @@ upgradeNotes:
     * The agent metrics `istio_agent_wasm_cache_entries`, `istio_agent_wasm_cache_lookup_count`,
       `istio_agent_wasm_remote_fetch_count`, `istio_agent_wasm_config_conversion_count`, and
       `istio_agent_wasm_config_conversion_duration` are renamed to use the
-      `istio_agent_traffic_extension_` prefix and carry a new `extension_type` label, currently
-      always `wasm`. The old `istio_agent_wasm_` metrics are still published for Wasm extensions,
+      `istio_agent_traffic_extension_` prefix. All of them except the conversion duration, which
+      measures a whole ECDS response, carry a new `extension_type` label. The old
+      `istio_agent_wasm_` metrics are still published for Wasm extensions,
       with their original labels, and are deprecated. They will stop being emitted in a future release.
       Dashboards and alerts should move to the new names.
     * The agent `wasm` logging scope is renamed to `trafficextension`. Wasm log messages are written to

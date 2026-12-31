@@ -15,15 +15,19 @@
 package model
 
 import (
+	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	wasmextensions "github.com/envoyproxy/go-control-plane/envoy/extensions/wasm/v3"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"k8s.io/apimachinery/pkg/types"
 
 	extensions "istio.io/api/extensions/v1alpha1"
+	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/api/type/v1beta1"
 	"istio.io/istio/pilot/pkg/networking"
 	"istio.io/istio/pkg/config"
@@ -268,7 +272,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 			wantNil: false,
 		},
 		{
-			desc: "neither wasm nor lua set",
+			desc: "no filter config set",
 			config: config.Config{
 				Meta: config.Meta{
 					Name:      "test-neither",
@@ -277,7 +281,7 @@ func TestConvertToTrafficExtensionWrapper(t *testing.T) {
 				Spec: &extensions.TrafficExtension{},
 			},
 			wantNil:    true,
-			wantErrLog: "neither wasm nor lua is set",
+			wantErrLog: "none of wasm, lua or dynamicModule is set",
 		},
 		{
 			desc: "lua code empty",
@@ -677,6 +681,153 @@ func TestMatchListener(t *testing.T) {
 			if tc.want != got {
 				t.Errorf("MatchListener got %v want %v", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestDynamicModuleWrapper(t *testing.T) {
+	wrap := func(module *extensions.DynamicModuleConfig) *TrafficExtensionWrapper {
+		return convertToTrafficExtensionWrapper(config.Config{
+			Meta: config.Meta{Name: "native", Namespace: "ns"},
+			Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: module}},
+		})
+	}
+	for _, typ := range []extensions.PluginType{extensions.PluginType_HTTP, extensions.PluginType_NETWORK} {
+		t.Run(typ.String(), func(t *testing.T) {
+			wrapper := wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: "pull", Type: typ})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			assert.Equal(t, wrapper.GetDynamicModule().ImagePullSecret, "kubernetes://ns/pull")
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeAny), true)
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeHTTP), typ == extensions.PluginType_HTTP)
+			assert.Equal(t, wrapper.MatchType(FilterChainTypeNetwork), typ == extensions.PluginType_NETWORK)
+		})
+	}
+	for _, url := range []string{"127.0.0.1:5000/native:v1", "localhost:5000/native:v1"} {
+		t.Run("schemeless registry with port "+url, func(t *testing.T) {
+			wrapper := wrap(&extensions.DynamicModuleConfig{Url: url})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			filter, err := wrapper.BuildHTTPDynamicModuleFilter(nil)
+			assert.NoError(t, err)
+			assert.Equal(t, filter.GetDynamicModuleConfig().GetModule().GetRemote().GetHttpUri().GetUri(), "oci://"+url)
+		})
+	}
+	t.Run("file with sha256 is discarded", func(t *testing.T) {
+		if wrap(&extensions.DynamicModuleConfig{Url: "file:///opt/native.so", Sha256: strings.Repeat("a", 64)}) != nil {
+			t.Fatal("expected Pilot to discard a file:// dynamic module with sha256")
+		}
+		if wrap(&extensions.DynamicModuleConfig{Url: "file:///opt/native.so"}) == nil {
+			t.Fatal("expected Pilot to keep a file:// dynamic module without sha256")
+		}
+	})
+	for name, url := range map[string]string{"missing URL": "", "invalid URL": "http://foo\x7fbar"} {
+		t.Run(name, func(t *testing.T) {
+			if wrap(&extensions.DynamicModuleConfig{Url: url}) != nil {
+				t.Fatalf("expected Pilot to discard URL %q", url)
+			}
+		})
+	}
+	// Clearing an unresolvable pull secret would make the agent pull with its default credentials,
+	// so the extension is discarded instead.
+	for _, secret := range []string{"configmap://name", "other-ns/pull", "kubernetes://pull", "Pull"} {
+		t.Run("invalid image pull secret "+secret+" is discarded", func(t *testing.T) {
+			if wrap(&extensions.DynamicModuleConfig{Url: "oci://registry/native:v1", ImagePullSecret: secret}) != nil {
+				t.Fatalf("expected Pilot to discard imagePullSecret %q", secret)
+			}
+		})
+	}
+}
+
+// Wasm and dynamic modules must read a schemeless URL with a registry port the same way,
+// as the OCI reference that validation accepts.
+func TestWasmSchemelessRegistryWithPort(t *testing.T) {
+	for _, url := range []string{"localhost:5000/wasm:v1", "127.0.0.1:5000/wasm:v1", "ghcr.io/istio/wasm:v1"} {
+		t.Run(url, func(t *testing.T) {
+			wrapper := convertToTrafficExtensionWrapper(config.Config{
+				Meta: config.Meta{Name: "wasm", Namespace: "ns"},
+				Spec: &extensions.TrafficExtension{FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: url}}},
+			})
+			if wrapper == nil {
+				t.Fatal("missing wrapper")
+			}
+			filter := wrapper.BuildHTTPWasmFilter()
+			assert.Equal(t, filter.GetConfig().GetVmConfig().GetCode().GetRemote().GetHttpUri().GetUri(), "oci://"+url)
+		})
+	}
+}
+
+// DynamicModules are only sent to proxies that opted in with ISTIO_META_ENABLE_DYNAMIC_MODULES and run a
+// version whose agent converts them. Both the listener (LDS) and ECDS-by-name paths apply the check.
+func TestDynamicModuleProxyGate(t *testing.T) {
+	dynamicModule := &TrafficExtensionWrapper{Name: "native", Namespace: "ns", TrafficExtension: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_DynamicModule{DynamicModule: &extensions.DynamicModuleConfig{Url: "oci://registry/native:v1"}},
+	}}
+	wasm := &TrafficExtensionWrapper{Name: "wasm", Namespace: "ns", TrafficExtension: &extensions.TrafficExtension{
+		FilterConfig: &extensions.TrafficExtension_Wasm{Wasm: &extensions.WasmConfig{Url: "oci://registry/wasm:v1"}},
+	}}
+	ps := NewPushContext()
+	ps.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+	ps.trafficExtensionsByNamespace = map[string][]*TrafficExtensionWrapper{"ns": {dynamicModule, wasm}}
+	names := []types.NamespacedName{{Namespace: "ns", Name: "native"}, {Namespace: "ns", Name: "wasm"}}
+	supported := &IstioVersion{Major: 1, Minor: 33, Patch: 0}
+	for _, tc := range []struct {
+		name    string
+		version *IstioVersion
+		optIn   bool
+		want    []string
+	}{
+		{"not opted in", supported, false, []string{"wasm"}},
+		{"not opted in newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, false, []string{"wasm"}},
+		{"old proxy", &IstioVersion{Major: 1, Minor: 32, Patch: 5}, true, []string{"wasm"}},
+		{"supported proxy", supported, true, []string{"native", "wasm"}},
+		{"newer proxy", &IstioVersion{Major: 1, Minor: 34, Patch: 1}, true, []string{"native", "wasm"}},
+		{"unknown version", ParseIstioVersion(""), true, []string{"wasm"}},
+		{"unparseable version", ParseIstioVersion("unknown"), true, []string{"wasm"}},
+		{"nil version", nil, true, []string{"wasm"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := &Proxy{ConfigNamespace: "ns", IstioVersion: tc.version, Metadata: &NodeMetadata{EnableDynamicModules: StringBool(tc.optIn)}}
+			var byName []string
+			for _, f := range ps.TrafficExtensionsByName(proxy, names) {
+				byName = append(byName, f.Name)
+			}
+			assert.Equal(t, byName, tc.want)
+			var byListener []string
+			for _, f := range ps.TrafficExtensions(proxy)[extensions.TrafficExtension_UNSPECIFIED] {
+				byListener = append(byListener, f.Name)
+			}
+			assert.Equal(t, byListener, tc.want)
+		})
+	}
+
+	// A proxy in another namespace receives extensions from the root namespace, which applies mesh-wide.
+	// The opt-in still applies to it, on both paths.
+	crossNamespace := NewPushContext()
+	crossNamespace.Mesh = &meshconfig.MeshConfig{RootNamespace: "istio-system"}
+	rootDynamicModule, rootWasm := *dynamicModule, *wasm
+	rootDynamicModule.Namespace, rootWasm.Namespace = "istio-system", "istio-system"
+	crossNamespace.trafficExtensionsByNamespace = map[string][]*TrafficExtensionWrapper{"istio-system": {&rootDynamicModule, &rootWasm}}
+	rootNames := []types.NamespacedName{{Namespace: "istio-system", Name: "native"}, {Namespace: "istio-system", Name: "wasm"}}
+	for _, optIn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cross namespace opt-in=%t", optIn), func(t *testing.T) {
+			want := []string{"wasm"}
+			if optIn {
+				want = []string{"native", "wasm"}
+			}
+			proxy := &Proxy{ConfigNamespace: "other", IstioVersion: supported, Metadata: &NodeMetadata{EnableDynamicModules: StringBool(optIn)}}
+			var byName []string
+			for _, f := range crossNamespace.TrafficExtensionsByName(proxy, rootNames) {
+				byName = append(byName, f.Name)
+			}
+			assert.Equal(t, byName, want)
+			var byListener []string
+			for _, f := range crossNamespace.TrafficExtensions(proxy)[extensions.TrafficExtension_UNSPECIFIED] {
+				byListener = append(byListener, f.Name)
+			}
+			assert.Equal(t, byListener, want)
 		})
 	}
 }

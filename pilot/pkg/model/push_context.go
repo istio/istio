@@ -2502,7 +2502,9 @@ func (ps *PushContext) TrafficExtensionsByName(proxy *Proxy, names []types.Names
 		}
 		for _, filter := range ps.trafficExtensionsByNamespace[n.Namespace] {
 			if filter.Name == n.Name {
-				res = append(res, filter)
+				if filter.SupportedByProxy(proxy) {
+					res = append(res, filter)
+				}
 				break
 			}
 		}
@@ -2523,7 +2525,7 @@ func (ps *PushContext) TrafficExtensionsByListenerInfo(proxy *Proxy, info Listen
 	for _, ns := range slices.FilterDuplicates(lookupInNamespaces) {
 		if trafficExtensions, ok := ps.trafficExtensionsByNamespace[ns]; ok {
 			for _, filter := range trafficExtensions {
-				if filter.MatchType(chainType) && filter.MatchListener(selectionOpts, info) {
+				if filter.SupportedByProxy(proxy) && filter.MatchType(chainType) && filter.MatchListener(selectionOpts, info) {
 					matchedFilters[filter.Phase] = append(matchedFilters[filter.Phase], filter)
 				}
 			}

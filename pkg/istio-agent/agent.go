@@ -158,6 +158,11 @@ type AgentOptions struct {
 	DNSCapture bool
 	// DeltaNDS is the effective ISTIO_META_DELTA_NDS intent flag used to install incremental handling.
 	DeltaNDS bool
+
+	// EnableDynamicModules is the ISTIO_META_ENABLE_DYNAMIC_MODULES opt-in. Without it, the agent rejects
+	// TrafficExtension DynamicModules instead of fetching them. DynamicModules configured with an
+	// EnvoyFilter are not affected.
+	EnableDynamicModules bool
 	// Enables DNS server at Gateways.
 	DNSAtGateway bool
 	// DNSAddr is the DNS capture address

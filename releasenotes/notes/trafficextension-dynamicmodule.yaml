@@ -1,0 +1,23 @@
+apiVersion: release-notes/v2
+kind: feature
+area: extensibility
+releaseNotes:
+- |
+  **Added** support for HTTP and Network DynamicModule filters in TrafficExtension.
+  DynamicModules are native shared libraries that run unsandboxed inside the Envoy
+  process, with the same privileges as the proxy. A faulty or malicious module can
+  crash the proxy or access all traffic and secrets it handles.
+  Proxies therefore have to opt in by setting `ISTIO_META_ENABLE_DYNAMIC_MODULES: "true"`
+  in their `proxyMetadata`, for example with the `proxy.istio.io/config` annotation.
+  Istiod does not send TrafficExtension DynamicModule filters to other proxies, and their agents
+  do not fetch them. DynamicModules configured with an `EnvoyFilter` are not affected.
+  DynamicModule filters require proxies running Istio 1.33 or later. Older proxies,
+  for example during a rolling upgrade, do not receive the filter at all, so traffic
+  through them is not processed by it. Take this into account for filters in the
+  `AUTHN` and `AUTHZ` phases.
+  The agent downloads native libraries from HTTP or OCI sources. OCI images must
+  identify a matching Linux architecture; multi-platform images are selected for
+  the agent's architecture. Images package the library as `plugin.so` in the final tar layer.
+  The maximum DynamicModule binary size is configured with
+  `ISTIO_DYNAMIC_MODULE_MAX_BINARY_SIZE_BYTES` (default 256MB), separately from
+  `ISTIO_WASM_MAX_BINARY_SIZE_BYTES`.
