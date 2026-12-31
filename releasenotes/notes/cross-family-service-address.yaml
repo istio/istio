@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: feature
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Added** `PILOT_ENABLE_CROSS_FAMILY_SERVICE_ADDRESS`, disabled by default, which lets a single-stack workload reach a
+    Kubernetes Service that only exists in clusters of the other IP family. The workload is given a ClusterIP of its own
+    family from another cluster if there is one, and otherwise a stand-in address from
+    `PILOT_CROSS_FAMILY_SERVICE_ADDRESS_IPV4_PREFIX` (default `244.0.0.0/6`) or
+    `PILOT_CROSS_FAMILY_SERVICE_ADDRESS_IPV6_PREFIX` (default `2001:2:0:f0f1::/64`). Stand-in addresses are only used
+    by proxies with DNS capture and address auto-allocation enabled.
