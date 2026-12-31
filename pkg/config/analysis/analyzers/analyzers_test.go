@@ -230,6 +230,10 @@ var testGrid = []testCase{
 			{msg.ReferencedResourceNotFound, "Gateway defaultgateway-bogusCredentialName"},
 			{msg.ReferencedResourceNotFound, "Gateway customgateway-wrongnamespace"},
 			{msg.ReferencedResourceNotFound, "Gateway bogusgateway"},
+			{msg.ReferencedResourceNotFound, "Gateway k8sgw-wrong-uri-namespace"},
+			{msg.ReferencedResourceNotFound, "Gateway k8sgw-malformed-uri"},
+			{msg.InvalidGatewayCredential, "Gateway gateway-ns/k8sgw-invalid-uri"},
+			{msg.InvalidGatewayCredential, "Gateway gateway-ns/plaingw-invalid-secret"},
 		},
 	},
 	{
@@ -1339,6 +1343,40 @@ func TestAnalyzersHaveDescription(t *testing.T) {
 
 	for _, a := range All() {
 		g.Expect(a.Metadata().Description).ToNot(Equal(""))
+	}
+}
+
+// Invalid credentials should report the Gateway's own namespace, not the selected Pod or Secret namespace.
+func TestGatewaySecretGatewayNamespace(t *testing.T) {
+	g := NewWithT(t)
+	tc := testCase{
+		name:       "gatewaySecretGatewayNamespace",
+		inputFiles: []string{"testdata/gateway-secrets.yaml"},
+		analyzer:   &gateway.SecretAnalyzer{},
+	}
+	sa, err := setupAnalyzerForCase(tc, nil)
+	g.Expect(err).ToNot(HaveOccurred())
+	result, err := runAnalyzer(sa)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	expected := map[string]bool{
+		"Gateway k8sgw-invalid-uri in namespace gateway-ns":      false,
+		"Gateway plaingw-invalid-secret in namespace gateway-ns": false,
+	}
+	for _, m := range result.Messages {
+		if m.Type != msg.InvalidGatewayCredential {
+			continue
+		}
+		for substring := range expected {
+			if strings.Contains(m.String(), substring) {
+				expected[substring] = true
+				g.Expect(m.String()).ToNot(ContainSubstring("istio-system"))
+				g.Expect(m.String()).ToNot(ContainSubstring("secret-ns"))
+			}
+		}
+	}
+	for substring, found := range expected {
+		g.Expect(found).To(BeTrue(), "expected message containing %q", substring)
 	}
 }
 
