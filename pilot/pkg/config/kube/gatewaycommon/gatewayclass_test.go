@@ -21,11 +21,15 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
+	gwfeatures "sigs.k8s.io/gateway-api/pkg/features"
 
 	"istio.io/istio/pilot/pkg/features"
+	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/kclient/clienttest"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 )
 
@@ -93,7 +97,7 @@ func TestClassController(t *testing.T) {
 }
 
 func TestGetClassStatus(t *testing.T) {
-	status := GetClassStatus(nil, 1)
+	status := GetClassStatus(nil, ClassInfo{}, 1)
 	if status == nil {
 		t.Fatal("GetClassStatus returned nil")
 	}
@@ -117,4 +121,27 @@ func TestGetClassStatus(t *testing.T) {
 	if !found {
 		t.Error("Accepted condition not found")
 	}
+}
+
+func TestClassSupportedFeatures(t *testing.T) {
+	// init() in deploymentcontroller_test.go enables agentgateway
+	for controller, wantMisdirected := range map[gateway.GatewayController]bool{
+		gateway.GatewayController(features.ManagedGatewayController): false,
+		constants.ManagedAgentgatewayController:                      true,
+	} {
+		t.Run(string(controller), func(t *testing.T) {
+			got := slices.Map(ClassInfos[controller].SupportedFeatures, func(f gateway.SupportedFeature) gwfeatures.FeatureName {
+				return gwfeatures.FeatureName(f.Name)
+			})
+			assert.Equal(t, len(got) <= 64, true) // MaxItems in the CRD
+			assert.Equal(t, got, slices.Sort(slices.Clone(got)))
+			assert.Equal(t, slices.Contains(got, gwfeatures.MeshFeature.Name), false)
+			assert.Equal(t, slices.Contains(got, gwfeatures.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name), wantMisdirected)
+		})
+	}
+
+	t.Run("stale features are cleared", func(t *testing.T) {
+		stale := &gateway.GatewayClassStatus{SupportedFeatures: []gateway.SupportedFeature{{Name: "Stale"}}}
+		assert.Equal(t, len(GetClassStatus(stale, ClassInfo{}, 1).SupportedFeatures), 0)
+	})
 }

@@ -42,6 +42,9 @@ type ClassInfo struct {
 	// SupportsListenerSet declares whether a given class supports ListenerSet
 	SupportsListenerSet bool
 
+	// SupportedFeatures is published on the GatewayClass status. Unset for classes we do not run conformance against.
+	SupportedFeatures []gateway.SupportedFeature
+
 	// DisableNameSuffix, if set, will avoid appending -<class> to names
 	DisableNameSuffix bool
 
@@ -123,6 +126,7 @@ func GetClassInfos() map[gateway.GatewayController]ClassInfo {
 			AddressType:         gateway.HostnameAddressType,
 			ControllerLabel:     constants.ManagedGatewayControllerLabel,
 			SupportsListenerSet: true,
+			SupportedFeatures:   gatewayClassFeatures(SupportedFeatures.UnsortedList()),
 		},
 	}
 
@@ -161,6 +165,7 @@ func GetClassInfos() map[gateway.GatewayController]ClassInfo {
 			AddressType:         gateway.HostnameAddressType,
 			ControllerLabel:     constants.ManagedGatewayControllerLabel,
 			SupportsListenerSet: true,
+			SupportedFeatures:   gatewayClassFeatures(AgentgatewaySupportedFeatures.UnsortedList()),
 		}
 		if features.EnableAmbientWaypoints {
 			m[constants.ManagedAgentgatewayWaypointController] = ClassInfo{

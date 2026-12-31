@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/gateway-api/pkg/features"
 	"sigs.k8s.io/yaml"
 
-	"istio.io/istio/pilot/pkg/config/kube/gateway"
+	"istio.io/istio/pilot/pkg/config/kube/gatewaycommon"
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/test/env"
@@ -95,15 +95,8 @@ func TestGatewayConformanceAgentgateway(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			supportedFeatures := gateway.SupportedFeatures.Clone().
-				Delete(features.MeshClusterIPMatchingFeature). // https://github.com/istio/istio/issues/44702
-				// The agentgateway data plane implements HTTP 421 detection for misdirected requests on
-				// HTTPS listeners sharing a port, unlike the Envoy-based sidecar/ambient data planes. This
-				// feature is disabled in the shared gateway.SupportedFeatures set, so opt back in here.
-				Insert(features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature)
-			// Backend client certificate support (spec.tls.backend.clientCertificateRef) is implemented
-			// for agentgateway even though it is disabled in the shared gateway.SupportedFeatures.
-			supportedFeatures.Insert(features.GatewayBackendClientCertificateFeature)
+			supportedFeatures := gatewaycommon.AgentgatewaySupportedFeatures.Clone().
+				Delete(features.MeshClusterIPMatchingFeature) // https://github.com/istio/istio/issues/44702
 
 			// Standard-only selection goes through SkipTests, leaving supportedFeatures to
 			// advertise what Istio actually implements. Conformance tests read it at runtime

@@ -25,6 +25,7 @@ import (
 	"istio.io/istio/pkg/kube"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/kclient"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/util/istiomultierror"
 )
 
@@ -107,7 +108,7 @@ func (c *ClassController) reconcileClass(class k8sv1.ObjectName) error {
 }
 
 // GetClassStatus returns the status for a GatewayClass
-func GetClassStatus(existing *k8sv1.GatewayClassStatus, gen int64) *k8sv1.GatewayClassStatus {
+func GetClassStatus(existing *k8sv1.GatewayClassStatus, classInfo ClassInfo, gen int64) *k8sv1.GatewayClassStatus {
 	if existing == nil {
 		existing = &k8sv1.GatewayClassStatus{}
 	}
@@ -119,5 +120,7 @@ func GetClassStatus(existing *k8sv1.GatewayClassStatus, gen int64) *k8sv1.Gatewa
 		Reason:             string(k8sv1.GatewayClassConditionStatusAccepted),
 		Message:            "Handled by Istio controller",
 	})
+	// Set even when empty, to clear values written by another Istio version
+	existing.SupportedFeatures = slices.Clone(classInfo.SupportedFeatures)
 	return existing
 }

@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package gateway
+package gatewaycommon
 
 import (
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/gateway-api/pkg/features"
+
+	"istio.io/istio/pkg/slices"
 )
 
 // TODO: Fix skipped tests and reenable these features.
@@ -39,3 +42,19 @@ var skippedExtendedFeatures = []features.Feature{
 }
 
 var SupportedFeatures = features.AllFeatures.Clone().Delete(skippedExtendedFeatures...)
+
+// AgentgatewaySupportedFeatures additionally covers HTTP 421 detection, which only the agentgateway data plane implements.
+var AgentgatewaySupportedFeatures = SupportedFeatures.Clone().Insert(features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature)
+
+// gatewayClassFeatures leaves out mesh features, which belong on the Mesh resource, and sorts by name as the API requires.
+func gatewayClassFeatures(all []features.Feature) []gatewayv1.SupportedFeature {
+	res := slices.MapFilter(all, func(f features.Feature) *gatewayv1.SupportedFeature {
+		if features.MeshCoreFeatures.Has(f) || features.MeshExtendedFeatures.Has(f) {
+			return nil
+		}
+		return &gatewayv1.SupportedFeature{Name: gatewayv1.FeatureName(f.Name)}
+	})
+	return slices.SortBy(res, func(f gatewayv1.SupportedFeature) gatewayv1.FeatureName {
+		return f.Name
+	})
+}
