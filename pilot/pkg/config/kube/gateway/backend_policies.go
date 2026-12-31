@@ -123,6 +123,10 @@ var TypedNamespacedNamePerHostIndexCollectionFunc = krt.WithIndexCollectionFromS
 
 func (b BackendPolicy) Equals(other BackendPolicy) bool {
 	return b.Source == other.Source &&
+		b.TargetIndex == other.TargetIndex &&
+		b.Target == other.Target &&
+		b.Host == other.Host &&
+		b.CreationTime.Equal(other.CreationTime) &&
 		ptr.Equal(b.SectionName, other.SectionName) &&
 		ptr.Equal(b.Port, other.Port) &&
 		protoconv.Equals(b.TLS, other.TLS) &&

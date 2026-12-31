@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63596
+releaseNotes:
+  - |
+    **Fixed** an issue where moving a `BackendTLSPolicy` `targetRefs` between ServiceEntries with the same hostname left the synthesized `DestinationRule` on the previous port.
