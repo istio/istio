@@ -24,6 +24,7 @@ import (
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	model "istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking"
+	"istio.io/istio/pkg/slices"
 )
 
 func TestGetMinTLSVersion(t *testing.T) {
@@ -98,5 +99,15 @@ func TestGetMTLSCipherSuites(t *testing.T) {
 				t.Errorf("unexpected cipher suites: %v", diff)
 			}
 		})
+	}
+}
+
+func TestBuildInboundTLSSignatureAlgorithms(t *testing.T) {
+	testNode := &model.Proxy{Metadata: &model.NodeMetadata{}}
+	got := BuildInboundTLS(model.MTLSStrict, testNode, networking.ListenerProtocolTCP, []string{},
+		tls.TlsParameters_TLSv1_2, &meshconfig.MeshConfig{})
+	algs := got.GetCommonTlsContext().GetTlsParams().GetSignatureAlgorithms()
+	if !slices.Contains(algs, "mldsa65") {
+		t.Errorf("inbound mTLS must accept mldsa65, got %v", algs)
 	}
 }

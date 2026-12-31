@@ -32,6 +32,7 @@ import (
 	"istio.io/istio/pilot/pkg/model/credentials"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/protocol"
+	pm "istio.io/istio/pkg/model"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/pkg/spiffe"
 )
@@ -1126,6 +1127,31 @@ func TestApplyCredentialSDSToServerCommonTLSContext(t *testing.T) {
 				}
 			} else if tlsContext.ValidationContextType != nil {
 				t.Error("unexpected validation context")
+			}
+		})
+	}
+}
+
+func TestApplyMeshSignatureAlgorithmsProxyVersion(t *testing.T) {
+	cases := []struct {
+		name    string
+		version *model.IstioVersion
+		want    []string
+	}{
+		{name: "1.31.2", version: &model.IstioVersion{Major: 1, Minor: 31, Patch: 2}, want: pm.MeshSignatureAlgorithms},
+		{name: "1.32", version: &model.IstioVersion{Major: 1, Minor: 32, Patch: 0}, want: pm.MeshSignatureAlgorithms},
+		{name: "unknown version", version: nil, want: pm.MeshSignatureAlgorithms},
+		{name: "1.31.1", version: &model.IstioVersion{Major: 1, Minor: 31, Patch: 1}, want: nil},
+		{name: "1.30", version: &model.IstioVersion{Major: 1, Minor: 30, Patch: 65535}, want: nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &auth.CommonTlsContext{}
+
+			ApplyMeshSignatureAlgorithms(ctx, tc.version)
+			if diff := cmp.Diff(tc.want, ctx.GetTlsParams().GetSignatureAlgorithms()); diff != "" {
+				t.Errorf("signature algorithms (-want +got):\n%s", diff)
 			}
 		})
 	}

@@ -22,17 +22,42 @@ import (
 	meshconfig "istio.io/api/mesh/v1alpha1"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pkg/config/constants"
+	common_features "istio.io/istio/pkg/features"
 	"istio.io/istio/pkg/jwt"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/security"
 	"istio.io/istio/security/pkg/credentialfetcher"
 	"istio.io/istio/security/pkg/nodeagent/cafile"
+	pkiutil "istio.io/istio/security/pkg/pki/util"
 )
 
 // Similar with ISTIO_META_, which is used to customize the node metadata - this customizes extra CA header.
 const caHeaderPrefix = "CA_HEADER_"
 
 func NewSecurityOptions(proxyConfig *meshconfig.ProxyConfig, stsPort int, tokenManagerPlugin string) (*security.Options, error) {
+	if workloadKeyAlgorithmEnv != "" {
+		alg, err := pkiutil.ParseKeyAlgorithm(workloadKeyAlgorithmEnv)
+		if err != nil {
+			return nil, fmt.Errorf("invalid WORKLOAD_KEY_ALGORITHM: %w", err)
+		}
+
+		switch alg {
+		case pkiutil.KeyAlgorithmMLDSA44, pkiutil.KeyAlgorithmMLDSA65, pkiutil.KeyAlgorithmMLDSA87:
+			if common_features.CompliancePolicy == common_features.FIPS_140_2 ||
+				common_features.CompliancePolicy == common_features.FIPS_140_3 {
+				return nil, fmt.Errorf("WORKLOAD_KEY_ALGORITHM %s is not supported with COMPLIANCE_POLICY %s: "+
+					"ML-DSA needs TLS 1.3 and a non-FIPS Envoy build", alg, common_features.CompliancePolicy)
+			}
+
+			if proxyConfig.GetPrivateKeyProvider() != nil {
+				return nil, fmt.Errorf("WORKLOAD_KEY_ALGORITHM %s is not supported with a private key provider "+
+					"(CryptoMB, QAT): they accept only RSA and ECDSA keys", alg)
+			}
+		default:
+			// RSA and ECDSA work with every compliance policy and private key provider.
+		}
+	}
+
 	o := &security.Options{
 		CAEndpoint:                           caEndpointEnv,
 		CAProviderName:                       caProviderEnv,
@@ -46,6 +71,7 @@ func NewSecurityOptions(proxyConfig *meshconfig.ProxyConfig, stsPort int, tokenM
 		XdsAuthProvider:                      xdsAuthProvider.Get(),
 		TrustDomain:                          trustDomainEnv,
 		WorkloadRSAKeySize:                   workloadRSAKeySizeEnv,
+		WorkloadKeyAlgorithm:                 workloadKeyAlgorithmEnv,
 		Pkcs8Keys:                            pkcs8KeysEnv,
 		ECCSigAlg:                            eccSigAlgEnv,
 		ECCCurve:                             eccCurvEnv,
