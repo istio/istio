@@ -75,10 +75,17 @@ func RunAsHostWithCgroup(f func() error) error {
 	if f == nil {
 		return nil
 	}
-	return runInNamespaces([]namespaceTarget{
-		{"net", pconstants.HostNetNSPath, unix.CLONE_NEWNET},
-		{"cgroup", HostCgroupNSPath(), unix.CLONE_NEWCGROUP},
-	}, f)
+	return runInNamespaces(hostNamespaces(), f)
+}
+
+func hostNamespaces() []namespaceTarget {
+	targets := []namespaceTarget{{"cgroup", HostCgroupNSPath(), unix.CLONE_NEWCGROUP}}
+	// As in RunAsHost: we are already there, and SelfNetNSPath names the main thread's netns,
+	// which may be a pod's while that thread is running in it.
+	if pconstants.HostNetNSPath != pconstants.SelfNetNSPath {
+		targets = append([]namespaceTarget{{"net", pconstants.HostNetNSPath, unix.CLONE_NEWNET}}, targets...)
+	}
+	return targets
 }
 
 type namespaceTarget struct {

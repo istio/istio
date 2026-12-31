@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	pconstants "istio.io/istio/cni/pkg/constants"
+	"istio.io/istio/pkg/test"
 	"istio.io/istio/pkg/test/util/assert"
 )
 
@@ -88,4 +89,25 @@ func TestHostCgroupSelection(t *testing.T) {
 	assert.Equal(t, HostProcfsMounted(), true)
 	assert.Equal(t, HostCgroupNSPath(), filepath.Join(pconstants.HostMountsPath, "proc/1/ns/cgroup"))
 	assert.Equal(t, HostCgroupRoot(), filepath.Join(pconstants.HostMountsPath, "proc/1/root/sys/fs/cgroup"))
+}
+
+func TestHostNamespaces(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		netPath string
+		want    []string
+	}{
+		// /proc/self names the main thread's netns, which need not be the caller's.
+		{"shared host network", pconstants.SelfNetNSPath, []string{"cgroup"}},
+		{"own network", "/host/proc/1/ns/net", []string{"net", "cgroup"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &pconstants.HostNetNSPath, tc.netPath)
+			var got []string
+			for _, target := range hostNamespaces() {
+				got = append(got, target.name)
+			}
+			assert.Equal(t, got, tc.want)
+		})
+	}
 }
