@@ -1782,3 +1782,35 @@ func TestExtractServicePortsStableAcrossListenerSetOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractServicePortsStableAcrossListenerSetChanges(t *testing.T) {
+	test.SetForTest(t, &features.EnableQUICListeners, true)
+	gw := k8s.Gateway{}
+	http := k8s.Listener{Name: "web", Port: 80, Protocol: k8s.HTTPProtocolType}
+	a := k8s.Listener{Name: "a-host", Port: 443, Protocol: k8s.HTTPSProtocolType, Hostname: ptr.Of(k8s.Hostname("a.example.com"))}
+	z := k8s.Listener{Name: "z-host", Port: 443, Protocol: k8s.HTTPSProtocolType, Hostname: ptr.Of(k8s.Hostname("z.example.com"))}
+
+	// Adding a-host used to rename port 443 and move it ahead of port 80.
+	ports := extractServicePorts(gw, []k8s.Listener{http, z})
+	assert.Equal(t, extractServicePorts(gw, []k8s.Listener{http, z, a}), ports)
+	assert.Equal(t, extractServicePorts(gw, []k8s.Listener{http, a}), ports)
+	assert.Equal(t, ports, []corev1.ServicePort{
+		{Name: "status-port", Port: 15021, Protocol: corev1.ProtocolTCP, AppProtocol: ptr.Of("tcp")},
+		{Name: "port-80", Port: 80, Protocol: corev1.ProtocolTCP, AppProtocol: ptr.Of("http")},
+		{Name: "port-443", Port: 443, Protocol: corev1.ProtocolTCP, AppProtocol: ptr.Of("https")},
+		{Name: "port-443-quic", Port: 443, Protocol: corev1.ProtocolUDP, AppProtocol: ptr.Of("https")},
+	})
+}
+
+func TestExtractServicePortsGatewayNamePrecedence(t *testing.T) {
+	test.SetForTest(t, &features.EnableQUICListeners, false)
+	gw := k8s.Gateway{Spec: k8s.GatewaySpec{Listeners: []k8s.Listener{
+		{Name: "port-443", Port: 80, Protocol: k8s.HTTPProtocolType},
+	}}}
+	ports := extractServicePorts(gw, []k8s.Listener{
+		{Name: "other", Port: 80, Protocol: k8s.HTTPProtocolType},
+		{Name: "secure", Port: 443, Protocol: k8s.HTTPSProtocolType},
+	})
+	names := slices.Map(ports, func(p corev1.ServicePort) string { return p.Name })
+	assert.Equal(t, names, []string{"status-port", "port-443", "port-443-443"})
+}
