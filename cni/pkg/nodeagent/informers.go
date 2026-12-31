@@ -386,14 +386,23 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		// syscall. Re-asserting only when the IPs change, still self-heals it.
 		if isEnrolled && shouldBeEnabled && !isTerminated {
 			podIPs := util.GetPodIPsIfPresent(currentPod)
-			if len(podIPs) > 0 && !slices.EqualUnordered(podIPs, util.GetPodIPsIfPresent(oldPod)) {
+			ipsChanged := len(podIPs) > 0 && !slices.EqualUnordered(podIPs, util.GetPodIPsIfPresent(oldPod))
+			if ipsChanged {
 				if err := s.dataplane.SyncHostProbeIPSet(currentPod, podIPs); err != nil {
 					log.Warnf("failed to sync host probe ipset for enrolled pod, will retry: %v", err)
 					return err
 				}
-				// A new pod IP is the observable side of a replaced sandbox: the pod keeps its UID,
-				// so nothing else reports that the network namespace this pod was enrolled in - and
-				// with it its redirection rules and its ztunnel proxy - is gone.
+			}
+			// A replaced sandbox keeps the pod UID, and with some IPAMs (e.g. OVN-Kubernetes)
+			// the pod also keeps its IP, so a new IP cannot be the only trigger. The containers
+			// are always recreated into the new sandbox, so a replaced container ID is the
+			// reliable observable that the network namespace this pod was enrolled in - and
+			// with it its redirection rules and its ztunnel proxy - may be gone. A container
+			// ID showing up on a container's first start does not count, as the check
+			// behind ReconcileEnrollment walks /proc, which is too much for every start:
+			// only an ID lost, changed, or back after a restart does.
+			// ReconcileEnrollment is a no-op when the pod is still in its enrolled namespace.
+			if ipsChanged || containerIDReplaced(oldPod, currentPod) {
 				if err := s.dataplane.ReconcileEnrollment(s.ctx, []*corev1.Pod{currentPod}); err != nil {
 					log.Warnf("failed to reconcile enrollment for pod, will retry: %v", err)
 					return err
@@ -472,4 +481,34 @@ func (s *InformerHandlers) reconcilePod(input any) error {
 		}
 	}
 	return nil
+}
+
+// podContainerStatuses returns container name -> status across init, regular and
+// ephemeral containers (names are unique across all three).
+func podContainerStatuses(pod *corev1.Pod) map[string]corev1.ContainerStatus {
+	out := make(map[string]corev1.ContainerStatus)
+	for _, ss := range [][]corev1.ContainerStatus{
+		pod.Status.InitContainerStatuses,
+		pod.Status.ContainerStatuses,
+		pod.Status.EphemeralContainerStatuses,
+	} {
+		for _, cs := range ss {
+			out[cs.Name] = cs
+		}
+	}
+	return out
+}
+
+// containerIDReplaced reports whether a container lost its recorded ID, got a different
+// one, or got one back after a restart. The last case matters because the kubelet reports
+// a lost container before it creates the new sandbox, so the check run at that point finds
+// nothing. A first start has no ID and no restarts, so it does not count.
+func containerIDReplaced(oldPod, currentPod *corev1.Pod) bool {
+	current := podContainerStatuses(currentPod)
+	for name, old := range podContainerStatuses(oldPod) {
+		if current[name].ContainerID != old.ContainerID && (old.ContainerID != "" || old.RestartCount > 0) {
+			return true
+		}
+	}
+	return false
 }
