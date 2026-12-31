@@ -1551,6 +1551,52 @@ func TestWorkloadInstances(t *testing.T) {
 				}
 				expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", nil, nodeMeta)
 			})
+
+			// A Service with no selector whose EndpointSlice is written by hand, without a targetRef, as
+			// scale-to-zero activators do. The endpoint has no Pod of its own, so whether it can take HBONE
+			// depends on the workload that holds its address.
+			podlessService := func(ns string) *v1.Service {
+				svc := service.DeepCopy()
+				svc.Namespace = ns
+				svc.Spec.Selector = nil
+				return svc
+			}
+			t.Run("Service with a pod-less endpoint: captured pod in the same namespace", func(t *testing.T) {
+				s := xds.NewFakeDiscoveryServer(t, opts)
+				makePod(t, s.KubeClient().Kube(), pod)
+				makeService(t, s.KubeClient().Kube(), podlessService(namespace))
+				createEndpointSlice(t, s.KubeClient().Kube(), "manual", "service", namespace,
+					[]v1.EndpointPort{{Name: "http", Port: 80}}, []string{pod.Status.PodIP})
+				expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", expectAmbient([]string{"1.2.3.4:80"}, ambient), nodeMeta)
+			})
+
+			t.Run("Service with a pod-less endpoint: captured pod in the same namespace, seen after the slice", func(t *testing.T) {
+				s := xds.NewFakeDiscoveryServer(t, opts)
+				makeService(t, s.KubeClient().Kube(), podlessService(namespace))
+				createEndpointSlice(t, s.KubeClient().Kube(), "manual", "service", namespace,
+					[]v1.EndpointPort{{Name: "http", Port: 80}}, []string{pod.Status.PodIP})
+				expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", []string{"1.2.3.4:80"}, nodeMeta)
+				makePod(t, s.KubeClient().Kube(), pod)
+				expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", expectAmbient([]string{"1.2.3.4:80"}, ambient), nodeMeta)
+			})
+
+			t.Run("Service with a pod-less endpoint: captured pod in another namespace", func(t *testing.T) {
+				s := xds.NewFakeDiscoveryServer(t, opts)
+				makePod(t, s.KubeClient().Kube(), pod)
+				makeService(t, s.KubeClient().Kube(), podlessService("activator"))
+				createEndpointSlice(t, s.KubeClient().Kube(), "manual", "service", "activator",
+					[]v1.EndpointPort{{Name: "http", Port: 80}}, []string{pod.Status.PodIP})
+				expectEndpoints(t, s, "outbound|80||service.activator.svc.cluster.local", expectAmbient([]string{"1.2.3.4:80"}, ambient), nodeMeta)
+			})
+
+			t.Run("Service with a pod-less endpoint: address of no workload", func(t *testing.T) {
+				s := xds.NewFakeDiscoveryServer(t, opts)
+				makePod(t, s.KubeClient().Kube(), pod)
+				makeService(t, s.KubeClient().Kube(), podlessService(namespace))
+				createEndpointSlice(t, s.KubeClient().Kube(), "manual", "service", namespace,
+					[]v1.EndpointPort{{Name: "http", Port: 80}}, []string{"5.6.7.8"})
+				expectEndpoints(t, s, "outbound|80||service.namespace.svc.cluster.local", []string{"5.6.7.8:80"}, nodeMeta)
+			})
 		})
 	}
 }
