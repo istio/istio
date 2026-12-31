@@ -1,0 +1,12 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63532
+releaseNotes:
+  - |
+    **Fixed** an issue in multicluster meshes where a managed Gateway API `Gateway` could report another cluster's
+    addresses in `status.addresses`: its LoadBalancer address, or for classes that report IP addresses (such as
+    `istio-east-west` and `istio-waypoint`) its ClusterIP. This happened when a Gateway with the same name and namespace
+    existed in another cluster and the local Service was not yet known to istiod. Managed Gateways now wait for their
+    own cluster's Service.
