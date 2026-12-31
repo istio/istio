@@ -35,6 +35,7 @@ import (
 	"istio.io/istio/istioctl/pkg/cli"
 	operator "istio.io/istio/operator/pkg/apis"
 	operatorvalidate "istio.io/istio/operator/pkg/apis/validation"
+	"istio.io/istio/pilot/pkg/config/kube/crd"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/protocol"
@@ -93,6 +94,11 @@ func (v *validator) validateResource(istioNamespace, defaultNamespace string, un
 		}
 		if err = checkFields(un); err != nil {
 			return nil, err
+		}
+		if spec, ok := un.Object["spec"].(map[string]any); ok {
+			if err := crd.CheckSpecOneofs(schema, spec); err != nil {
+				return nil, err
+			}
 		}
 
 		// If object to validate has no namespace, set it (the validity of a CR

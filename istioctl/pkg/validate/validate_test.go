@@ -318,6 +318,24 @@ spec:
           host: c
           subset: v2
         weight: -15`
+	validTrafficExtensionYAML = `
+apiVersion: extensions.istio.io/v1alpha1
+kind: TrafficExtension
+metadata:
+  name: valid-traffic-extension
+spec:
+  lua:
+    inlineCode: function envoy_on_request(h) end`
+	multiOneofTrafficExtensionYAML = `
+apiVersion: extensions.istio.io/v1alpha1
+kind: TrafficExtension
+metadata:
+  name: multi-oneof-traffic-extension
+spec:
+  wasm:
+    url: oci://example.com/plugin:v1
+  lua:
+    inlineCode: function envoy_on_request(h) end`
 	invalidVirtualServiceJSON = `{
 "apiVersion": "networking.istio.io/v1alpha3",
 "kind": "VirtualService",
@@ -646,6 +664,16 @@ func TestValidateResource(t *testing.T) {
 			name:  "metric labels istio canonical",
 			in:    validIstioCanonical,
 			valid: true,
+		},
+		{
+			name:  "traffic extension single oneof member",
+			in:    validTrafficExtensionYAML,
+			valid: true,
+		},
+		{
+			name:  "traffic extension multiple oneof members",
+			in:    multiOneofTrafficExtensionYAML,
+			valid: false,
 		},
 	}
 

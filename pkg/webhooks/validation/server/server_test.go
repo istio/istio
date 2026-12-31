@@ -244,6 +244,48 @@ func TestAdmitInboundTrafficPolicy(t *testing.T) {
 	}
 }
 
+func TestAdmitTrafficExtension(t *testing.T) {
+	wh := createTestWebhook(t)
+	wh.schemas = collections.Pilot
+	const (
+		wasm = `"wasm":{"url":"oci://example.com/plugin:v1"}`
+		lua  = `"lua":{"inlineCode":"function envoy_on_request(h) end"}`
+		dm   = `"dynamicModule":{"url":"oci://example.com/module:v1"}`
+		dmSn = `"dynamic_module":{"url":"oci://example.com/module:v1"}`
+	)
+	for _, tt := range []struct {
+		name, spec string
+		allowed    bool
+	}{
+		{"wasm only", `{` + wasm + `}`, true},
+		{"lua only", `{` + lua + `}`, true},
+		{"dynamicModule only", `{` + dm + `}`, true},
+		{"wasm and lua", `{` + wasm + `,` + lua + `}`, false},
+		{"wasm and dynamicModule", `{` + wasm + `,` + dm + `}`, false},
+		{"lua and dynamicModule", `{` + lua + `,` + dm + `}`, false},
+		{"all three", `{` + wasm + `,` + lua + `,` + dm + `}`, false},
+		{"snake_case spelling", `{` + wasm + `,` + dmSn + `}`, false},
+		{"both spellings of one field", `{` + dm + `,` + dmSn + `}`, false},
+	} {
+		for _, operation := range []string{kube.Create, kube.Update} {
+			t.Run(fmt.Sprintf("%s/%s", tt.name, operation), func(t *testing.T) {
+				request := &kube.AdmissionRequest{
+					Kind:      metav1.GroupVersionKind{Group: "extensions.istio.io", Version: "v1alpha1", Kind: "TrafficExtension"},
+					Namespace: "default",
+					Operation: operation,
+					Object: runtime.RawExtension{Raw: []byte(fmt.Sprintf(
+						`{"apiVersion":"extensions.istio.io/v1alpha1","kind":"TrafficExtension","metadata":{"name":"te","namespace":"default"},"spec":%s}`,
+						tt.spec))},
+				}
+				response := wh.validate(request)
+				if response.Allowed != tt.allowed {
+					t.Fatalf("allowed=%v, got %v: %v", tt.allowed, response.Allowed, response.Result)
+				}
+			})
+		}
+	}
+}
+
 func makeTestReview(t *testing.T, valid bool, apiVersion string) []byte {
 	t.Helper()
 	review := admissionv1.AdmissionReview{
