@@ -1096,10 +1096,14 @@ func (c *Controller) WorkloadInstanceHandler(si *model.WorkloadInstance, event m
 }
 
 func (c *Controller) workloadInstanceHandler(si *model.WorkloadInstance, event model.Event) {
-	// ignore malformed workload entries. And ignore any workload entry that does not have a label
-	// as there is no way for us to select them
-	if si.Namespace == "" || len(si.Endpoint.Labels) == 0 {
+	// ignore malformed workload entries
+	if si.Namespace == "" {
 		return
+	}
+	// there is no way for us to select a workload entry that does not have a label. Handle it as a delete,
+	// as it may have had labels before
+	if len(si.Endpoint.Labels) == 0 {
+		event = model.EventDelete
 	}
 
 	// this is from a workload entry. Store it in separate index so that
@@ -1114,15 +1118,17 @@ func (c *Controller) workloadInstanceHandler(si *model.WorkloadInstance, event m
 
 	// find the workload entry's service by label selector
 	// rather than scanning through our internal map of model.services, get the services via the k8s apis
-	dummyPod := &v1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: si.Namespace, Labels: si.Endpoint.Labels},
+	selectsWorkload := func(svc *v1.Service) bool {
+		selector := labels.Instance(svc.Spec.Selector)
+		// services that matched the previous labels are included, as they may have to drop this workload entry
+		return selector.Match(si.Endpoint.Labels) || (previous != nil && selector.Match(previous.Endpoint.Labels))
 	}
 
 	// We got an instance update, which probably effects EDS. However, EDS is keyed by Hostname. We need to find all
 	// Hostnames (services) that were updated and recompute them
 	// find the services that map to this workload entry, fire off eds updates if the service is of type client-side lb
 	allServices := c.services.List(si.Namespace, klabels.Everything())
-	matchedServices := getPodServices(allServices, dummyPod)
+	matchedServices := slices.Filter(allServices, selectsWorkload)
 	matchedHostnames := slices.Map(matchedServices, func(e *v1.Service) host.Name {
 		return kube.ServiceHostname(e.Name, e.Namespace, c.opts.DomainSuffix)
 	})

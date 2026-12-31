@@ -2587,6 +2587,88 @@ func TestWorkloadInstanceHandler_WorkloadInstanceIndex(t *testing.T) {
 	verifyGetByIP("2.2.2.2", nil)
 }
 
+func TestWorkloadInstanceHandler_LabelChange(t *testing.T) {
+	const (
+		svcV1  = "svc-v1.nsA.svc.company.com"
+		svcV2  = "svc-v2.nsA.svc.company.com"
+		svcAll = "svc-all.nsA.svc.company.com"
+	)
+	newInstance := func(address string, lbls labels.Instance) *model.WorkloadInstance {
+		return &model.WorkloadInstance{
+			Name:      "workload",
+			Namespace: "nsA",
+			Endpoint: &model.IstioEndpoint{
+				Labels:    lbls,
+				Addresses: []string{address},
+			},
+		}
+	}
+
+	cases := []struct {
+		name    string
+		updated *model.WorkloadInstance
+		// addresses pushed for each service
+		want map[string][]string
+	}{
+		{
+			name:    "selected by another service",
+			updated: newInstance("2.2.2.2", labels.Instance{"app": "v2", "group": "vm"}),
+			want:    map[string][]string{svcV1: {}, svcV2: {"2.2.2.2"}, svcAll: {"2.2.2.2"}},
+		},
+		{
+			name:    "selected by another service with a new address",
+			updated: newInstance("3.3.3.3", labels.Instance{"app": "v2", "group": "vm"}),
+			want:    map[string][]string{svcV1: {}, svcV2: {"3.3.3.3"}, svcAll: {"3.3.3.3"}},
+		},
+		{
+			name:    "one label removed",
+			updated: newInstance("2.2.2.2", labels.Instance{"group": "vm"}),
+			want:    map[string][]string{svcV1: {}, svcAll: {"2.2.2.2"}},
+		},
+		{
+			name:    "all labels removed",
+			updated: newInstance("2.2.2.2", nil),
+			want:    map[string][]string{svcV1: {}, svcAll: {}},
+		},
+		{
+			// the cluster label is added by istiod, so it is there even if the workload entry has no labels
+			name:    "all labels but the cluster removed",
+			updated: newInstance("2.2.2.2", labels.Instance{label.TopologyCluster.Name: "cluster1"}),
+			want:    map[string][]string{svcV1: {}, svcAll: {}},
+		},
+		{
+			name:    "selected by the same services",
+			updated: newInstance("2.2.2.2", labels.Instance{"app": "v1", "group": "vm", "new": "label"}),
+			want:    map[string][]string{svcV1: {"2.2.2.2"}, svcAll: {"2.2.2.2"}},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			controller, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{})
+			createServiceWait(controller, "svc-v1", "nsA", []string{"10.0.0.1"}, nil, nil, []int32{8080}, map[string]string{"app": "v1"}, t)
+			createServiceWait(controller, "svc-v2", "nsA", []string{"10.0.0.2"}, nil, nil, []int32{8080}, map[string]string{"app": "v2"}, t)
+			createServiceWait(controller, "svc-all", "nsA", []string{"10.0.0.3"}, nil, nil, []int32{8080}, map[string]string{"group": "vm"}, t)
+
+			controller.workloadInstanceHandler(newInstance("2.2.2.2", labels.Instance{"app": "v1", "group": "vm"}), model.EventAdd)
+			fx.StrictMatchOrFail(t,
+				xdsfake.Event{Type: "eds", ID: svcV1, EndpointCount: 1},
+				xdsfake.Event{Type: "eds", ID: svcAll, EndpointCount: 1},
+				xdsfake.Event{Type: "proxy", ID: "2.2.2.2"})
+
+			controller.workloadInstanceHandler(tt.updated, model.EventUpdate)
+			got := map[string][]string{}
+			for range tt.want {
+				ev := fx.WaitOrFail(t, "eds")
+				got[ev.ID] = slices.Map(ev.Endpoints, (*model.IstioEndpoint).FirstAddressOrNil)
+			}
+			assert.Equal(t, got, tt.want)
+			fx.StrictMatchOrFail(t, xdsfake.Event{Type: "proxy", ID: tt.updated.Endpoint.FirstAddressOrNil()})
+			// each service is pushed only once
+			fx.AssertEmpty(t, 0)
+		})
+	}
+}
+
 func TestUpdateEdsCacheOnServiceUpdate(t *testing.T) {
 	controller, fx := NewFakeControllerWithOptions(t, FakeControllerOptions{})
 
