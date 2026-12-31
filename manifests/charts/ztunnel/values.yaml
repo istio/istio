@@ -33,6 +33,8 @@ _internal_defaults_do_not_set:
 
   # resourceName, if set, will override the naming of resources. If not set, will default to 'ztunnel'.
   # If you set this, you MUST also set `trustedZtunnelName` in the `istiod` chart.
+  # To run multiple ztunnel releases, give each a unique resourceName and list
+  # all of them comma-separated in `trustedZtunnelName`.
   resourceName: ""
 
   # Labels to apply to all top level resources
