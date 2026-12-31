@@ -608,11 +608,15 @@ func BuildSidecarOutboundVirtualHosts(node *model.Proxy, push *model.PushContext
 			DNSDomain:       node.DNSDomain,
 			DNSCapture:      bool(node.Metadata.DNSCapture),
 			DNSAutoAllocate: bool(node.Metadata.DNSAutoAllocate),
-			CatchAllCluster: catchAllCluster(node),
 			ListenerPort:    listenerPort,
 			Services:        services,
 			VirtualServices: virtualServices,
 			EnvoyFilterKeys: efKeys,
+		}
+		// Sniffed routes (host:port) have no catch-all virtual host, so they can be shared across workloads
+		// with different outbound traffic policies.
+		if _, useSniffing, _ := extractListenerPort(routeName); !useSniffing {
+			routeCache.CatchAllCluster = catchAllCluster(node)
 		}
 		// Compute a conservative dependency set before building route protos. This lets a cache hit
 		// skip VirtualHost and Route construction entirely.

@@ -47,7 +47,8 @@ type Cache struct {
 	// This depends on DNSCapture.
 	DNSAutoAllocate bool
 	// CatchAllCluster is the cluster that receives traffic to unknown destinations. It reflects the proxy's
-	// outbound traffic policy, including any egress proxy.
+	// outbound traffic policy, including any egress proxy. It is empty for sniffed routes (host:port), which
+	// have no catch-all virtual host.
 	CatchAllCluster string
 
 	ListenerPort int
