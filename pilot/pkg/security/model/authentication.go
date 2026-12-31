@@ -187,12 +187,17 @@ func ApplyToCommonTLSContext(tlsContext *tls.CommonTlsContext, proxy *model.Prox
 	applyToCommonTLSContext(tlsContext, proxy, subjectAltNames, crl, trustDomainAliases, validateClient, tlsCertificates, allowInsecure, false)
 }
 
+// SupportsFileCRLRotation reports whether the proxy's agent supports paired CA and CRL SDS resources.
+func SupportsFileCRLRotation(version *model.IstioVersion) bool {
+	return version != nil && version.Compare(&model.IstioVersion{Major: 1, Minor: 33}) >= 0
+}
+
 // ApplyToCommonTLSContextForGateway configures mounted Gateway certificates, including rotating file CRLs for supported agents.
 func ApplyToCommonTLSContextForGateway(tlsContext *tls.CommonTlsContext, proxy *model.Proxy,
 	subjectAltNames []string, crl string, trustDomainAliases []string, validateClient bool,
 	tlsCertificates []*networking.ServerTLSSettings_TLSCertificate, allowInsecure bool,
 ) {
-	fileCRL := proxy.IstioVersion != nil && proxy.VersionGreaterOrEqual(&model.IstioVersion{Major: 1, Minor: 33})
+	fileCRL := SupportsFileCRLRotation(proxy.IstioVersion)
 	applyToCommonTLSContext(tlsContext, proxy, subjectAltNames, crl, trustDomainAliases, validateClient, tlsCertificates, allowInsecure, fileCRL)
 }
 

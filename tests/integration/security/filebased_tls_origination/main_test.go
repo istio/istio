@@ -133,6 +133,9 @@ func setupApps(ctx resource.Context, appNs namespace.Getter,
 	if err := createSecretClientCerts(ctx, appNamespace); err != nil {
 		return err
 	}
+	if err := createClientCRLSecret(ctx, appNamespace); err != nil {
+		return err
+	}
 	var customConfig []echo.Config
 	client := echo.Config{
 		Service:   "client",
@@ -144,8 +147,11 @@ func setupApps(ctx resource.Context, appNs namespace.Getter,
 			// so that we don't need to manage it ourselves.
 			// The paths here match the destination rule above
 			Annotations: map[string]string{
-				annotation.SidecarUserVolume.Name:      `{"custom-certs":{"configMap":{"name":"server-certs"}}}`,
-				annotation.SidecarUserVolumeMount.Name: `{"custom-certs":{"mountPath":"/etc/certs/custom"}}`,
+				annotation.SidecarUserVolume.Name: `{"custom-certs":{"configMap":{"name":"server-certs"}},` +
+					`"custom-crl":{"secret":{"secretName":"` + clientCRLSecretName + `"}}}`,
+				annotation.SidecarUserVolumeMount.Name: `{"custom-certs":{"mountPath":"/etc/certs/custom"},` +
+					`"custom-crl":{"mountPath":"` + clientCRLDir + `","readOnly":true}}`,
+				annotation.SidecarComponentLogLevel.Name: "connection:debug",
 			},
 		}},
 		Cluster: ctx.Clusters().Default(),
