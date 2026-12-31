@@ -349,17 +349,19 @@ var ValidCipherSuites = sets.New(
 	"DES-CBC3-SHA",
 )
 
-// ValidECDHCurves contains a list of all ecdh curves supported in MeshConfig.TlsDefaults.ecdhCurves
+// ValidECDHCurves contains a list of all ecdh curves supported in MeshConfig.TlsDefaults.ecdhCurves.
+// It must match the TLS group names recognized by the BoringSSL Istio's Envoy is built with:
+// names Envoy does not recognize (such as P-224 or X25519Kyber768Draft00) make Envoy reject
+// every TLS listener/cluster that carries them with an LDS/CDS NACK.
 // Source:
-// https://github.com/google/boringssl/blob/58f3bc83230d2958bb9710bc910972c4f5d382dc/ssl/ssl_key_share.cc#L376-L385
+// https://github.com/google/boringssl/blob/main/ssl/ssl_key_share.cc
 var ValidECDHCurves = sets.New(
-	"P-224",
 	"P-256",
-	"P-521",
 	"P-384",
+	"P-521",
 	"X25519",
-	"X25519Kyber768Draft00",
 	"X25519MLKEM768",
+	"MLKEM1024",
 )
 
 func IsValidCipherSuite(cs string) bool {
@@ -412,6 +414,28 @@ func FilterALPNProtocols(protocols []string) []string {
 			continue
 		}
 		ret = append(ret, p)
+	}
+	return ret
+}
+
+// FilterECDHCurves filters out ECDH curves Envoy does not recognize, which would lead
+// Envoy to NACKing every listener/cluster that carries them.
+func FilterECDHCurves(curves []string) []string {
+	if len(curves) == 0 {
+		return nil
+	}
+	ret := make([]string, 0, len(curves))
+	seen := sets.New[string]()
+	for _, c := range curves {
+		if c != "" && IsValidECDHCurve(c) {
+			if !seen.InsertContains(c) {
+				ret = append(ret, c)
+			} else if log.DebugEnabled() {
+				log.Debugf("ignoring duplicated ecdhCurve: %q", c)
+			}
+		} else if log.DebugEnabled() {
+			log.Debugf("ignoring unsupported ecdhCurve: %q", c)
+		}
 	}
 	return ret
 }

@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+issue:
+  - 63326
+releaseNotes:
+  - |
+    **Fixed** ECDH curve validation accepting names Envoy rejects (`P-224`, `X25519Kyber768Draft00`), which caused LDS NACKs, and warning on `MLKEM1024`, which Envoy supports. Unrecognized curves are now filtered out before being sent to Envoy, like cipher suites already were.
