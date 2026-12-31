@@ -4006,6 +4006,45 @@ func TestListenerTransportSocketConnectTimeoutForSidecar(t *testing.T) {
 	}
 }
 
+func TestMeshMTLSGatewayAndHBONE(t *testing.T) {
+	for _, hbone := range []bool{false, true} {
+		for _, meshTLS := range []*meshconfig.MeshConfig_TLSConfig{
+			nil,
+			{},
+			{EcdhCurves: []string{}, SignatureAlgorithms: []string{}},
+			{
+				EcdhCurves:          []string{"P-384", "X25519", "P-256"},
+				SignatureAlgorithms: []string{"rsa_pss_rsae_sha384", "ecdsa_secp256r1_sha256"},
+			},
+		} {
+			push := &model.PushContext{Mesh: &meshconfig.MeshConfig{
+				MeshMTLS: meshTLS,
+				TlsDefaults: &meshconfig.MeshConfig_TLSConfig{
+					EcdhCurves: []string{"P-256"},
+				},
+			}}
+			proxy := newGatewayProxy()
+			var ctx *tls.CommonTlsContext
+			if hbone {
+				ctx = buildCommonConnectTLSContext(proxy, push)
+			} else {
+				ctx = BuildListenerTLSContext(&networking.ServerTLSSettings{
+					Mode: networking.ServerTLSSettings_ISTIO_MUTUAL,
+				}, proxy, push, istionetworking.TransportProtocolTCP, true).CommonTlsContext
+			}
+			if len(meshTLS.GetEcdhCurves()) != 0 || len(ctx.GetTlsParams().GetEcdhCurves()) != 0 {
+				assert.Equal(t, ctx.GetTlsParams().GetEcdhCurves(), meshTLS.GetEcdhCurves())
+			}
+			if len(meshTLS.GetSignatureAlgorithms()) != 0 || len(ctx.GetTlsParams().GetSignatureAlgorithms()) != 0 {
+				assert.Equal(t, ctx.GetTlsParams().GetSignatureAlgorithms(), meshTLS.GetSignatureAlgorithms())
+			}
+			if hbone {
+				assert.Equal(t, ctx.TlsParams.TlsMinimumProtocolVersion, tls.TlsParameters_TLSv1_3)
+			}
+		}
+	}
+}
+
 func TestBuildListenerTLSContext(t *testing.T) {
 	tests := []struct {
 		name                    string
