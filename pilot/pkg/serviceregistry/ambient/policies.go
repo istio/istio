@@ -366,6 +366,22 @@ func PolicyCollections(
 		}
 	}, opts.WithName("DefaultPolicy")...)
 
+	// Always sent, so ztunnel already has it when a workload first refers to it; unknown policies are not enforced.
+	PendingPodPolicy := krt.NewSingleton[model.WorkloadAuthorization](func(ctx krt.HandlerContext) *model.WorkloadAuthorization {
+		meshCfg := krt.FetchOne(ctx, meshConfig.AsCollection())
+		return &model.WorkloadAuthorization{
+			LabelSelector: model.LabelSelector{},
+			Authorization: &security.Authorization{
+				Name:      staticPendingPodPolicyName,
+				Namespace: meshCfg.GetRootNamespace(),
+				Scope:     security.Scope_WORKLOAD_SELECTOR,
+				Action:    security.Action_DENY,
+				// A rule with no matches matches every connection.
+				Groups: []*security.Group{{Rules: []*security.Rules{{}}}},
+			},
+		}
+	}, opts.WithName("PendingPodPolicy")...)
+
 	// Policies contains all of the policies we will send down to clients
 	// No need to add withDebug on join since it is trivial
 	Policies := krt.JoinCollection([]krt.Collection[model.WorkloadAuthorization]{
@@ -373,6 +389,7 @@ func PolicyCollections(
 		PeerAuthDerivedPolicies,
 		DefaultPolicy.AsCollection(),
 		ImplicitWaypointPolicies,
+		PendingPodPolicy.AsCollection(),
 	}, opts.WithName("Policies")...)
 	return AuthzDerivedPolicies, Policies
 }

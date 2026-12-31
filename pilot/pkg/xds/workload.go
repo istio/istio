@@ -20,6 +20,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/util/protoconv"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -65,8 +66,17 @@ func (e WorkloadGenerator) GenerateDeltas(
 	// https://www.envoyproxy.io/docs/envoy/latest/api-docs/xds_protocol#id2
 	have := sets.New[string]()
 	resources := make(model.Resources, 0, len(addrs))
+	skipped := false
 	for _, addr := range addrs {
+		if isPendingPodOnOtherNode(addr, proxy) {
+			skipped = true
+			continue
+		}
 		resources = appendAddress(addr, w.TypeUrl, nil, have, req.Delta.InitialResourceVersions, resources)
+	}
+
+	if !isReq && skipped && len(resources) == 0 && len(removed) == 0 {
+		return nil, nil, model.XdsLogDetails{}, false, nil
 	}
 
 	if isReq {
@@ -83,6 +93,15 @@ func (e WorkloadGenerator) GenerateDeltas(
 	// `req.Delta.Subscribed`.
 
 	return resources, removed.UnsortedList(), model.XdsLogDetails{}, true, nil
+}
+
+// isPendingPodOnOtherNode reports whether addr is a pod with no address yet that proxy, not being on its node, cannot use.
+func isPendingPodOnOtherNode(addr model.AddressInfo, proxy *model.Proxy) bool {
+	wl := addr.GetWorkload()
+	if wl == nil || len(wl.Addresses) > 0 || wl.Hostname != "" || wl.Node == "" {
+		return false
+	}
+	return wl.Node != proxy.GetNodeName() || cluster.ID(wl.ClusterId) != proxy.GetClusterID()
 }
 
 func appendAddress(

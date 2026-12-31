@@ -63,6 +63,8 @@ func TestPodWorkloads(t *testing.T) {
 		inputs []any
 		pod    *v1.Pod
 		result *workloadapi.Workload
+
+		autoAllowWaypoint bool
 	}{
 		{
 			name:   "simple pod not running and not have podIP",
@@ -74,6 +76,128 @@ func TestPodWorkloads(t *testing.T) {
 					Namespace: "ns",
 				},
 				Spec: v1.PodSpec{},
+				Status: v1.PodStatus{
+					Phase: v1.PodPending,
+				},
+			},
+			result: nil,
+		},
+		{
+			name: "enrolled pod without podIP claims no address or service",
+			inputs: []any{
+				model.ServiceInfo{
+					Service: &workloadapi.Service{
+						Name:      "svc",
+						Namespace: "ns",
+						Hostname:  "hostname",
+						Ports: []*workloadapi.Port{{
+							ServicePort: 80,
+							TargetPort:  8080,
+						}},
+					},
+					LabelSelector: model.NewSelector(map[string]string{"app": "foo"}),
+				},
+			},
+			pod: &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "name",
+					Namespace:   "ns",
+					Labels:      map[string]string{"app": "foo"},
+					Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+				},
+				Spec: v1.PodSpec{NodeName: "node", ServiceAccountName: "sa"},
+				Status: v1.PodStatus{
+					Phase: v1.PodPending,
+				},
+			},
+			result: &workloadapi.Workload{
+				Uid:                   "cluster0//Pod/ns/name",
+				Name:                  "name",
+				Namespace:             "ns",
+				ServiceAccount:        "sa",
+				Node:                  "node",
+				Network:               testNW,
+				CanonicalName:         "foo",
+				CanonicalRevision:     "latest",
+				WorkloadType:          workloadapi.WorkloadType_POD,
+				WorkloadName:          "name",
+				Status:                workloadapi.WorkloadStatus_UNHEALTHY,
+				ClusterId:             testC,
+				TunnelProtocol:        workloadapi.TunnelProtocol_HBONE,
+				AuthorizationPolicies: []string{"istio-system/istio_deny_pod_without_ip"},
+			},
+		},
+		{
+			name:              "enrolled pod without podIP still enforces its service waypoint",
+			autoAllowWaypoint: true,
+			inputs: []any{
+				model.ServiceInfo{
+					Service: &workloadapi.Service{
+						Name:      "svc",
+						Namespace: "ns",
+						Hostname:  "hostname",
+					},
+					LabelSelector: model.NewSelector(map[string]string{"app": "foo"}),
+					Waypoint:      model.WaypointBindingStatus{ResourceName: "ns/waypoint"},
+				},
+				Waypoint{
+					Named:           krt.Named{Name: "waypoint", Namespace: "ns"},
+					ServiceAccounts: []string{"waypoint-sa"},
+				},
+			},
+			pod: &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "name",
+					Namespace:   "ns",
+					Labels:      map[string]string{"app": "foo"},
+					Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+				},
+				Spec: v1.PodSpec{NodeName: "node"},
+				Status: v1.PodStatus{
+					Phase: v1.PodPending,
+				},
+			},
+			result: &workloadapi.Workload{
+				Uid:                   "cluster0//Pod/ns/name",
+				Name:                  "name",
+				Namespace:             "ns",
+				Node:                  "node",
+				Network:               testNW,
+				CanonicalName:         "foo",
+				CanonicalRevision:     "latest",
+				WorkloadType:          workloadapi.WorkloadType_POD,
+				WorkloadName:          "name",
+				Status:                workloadapi.WorkloadStatus_UNHEALTHY,
+				ClusterId:             testC,
+				TunnelProtocol:        workloadapi.TunnelProtocol_HBONE,
+				AuthorizationPolicies: []string{"ns/istio_allow_waypoint_ns_waypoint", "istio-system/istio_deny_pod_without_ip"},
+			},
+		},
+		{
+			name:   "unenrolled pod without podIP",
+			inputs: []any{},
+			pod: &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "name",
+					Namespace: "ns",
+				},
+				Spec: v1.PodSpec{NodeName: "node"},
+				Status: v1.PodStatus{
+					Phase: v1.PodPending,
+				},
+			},
+			result: nil,
+		},
+		{
+			name:   "host network pod without podIP",
+			inputs: []any{},
+			pod: &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "name",
+					Namespace:   "ns",
+					Annotations: map[string]string{annotation.AmbientRedirection.Name: constants.AmbientRedirectionEnabled},
+				},
+				Spec: v1.PodSpec{NodeName: "node", HostNetwork: true},
 				Status: v1.PodStatus{
 					Phase: v1.PodPending,
 				},
@@ -874,6 +998,9 @@ func TestPodWorkloads(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.autoAllowWaypoint {
+				test.SetForTest(t, &features.DefaultAllowFromWaypoint, true)
+			}
 			mock := krttest.NewMock(t, tt.inputs)
 			a := newAmbientUnitTest(t)
 			WorkloadServices := krttest.GetMockPointers[model.ServiceInfo](mock)
