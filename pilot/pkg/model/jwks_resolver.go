@@ -484,8 +484,12 @@ func (r *JwksResolver) refresher() {
 			return
 		case <-jwksuriChannel:
 			// When triggered due to an error in the main flow, only URIs without a cached value
-			// get fetched, so don't modify the ticker or interval used for the background refresh.
-			r.refresh(true)
+			// get fetched. Shorten the retry interval, but don't keep resetting the ticker
+			// on subsequent failures, which could starve regular refreshes.
+			if r.refresh(true) && r.refreshInterval > r.refreshIntervalOnFailure {
+				r.refreshInterval = r.refreshIntervalOnFailure
+				r.refreshTicker.Reset(r.refreshInterval)
+			}
 		}
 	}
 }
@@ -554,8 +558,6 @@ func (r *JwksResolver) refresh(jwksURIBackgroundChannel bool) bool {
 					atomic.AddUint64(&r.refreshJobFetchFailedCount, 1)
 					return
 				}
-				r.keyEntries.Delete(k)
-				k.jwksURI = jwksURI
 			}
 			resp, err := r.getRemoteContentWithRetry(jwksURI, networkFetchRetryCountOnRefreshFlow, e.timeout)
 			if err == nil {
@@ -567,9 +569,6 @@ func (r *JwksResolver) refresh(jwksURIBackgroundChannel bool) bool {
 				hasErrors.Store(true)
 				log.Errorf("Failed to refresh JWT public key from %q: %v", jwksURI, err)
 				atomic.AddUint64(&r.refreshJobFetchFailedCount, 1)
-				if oldPubKey == "" {
-					r.keyEntries.Delete(k)
-				}
 				return
 			}
 			newPubKey := string(resp)
