@@ -51,6 +51,15 @@ type CNIPluginAddEvent struct {
 	IPs          []IPConfig
 }
 
+// CNIPluginDeleteEvent is sent by the CNI plugin on DEL so the node agent can remove the pod
+// from ztunnel synchronously, rather than waiting for the pod informer to observe the terminal
+// or deleted pod through the apiserver.
+type CNIPluginDeleteEvent struct {
+	Netns        string
+	PodName      string
+	PodNamespace string
+}
+
 // IPConfig contains an interface/gateway/address combo defined for a newly-started pod by CNI.
 // This is "from the horse's mouth" so to speak and will be populated before Kube is informed of the
 // pod IP.
@@ -88,6 +97,7 @@ func startCniPluginServer(ctx context.Context, pluginSocket string,
 	}
 
 	mux.HandleFunc(pconstants.CNIAddEventPath, s.handleAddEvent)
+	mux.HandleFunc(pconstants.CNIDeleteEventPath, s.handleDeleteEvent)
 	return s
 }
 
@@ -160,6 +170,67 @@ func (s *CniPluginServer) processAddRequest(req *http.Request) (int, error) {
 		return http.StatusInternalServerError, err
 	}
 	return http.StatusOK, nil
+}
+
+func (s *CniPluginServer) handleDeleteEvent(w http.ResponseWriter, req *http.Request) {
+	code, err := s.processDeleteRequest(req)
+	pluginRequestsTotal.With(responseCodeLabel.Value(strconv.Itoa(code))).Increment()
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+func (s *CniPluginServer) processDeleteRequest(req *http.Request) (int, error) {
+	if req.Body == nil {
+		log.Error("empty request body")
+		return http.StatusBadRequest, errors.New("empty request body")
+	}
+	defer req.Body.Close()
+	data, err := io.ReadAll(req.Body)
+	if err != nil {
+		log.Errorf("failed to read event report from cni plugin: %v", err)
+		return http.StatusInternalServerError, err
+	}
+	msg, err := processDeleteEvent(data)
+	if err != nil {
+		log.Errorf("failed to process CNI delete event payload: %v", err)
+		return http.StatusBadRequest, err
+	}
+
+	if err := s.ReconcileCNIDeleteEvent(req.Context(), msg); err != nil {
+		log.WithLabels("ns", msg.PodNamespace, "name", msg.PodName).Errorf("failed to handle delete event: %v", err)
+		return http.StatusInternalServerError, err
+	}
+	return http.StatusOK, nil
+}
+
+func processDeleteEvent(body []byte) (CNIPluginDeleteEvent, error) {
+	var msg CNIPluginDeleteEvent
+	err := json.Unmarshal(body, &msg)
+	if err != nil {
+		log.Errorf("Failed to unmarshal CNI plugin delete event: %v", err)
+		return msg, err
+	}
+
+	log.Debugf("Deserialized CNI plugin delete event: %+v", msg)
+	return msg, nil
+}
+
+func (s *CniPluginServer) ReconcileCNIDeleteEvent(ctx context.Context, delCmd CNIPluginDeleteEvent) error {
+	log := log.WithLabels("cni-event", delCmd)
+
+	// The pod may already be gone from the cache (that is expected on delete), and delete events
+	// for pods this agent does not track as ambient are a no-op: removal here is best-effort so
+	// the pod leaves ztunnel before its endpoint disappears, with the informer path as backstop.
+	pod, err := s.handlers.GetPodIfAmbientEnabled(delCmd.PodName, delCmd.PodNamespace)
+	if err != nil || pod == nil {
+		log.Debugf("pod %s/%s not found or not ambient enabled, nothing to remove", delCmd.PodNamespace, delCmd.PodName)
+		return nil
+	}
+
+	return s.dataplane.RemovePodFromMesh(ctx, pod, true)
 }
 
 func processAddEvent(body []byte) (CNIPluginAddEvent, error) {

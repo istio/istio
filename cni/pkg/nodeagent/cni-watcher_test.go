@@ -197,6 +197,87 @@ func TestCNIPluginServer(t *testing.T) {
 	mt.Assert(pluginRequestsTotal.Name(), map[string]string{"response_code": "500"}, monitortest.Exactly(1))
 }
 
+func TestCNIPluginServerDeleteEvent(t *testing.T) {
+	fakePodIP := "11.1.1.12"
+
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pod-bingo",
+			Namespace: "funkyns",
+		},
+		Spec: corev1.PodSpec{
+			NodeName: NodeName,
+		},
+		Status: corev1.PodStatus{
+			PodIP: fakePodIP,
+		},
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "funkyns"}}
+
+	client := kube.NewFakeClient(ns, pod)
+
+	// We are expecting at most 1 calls to the mock, wait for them
+	wg, waitForMockCalls := NewWaitForNCalls(t, 1)
+	fs := &fakeServer{testWG: wg}
+
+	fs.On("RemovePodFromMesh",
+		ctx,
+		mock.IsType(pod),
+		true,
+	).Return(nil)
+
+	dpServer := getFakeDP(fs, client.Kube())
+
+	handlers := setupHandlers(ctx, client, dpServer, "istio-system", defaultAmbientSelector, nil)
+
+	// We are not going to start the server, so the sockpath is irrelevant
+	pluginServer := startCniPluginServer(ctx, "/tmp/test.sock", handlers, dpServer)
+
+	// label the namespace
+	labelsPatch := []byte(fmt.Sprintf(`{"metadata":{"labels":{"%s":"%s"}}}`,
+		label.IoIstioDataplaneMode.Name, constants.DataplaneModeAmbient))
+	_, err := client.Kube().CoreV1().Namespaces().Patch(ctx, ns.Name,
+		types.MergePatchType, labelsPatch, metav1.PatchOptions{})
+	assert.NoError(t, err)
+
+	client.RunAndWait(ctx.Done())
+
+	payload, _ := json.Marshal(CNIPluginDeleteEvent{
+		Netns:        "/var/netns/foo",
+		PodName:      "pod-bingo",
+		PodNamespace: "funkyns",
+	})
+
+	// Push it thru the plugin delete event handler - ambient pod should be removed from mesh
+	rec := httptest.NewRecorder()
+	pluginServer.handleDeleteEvent(rec, httptest.NewRequest(http.MethodPost, pconstants.CNIDeleteEventPath, bytes.NewReader(payload)).WithContext(ctx))
+	assert.Equal(t, rec.Code, http.StatusOK)
+
+	waitForMockCalls()
+
+	// Assert expected calls actually made
+	fs.AssertExpectations(t)
+
+	// A delete event for a pod we can't find should be a no-op (best effort), still 200
+	payload, _ = json.Marshal(CNIPluginDeleteEvent{
+		Netns:        "/var/netns/foo",
+		PodName:      "pod-nonexistent",
+		PodNamespace: "funkyns",
+	})
+	rec = httptest.NewRecorder()
+	pluginServer.handleDeleteEvent(rec, httptest.NewRequest(http.MethodPost, pconstants.CNIDeleteEventPath, bytes.NewReader(payload)).WithContext(ctx))
+	assert.Equal(t, rec.Code, http.StatusOK)
+
+	// An unparseable payload should get a 400
+	rec = httptest.NewRecorder()
+	pluginServer.handleDeleteEvent(rec, httptest.NewRequest(http.MethodPost, pconstants.CNIDeleteEventPath, strings.NewReader("notjson")).WithContext(ctx))
+	assert.Equal(t, rec.Code, http.StatusBadRequest)
+}
+
 func TestGetPodWithRetry(t *testing.T) {
 	fakePodIP := "11.1.1.12"
 

@@ -15,7 +15,9 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,6 +31,8 @@ import (
 
 	"istio.io/api/annotation"
 	"istio.io/api/label"
+	cnicnst "istio.io/istio/cni/pkg/constants"
+	"istio.io/istio/cni/pkg/nodeagent"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/kube"
@@ -730,4 +734,50 @@ func Test_dedupPorts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCmdDeletePushesDeleteEvent(t *testing.T) {
+	var gotPath string
+	var gotBody []byte
+	testServer := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		gotPath = req.URL.Path
+		gotBody, _ = io.ReadAll(req.Body)
+		res.WriteHeader(http.StatusOK)
+	}))
+	defer testServer.Close()
+
+	origNewCNIClient := newCNIClient
+	defer func() { newCNIClient = origNewCNIClient }()
+	newCNIClient = func(address, path string) CNIEventClient {
+		return CNIEventClient{client: http.DefaultClient, url: testServer.URL + path}
+	}
+
+	args := buildCmdArgs(buildMockConf(true), testPodName, testNSName)
+	assert.NoError(t, CmdDelete(args))
+	assert.Equal(t, gotPath, cnicnst.CNIDeleteEventPath)
+
+	var msg nodeagent.CNIPluginDeleteEvent
+	assert.NoError(t, json.Unmarshal(gotBody, &msg))
+	assert.Equal(t, msg.PodName, testPodName)
+	assert.Equal(t, msg.PodNamespace, testNSName)
+	assert.Equal(t, msg.Netns, testSandboxDirectory)
+}
+
+func TestCmdDeleteSkipsNonAmbient(t *testing.T) {
+	called := false
+	testServer := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		called = true
+		res.WriteHeader(http.StatusOK)
+	}))
+	defer testServer.Close()
+
+	origNewCNIClient := newCNIClient
+	defer func() { newCNIClient = origNewCNIClient }()
+	newCNIClient = func(address, path string) CNIEventClient {
+		return CNIEventClient{client: http.DefaultClient, url: testServer.URL + path}
+	}
+
+	args := buildCmdArgs(buildMockConf(false), testPodName, testNSName)
+	assert.NoError(t, CmdDelete(args))
+	assert.Equal(t, called, false)
 }

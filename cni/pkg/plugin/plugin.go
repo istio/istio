@@ -391,6 +391,42 @@ func CmdCheck(args *skel.CmdArgs) (err error) {
 }
 
 func CmdDelete(args *skel.CmdArgs) (err error) {
+	// Best-effort synchronous notification to the node agent so the pod is removed from ztunnel
+	// while its network namespace still exists, closing the race with the primary CNI plugin's
+	// DEL. Deletion must never fail pod teardown, so errors are logged, not returned; the node
+	// agent's pod informer remains the backstop.
+	conf, err := parseConfig(args.StdinData)
+	if err != nil {
+		log.Errorf("istio-cni cmdDelete failed to parse config %v %v", string(args.StdinData), err)
+		return nil
+	}
+	if !conf.AmbientEnabled {
+		return nil
+	}
+
+	if err := log.Configure(GetLoggingOptions(conf)); err != nil {
+		log.Error("Failed to configure istio-cni logging")
+	}
+
+	k8sArgs := K8sArgs{}
+	if err := types.LoadArgs(args.Args, &k8sArgs); err != nil {
+		log.Errorf("istio-cni cmdDelete failed to load args: %v", err)
+		return nil
+	}
+	podNamespace := string(k8sArgs.K8S_POD_NAMESPACE)
+	podName := string(k8sArgs.K8S_POD_NAME)
+	if podNamespace == "" || podName == "" {
+		return nil
+	}
+
+	// Unlike cmdAdd, there is no need to consult the k8s API here: the pod may already be gone,
+	// and the node agent treats delete events for pods it does not track as a no-op.
+	cniEventAddr := filepath.Join(conf.CNIAgentRunDir, constants.CNIEventSocketName)
+	cniClient := newCNIClient(cniEventAddr, constants.CNIDeleteEventPath)
+	if err := PushCNIDeleteEvent(cniClient, args, podName, podNamespace); err != nil {
+		log.WithLabels("pod", podNamespace+"/"+podName).
+			Errorf("istio-cni cmdDelete failed to notify node agent: %v", err)
+	}
 	return nil
 }
 
