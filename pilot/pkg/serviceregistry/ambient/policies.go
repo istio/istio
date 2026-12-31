@@ -395,6 +395,22 @@ func implicitWaypointPolicy(
 		return nil
 	}
 	meshCfg := krt.FetchOne(ctx, MeshConfig.AsCollection())
+	match := &security.Match{
+		Principals: slices.Map(waypoint.ServiceAccounts, func(sa string) *security.StringMatch {
+			return &security.StringMatch{MatchType: &security.StringMatch_Exact{
+				Exact: strings.TrimPrefix(spiffe.MustGenSpiffeURI(meshCfg.MeshConfig, waypoint.Namespace, sa), spiffe.URIPrefix),
+			}}
+		}),
+	}
+	if features.EnableExtendedSpiffeIDs {
+		// match the trust domain plus namespace/service account instead of the exact principal
+		match = &security.Match{
+			Principals: []*security.StringMatch{{MatchType: &security.StringMatch_Prefix{Prefix: spiffe.MeshTrustDomain(meshCfg.MeshConfig) + "/"}}},
+			ServiceAccounts: slices.Map(waypoint.ServiceAccounts, func(sa string) *security.ServiceAccountMatch {
+				return &security.ServiceAccountMatch{Namespace: waypoint.Namespace, ServiceAccount: sa}
+			}),
+		}
+	}
 	return &model.WorkloadAuthorization{
 		Authorization: &security.Authorization{
 			Name:      implicitWaypointPolicyName(flags, &waypoint),
@@ -406,15 +422,7 @@ func implicitWaypointPolicy(
 			Groups: []*security.Group{{
 				Rules: []*security.Rules{
 					{
-						Matches: []*security.Match{
-							{
-								Principals: slices.Map(waypoint.ServiceAccounts, func(sa string) *security.StringMatch {
-									return &security.StringMatch{MatchType: &security.StringMatch_Exact{
-										Exact: strings.TrimPrefix(spiffe.MustGenSpiffeURI(meshCfg.MeshConfig, waypoint.Namespace, sa), spiffe.URIPrefix),
-									}}
-								}),
-							},
-						},
+						Matches: []*security.Match{match},
 					},
 				},
 			}},

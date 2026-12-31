@@ -6,8 +6,8 @@ issue:
 releaseNotes:
   - |
     **Added** support for SPIFFE IDs with extra path segments, such as
-    `spiffe://cluster.local/tenant-1/ns/payments/sa/api`, in sidecars, gateways and ztunnel. They are matched on
-    their trust domain, namespace and service account. To require exact SPIFFE IDs again, set
+    `spiffe://cluster.local/tenant-1/ns/payments/sa/api`, in sidecars, gateways, waypoints and ztunnel. They are
+    matched on their trust domain, namespace and service account. To require exact SPIFFE IDs again, set
     `PILOT_ENABLE_EXTENDED_SPIFFE_IDS=false` on istiod and `ENABLE_EXTENDED_SPIFFE_IDS=false` on ztunnel.
 upgradeNotes:
   - title: Expected SPIFFE IDs also accept extended IDs
