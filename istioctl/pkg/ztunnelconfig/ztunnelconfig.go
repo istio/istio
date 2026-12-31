@@ -337,10 +337,6 @@ func connectionsCmd(ctx cli.Context) *cobra.Command {
 type Level int
 
 const (
-	defaultLoggerName = "level"
-)
-
-const (
 	// OffLevel disables logging
 	OffLevel Level = iota
 	// CriticalLevel enables critical level logging
@@ -453,39 +449,36 @@ func logCmd(ctx cli.Context) *cobra.Command {
 				}
 			}
 
-			destLoggerLevels := map[string]Level{}
 			if reset {
 				log.Warn("log level reset; using default value \"info\" for Ztunnel")
 				loggerLevelString = "info"
 			} else if loggerLevelString != "" {
 				levels := strings.Split(loggerLevelString, ",")
-				for _, ol := range levels {
+				for i, ol := range levels {
 					if !strings.Contains(ol, ":") && !strings.Contains(ol, "=") {
-						level, ok := stringToLevel[ol]
-						if ok {
-							destLoggerLevels = map[string]Level{
-								defaultLoggerName: level,
-							}
-						} else {
+						if _, ok := stringToLevel[ol]; !ok {
 							return fmt.Errorf("unrecognized logging level: %v", ol)
 						}
+						levels[i] = ztunnelLogLevel(ol)
 					} else {
 						logParts := strings.Split(ol, "::") // account for any specified namespace
 						loggerAndLevelOnly := logParts[len(logParts)-1]
 						loggerLevel := regexp.MustCompile(`[:=]`).Split(loggerAndLevelOnly, 2)
 						// TODO validate ztunnel logger name when available: https://github.com/istio/ztunnel/issues/426
-						level, ok := stringToLevel[loggerLevel[1]]
-						if !ok {
+						if _, ok := stringToLevel[loggerLevel[1]]; !ok {
 							return fmt.Errorf("unrecognized logging level: %v", loggerLevel[1])
 						}
-						destLoggerLevels[loggerLevel[0]] = level
+						// ztunnel only accepts "=" between the logger and the level
+						logger := strings.TrimSuffix(ol, loggerAndLevelOnly) + loggerLevel[0]
+						levels[i] = logger + "=" + ztunnelLogLevel(loggerLevel[1])
 					}
 				}
+				loggerLevelString = strings.Join(levels, ",")
 			}
 
 			var errs *multierror.Error
 			for _, podName := range podNames {
-				q := "level=" + ztunnelLogLevel(loggerLevelString)
+				q := "level=" + loggerLevelString
 				if reset {
 					q += "&reset"
 				}

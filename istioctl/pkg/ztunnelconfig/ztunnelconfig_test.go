@@ -16,6 +16,7 @@ package ztunnelconfig
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -29,6 +30,7 @@ import (
 
 	"istio.io/istio/istioctl/pkg/cli"
 	"istio.io/istio/pkg/kube"
+	"istio.io/istio/pkg/test/util/assert"
 )
 
 type execTestCase struct {
@@ -77,6 +79,48 @@ func TestProxyConfig(t *testing.T) {
 				Results:   c.execClientConfig,
 				Namespace: "default",
 			})), c)
+		})
+	}
+}
+
+// pathContext returns a client that records the path of the last admin request.
+type pathContext struct {
+	cli.Context
+	path string
+}
+
+func (c *pathContext) CLIClient() (kube.CLIClient, error) {
+	client, err := c.Context.CLIClient()
+	return pathClient{CLIClient: client, path: &c.path}, err
+}
+
+type pathClient struct {
+	kube.CLIClient
+	path *string
+}
+
+func (c pathClient) EnvoyDoWithPort(_ context.Context, _, _, _, path string, _ int) ([]byte, error) {
+	*c.path = path
+	return nil, nil
+}
+
+func TestLogLevelRequest(t *testing.T) {
+	cases := []struct {
+		level string
+		want  string
+	}{
+		{level: "debug", want: "debug"},
+		{level: "warning", want: "warn"},
+		{level: "access:debug,info", want: "access=debug,info"},
+		{level: "access=debug,info", want: "access=debug,info"},
+		{level: "ztunnel::pool:debug", want: "ztunnel::pool=debug"},
+		{level: "access:warning,critical", want: "access=warn,error"},
+	}
+	for _, c := range cases {
+		t.Run(c.level, func(t *testing.T) {
+			ctx := &pathContext{Context: cli.NewFakeContext(&cli.NewFakeContextOption{Namespace: "default"})}
+			verifyExecTestOutput(t, ZtunnelConfig(ctx), execTestCase{args: []string{"log", "ztunnel-9v7nw", "--level", c.level}})
+			assert.Equal(t, ctx.path, "logging?level="+c.want)
 		})
 	}
 }
