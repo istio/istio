@@ -76,6 +76,7 @@ const (
 	CNIAgentLogScope      = "cni-agent"
 	CNIPluginLogScope     = "cni-plugin"
 	CNIAddEventPath       = "/cmdadd"
+	CNIDeleteEventPath    = "/cmddel"
 	UDSLogPath            = "/log"
 	CNIEventSocketName    = "pluginevent.sock"
 	LogUDSSocketName      = "log.sock"

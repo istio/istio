@@ -55,6 +55,15 @@ func buildClient(address, path string) CNIEventClient {
 	return eventC
 }
 
+func PushCNIDeleteEvent(cniClient CNIEventClient, event *skel.CmdArgs, podName, podNamespace string) error {
+	if event == nil {
+		return fmt.Errorf("unable to push CNI delete event, CmdArgs event was nil")
+	}
+
+	delEvent := nodeagent.CNIPluginDeleteEvent{Netns: event.Netns, PodName: podName, PodNamespace: podNamespace}
+	return postCNIEvent(cniClient, delEvent)
+}
+
 func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*cniv1.IPConfig, podName, podNamespace string) error {
 	if event == nil {
 		return fmt.Errorf("unable to push CNI event, CmdArgs event was nil")
@@ -66,7 +75,11 @@ func PushCNIEvent(cniClient CNIEventClient, event *skel.CmdArgs, prevResIps []*c
 	}
 	// Currently we only use the netns from the original CNI event
 	addEvent := nodeagent.CNIPluginAddEvent{Netns: event.Netns, PodName: podName, PodNamespace: podNamespace, IPs: ncconfigs}
-	eventData, err := json.Marshal(addEvent)
+	return postCNIEvent(cniClient, addEvent)
+}
+
+func postCNIEvent(cniClient CNIEventClient, payload any) error {
+	eventData, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

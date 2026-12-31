@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - 63556
+releaseNotes:
+  - |
+    **Fixed** ambient CNI `CmdDelete` being a no-op: the plugin now notifies the node agent over the CNI event socket so ztunnel removes the pod's listeners immediately, instead of waiting for informer-driven cleanup. This prevents dropped or retransmitted traffic when the primary CNI (e.g. Cilium) removes the endpoint before ztunnel learns the pod is gone.
