@@ -42,3 +42,17 @@ spec:
         value: "test"
       - name: "test3"
         value: "test"
+---
+apiVersion: extensions.istio.io/v1alpha1
+kind: WasmPlugin
+metadata:
+  name: url-without-schema-registry-port
+spec:
+  url: "localhost:5000/filter:v1"
+---
+apiVersion: extensions.istio.io/v1alpha1
+kind: WasmPlugin
+metadata:
+  name: url-without-schema-ip-registry-port
+spec:
+  url: "127.0.0.1:5000/filter:v1"

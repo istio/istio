@@ -104,9 +104,8 @@ spec:
                     type: string
                     x-kubernetes-validations:
                     - message: url must have schema one of [http, https, file, oci]
-                      rule: |-
-                        isURL(self) ? (url(self).getScheme() in ["", "http", "https", "file", "oci"]) : (isURL("http://" + self) &&
-                        url("http://" + self).getScheme() in ["", "http", "https", "file", "oci"])
+                      rule: 'self.contains("://") ? (isURL(self) && url(self).getScheme()
+                        in ["http", "https", "file", "oci"]) : isURL("oci://" + self)'
                   verificationKey:
                     type: string
                 required:
@@ -285,9 +284,8 @@ spec:
                     type: string
                     x-kubernetes-validations:
                     - message: url must have schema one of [http, https, file, oci]
-                      rule: |-
-                        isURL(self) ? (url(self).getScheme() in ["", "http", "https", "file", "oci"]) : (isURL("http://" + self) &&
-                        url("http://" + self).getScheme() in ["", "http", "https", "file", "oci"])
+                      rule: 'self.contains("://") ? (isURL(self) && url(self).getScheme()
+                        in ["http", "https", "file", "oci"]) : isURL("oci://" + self)'
                   verificationKey:
                     type: string
                   vmConfig:
@@ -650,9 +648,8 @@ spec:
                 type: string
                 x-kubernetes-validations:
                 - message: url must have schema one of [http, https, file, oci]
-                  rule: |-
-                    isURL(self) ? (url(self).getScheme() in ["", "http", "https", "oci", "file"]) : (isURL("http://" + self) &&
-                    url("http://" + self).getScheme() in ["", "http", "https", "oci", "file"])
+                  rule: 'self.contains("://") ? (isURL(self) && url(self).getScheme()
+                    in ["http", "https", "file", "oci"]) : isURL("oci://" + self)'
               verificationKey:
                 type: string
               vmConfig:
@@ -10102,6 +10099,8 @@ spec:
     kind: InboundTrafficPolicy
     listKind: InboundTrafficPolicyList
     plural: inboundtrafficpolicies
+    shortNames:
+    - itp
     singular: inboundtrafficpolicy
   scope: Namespaced
   versions:
