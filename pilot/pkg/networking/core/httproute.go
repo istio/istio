@@ -142,7 +142,7 @@ func buildSidecarInboundHTTPRouteConfig(svc *model.Service, lb *ListenerBuilder,
 
 	inboundVHost := &route.VirtualHost{
 		Name:    inboundVirtualHostPrefix + strconv.Itoa(cc.port.Port), // Format: "inbound|http|%d"
-		Domains: buildRouteVHostDomains(svc),
+		Domains: buildRouteVHostDomains(svc, cc.port.Port),
 		Routes:  []*route.Route{defaultRoute},
 	}
 
