@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** an issue where sidecar proxies with different outbound traffic policies, such as different
+    egress proxies, could receive each other's cached routes for unknown destinations. Changing only the
+    `egressProxy` of a `Sidecar` could also leave proxies with a stale route to the previous egress proxy.
