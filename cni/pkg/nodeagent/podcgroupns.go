@@ -15,6 +15,8 @@
 package nodeagent
 
 import (
+	"net/netip"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -29,6 +31,8 @@ func (p PodToNetns) Close() {
 
 type PodNetnsFinder interface {
 	FindNetnsForPods(filter map[types.UID]*corev1.Pod) (PodToNetns, error)
+	// CheckPodNetns returns an error unless ns can be the netns of a pod with podIPs.
+	CheckPodNetns(ns Netns, podIPs []netip.Addr) error
 }
 
 func isNotNumber(r rune) bool {

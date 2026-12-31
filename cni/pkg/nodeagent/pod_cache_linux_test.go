@@ -21,6 +21,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"istio.io/istio/pkg/test/util/assert"
 )
 
 func openNsTestOverride(s string) (NetnsCloser, error) {
@@ -162,4 +164,23 @@ var counter atomic.Int64
 
 func inc() uintptr {
 	return uintptr(counter.Add(1))
+}
+
+// A swap that keeps the cached netns (same inode) closes the new one and has nothing to undo.
+func TestSwapPodNetnsSameInode(t *testing.T) {
+	p := newPodNetnsCache(openNsTestOverride)
+	cached := newFakeNsInode(inc(), 7)
+	p.UpsertPodCacheWithNetns("123", WorkloadInfo{Netns: cached})
+	ours := newFakeNsInode(inc(), 7)
+
+	got, swap := p.SwapPodNetns("123", WorkloadInfo{Netns: ours})
+	if got != Netns(cached) {
+		t.Fatal("expected the cached netns to be kept")
+	}
+	assert.Equal(t, ours.closed.Load(), true)
+	assert.Equal(t, p.UndoSwap(swap), false)
+	if p.Get("123") != Netns(cached) {
+		t.Fatal("expected the cached netns to stay")
+	}
+	assert.Equal(t, cached.closed.Load(), false)
 }

@@ -23,8 +23,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/trafficmanager"
 	"istio.io/istio/cni/pkg/util"
+	istiolog "istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/slices"
 )
 
@@ -36,6 +38,8 @@ type NetServer struct {
 	podNs              PodNetnsFinder
 	// allow overriding for tests
 	netnsRunner func(fdable NetnsFd, toRun func() error) error
+	// addLocks serializes ADDs that bring their own netns for the same pod UID.
+	addLocks keyedMutex
 }
 
 var _ MeshDataplane = &NetServer{}
@@ -156,26 +160,50 @@ func (s *NetServer) SyncHostProbeIPSet(_ *corev1.Pod, _ []netip.Addr) error {
 func (s *NetServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error {
 	log := log.WithLabels("ns", pod.Namespace, "name", pod.Name)
 	log.Info("adding pod to the mesh")
-	// make sure the cache is aware of the pod, even if we don't have the netns yet.
-	s.currentPodSnapshot.Ensure(string(pod.UID))
-	openNetns, err := s.getOrOpenNetns(pod, netNs)
-	if err != nil {
-		// if we fail, we should not leave a dangling UID in the snapshot.
-		s.currentPodSnapshot.Take(string(pod.UID))
-		return NewErrNonRetryableAdd(err)
-	}
-
 	podCfg := getPodLevelTrafficOverrides(pod)
 
-	log.Debug("calling CreateInpodRules")
-	if err := s.netnsRunner(openNetns, func() error {
-		return s.trafficManager.CreateInpodRules(log, podCfg)
-	}); err != nil {
-		// We currently treat any failure to create inpod rules as non-retryable/catastrophic,
-		// and return a NonRetryableError in this case.
-		log.Errorf("failed to update POD inpod: %s/%s %v", pod.Namespace, pod.Name, err)
-		s.currentPodSnapshot.Take(string(pod.UID))
-		return NewErrNonRetryableAdd(err)
+	var openNetns Netns
+	if netNs != "" {
+		// One ADD with a netns at a time per pod (e.g. a sandbox retry while the first ADD still
+		// waits for rule setup), so the undo below never restores the netns of an earlier ADD
+		// that already failed. Informer events and removals do not take this lock.
+		unlock := s.addLocks.Lock(string(pod.UID))
+		defer unlock()
+
+		// A netns from the CNI plugin is checked before it goes into the snapshot.
+		newNetns, err := s.openCheckedNetns(log, podIPs, netNs)
+		if err != nil {
+			return NewErrNonRetryableAdd(err)
+		}
+		var swap podCacheSwap
+		openNetns, swap = s.currentPodSnapshot.SwapPodNetns(string(pod.UID), WorkloadInfo{
+			Workload: podToWorkload(pod),
+			Netns:    newNetns,
+		})
+		if err := s.createInpodRules(log, pod, podCfg, openNetns); err != nil {
+			// Put back what we replaced, unless a remove or the informer changed the entry
+			// meanwhile. In that case their change wins. Our netns is closed by its finalizer
+			// once nothing references it, as for any netns that leaves the snapshot.
+			// If the same netns was already cached, SwapPodNetns kept that one and there is
+			// nothing to undo: the cached netns stays.
+			if !s.currentPodSnapshot.UndoSwap(swap) {
+				log.Debug("nothing to undo in the snapshot after the failed rule setup")
+			}
+			return err
+		}
+	} else {
+		// make sure the cache is aware of the pod, even if we don't have the netns yet.
+		s.currentPodSnapshot.Ensure(string(pod.UID))
+		var err error
+		if openNetns, err = s.getNetns(pod); err != nil {
+			// if we fail, we should not leave a dangling UID in the snapshot.
+			s.currentPodSnapshot.Take(string(pod.UID))
+			return NewErrNonRetryableAdd(err)
+		}
+		if err := s.createInpodRules(log, pod, podCfg, openNetns); err != nil {
+			s.currentPodSnapshot.Take(string(pod.UID))
+			return err
+		}
 	}
 
 	// For *any* other failures after a successful `CreateInpodRules` call, we must return
@@ -189,6 +217,20 @@ func (s *NetServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []
 	log.Debug("notifying subscribed node proxies")
 	if err := s.sendPodToZtunnelAndWaitForAck(ctx, pod, openNetns); err != nil {
 		return err
+	}
+	return nil
+}
+
+// createInpodRules creates the inpod rules inside netns.
+func (s *NetServer) createInpodRules(log *istiolog.Scope, pod *corev1.Pod, podCfg config.PodLevelOverrides, netns Netns) error {
+	log.Debug("calling CreateInpodRules")
+	if err := s.netnsRunner(netns, func() error {
+		return s.trafficManager.CreateInpodRules(log, podCfg)
+	}); err != nil {
+		// We currently treat any failure to create inpod rules as non-retryable/catastrophic,
+		// and return a NonRetryableError in this case.
+		log.Errorf("failed to update POD inpod: %s/%s %v", pod.Namespace, pod.Name, err)
+		return NewErrNonRetryableAdd(err)
 	}
 	return nil
 }
@@ -280,15 +322,17 @@ func (s *NetServer) rescanPod(pod *corev1.Pod) error {
 	return s.scanProcForPodsAndCache(filter)
 }
 
-func (s *NetServer) getOrOpenNetns(pod *corev1.Pod, netNs string) (Netns, error) {
-	if netNs == "" {
-		return s.getNetns(pod)
+// openCheckedNetns opens the netns path from the CNI plugin and checks it the way the procfs
+// scan does: it must not be the host netns, and if the CNI result has pod IPs, it must hold
+// one of them. So a new netns (e.g. after a sandbox restart) can only replace a cached one
+// if it passes these checks.
+func (s *NetServer) openCheckedNetns(log *istiolog.Scope, podIPs []netip.Addr, netNs string) (NetnsCloser, error) {
+	if len(podIPs) == 0 {
+		log.Debugf("CNI result has no pod IPs, skipping the pod IP check of netns %s", netNs)
 	}
-	return s.openNetns(pod, netNs)
-}
-
-func (s *NetServer) openNetns(pod *corev1.Pod, netNs string) (Netns, error) {
-	return s.currentPodSnapshot.UpsertPodCache(pod, netNs)
+	return s.currentPodSnapshot.OpenCheckedNetns(netNs, func(ns Netns) error {
+		return s.podNs.CheckPodNetns(ns, podIPs)
+	})
 }
 
 func (s *NetServer) getNetns(pod *corev1.Pod) (Netns, error) {

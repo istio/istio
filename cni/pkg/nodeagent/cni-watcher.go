@@ -154,6 +154,13 @@ func (s *CniPluginServer) processAddRequest(req *http.Request) (int, error) {
 		log.Errorf("failed to process CNI event payload: %v", err)
 		return http.StatusBadRequest, err
 	}
+	// A CNI ADD always carries the pod's netns. An empty netns would make the dataplane look
+	// for the pod in its cache or in procfs, which is only meant for informer events.
+	if msg.Netns == "" {
+		err := errors.New("CNI add event has no netns")
+		log.WithLabels("ns", msg.PodNamespace, "name", msg.PodName).Error(err.Error())
+		return http.StatusBadRequest, err
+	}
 
 	if err := s.ReconcileCNIAddEvent(req.Context(), msg); err != nil {
 		log.WithLabels("ns", msg.PodNamespace, "name", msg.PodName).Errorf("failed to handle add event: %v", err)
@@ -190,7 +197,11 @@ func (s *CniPluginServer) ReconcileCNIAddEvent(ctx context.Context, addCmd CNIPl
 	var podIps []netip.Addr
 	for _, configuredPodIPs := range addCmd.IPs {
 		// net.ip is implicitly convertible to netip as slice
-		ip, _ := netip.AddrFromSlice(configuredPodIPs.Address.IP)
+		ip, ok := netip.AddrFromSlice(configuredPodIPs.Address.IP)
+		if !ok {
+			log.Warnf("ignoring invalid IP %v in the CNI result", configuredPodIPs.Address.IP)
+			continue
+		}
 		// We ignore the mask of the IPNet - it's fine if the IPNet defines
 		// a block grant of addresses, we just need one for checking routes.
 		podIps = append(podIps, ip.Unmap())

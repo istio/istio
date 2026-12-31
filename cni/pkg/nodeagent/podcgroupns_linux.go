@@ -17,6 +17,7 @@ package nodeagent
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -491,6 +492,8 @@ type PodNetnsProcFinder struct {
 	// netnsPodIPChecker reports whether an interface inside ns carries one of podIPs.
 	// Overridable in tests; production is netnsContainsAnyPodIP, which enters the netns.
 	netnsPodIPChecker func(ns Netns, podIPs []netip.Addr) (bool, error)
+	// netnsStat returns the stat of an open netns. Overridable in tests; production is fstatNetns.
+	netnsStat func(ns Netns) (*syscall.Stat_t, error)
 }
 
 func NewPodNetnsProcFinder(proc fs.FS) (*PodNetnsProcFinder, error) {
@@ -499,7 +502,47 @@ func NewPodNetnsProcFinder(proc fs.FS) (*PodNetnsProcFinder, error) {
 		return nil, err
 	}
 
-	return &PodNetnsProcFinder{proc: proc, hostNetnsStat: hostNetnsStat, netnsPodIPChecker: netnsContainsAnyPodIP}, nil
+	return &PodNetnsProcFinder{
+		proc:              proc,
+		hostNetnsStat:     hostNetnsStat,
+		netnsPodIPChecker: netnsContainsAnyPodIP,
+		netnsStat:         fstatNetns,
+	}, nil
+}
+
+// CheckPodNetns applies the procfs scan's rules to a netns that the CNI plugin gives us:
+// it must not be the host netns, and an interface inside it must carry one of podIPs.
+// If podIPs is empty (a CNI result without IPs, e.g. a non-chained plugin), only the
+// host netns check runs. The event socket only accepts root, so this weaker check only
+// serves a root caller, and it keeps such setups working.
+func (p *PodNetnsProcFinder) CheckPodNetns(ns Netns, podIPs []netip.Addr) error {
+	stat, err := p.netnsStat(ns)
+	if err != nil {
+		return fmt.Errorf("failed to stat the netns: %w", err)
+	}
+	if p.isHostNetns(stat.Ino, stat.Dev) {
+		return errors.New("netns is the host netns")
+	}
+	if len(podIPs) == 0 {
+		return nil
+	}
+	owned, err := p.netnsPodIPChecker(ns, podIPs)
+	if err != nil {
+		return fmt.Errorf("failed to check the netns for the pod IPs: %w", err)
+	}
+	if !owned {
+		return fmt.Errorf("netns does not hold any of the pod IPs %v", podIPs)
+	}
+	return nil
+}
+
+// fstatNetns returns the stat of the open netns file.
+func fstatNetns(ns Netns) (*syscall.Stat_t, error) {
+	stat := &syscall.Stat_t{}
+	if err := syscall.Fstat(int(ns.Fd()), stat); err != nil {
+		return nil, err
+	}
+	return stat, nil
 }
 
 // netnsContainsAnyPodIP enters ns and reports whether any interface inside it carries one

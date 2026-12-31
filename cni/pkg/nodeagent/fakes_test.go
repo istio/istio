@@ -19,6 +19,7 @@ import (
 	"embed"
 	"errors"
 	"io/fs"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,8 @@ type fakeZtunnel struct {
 	delError    error
 	drainedMu   sync.Mutex
 	drainedPods []string
+	// onPodAdded, when set, runs at the start of PodAdded.
+	onPodAdded func(pod *corev1.Pod, netns Netns)
 }
 
 func (f *fakeZtunnel) Run(ctx context.Context) {
@@ -66,6 +69,9 @@ func (f *fakeZtunnel) drained() []string {
 }
 
 func (f *fakeZtunnel) PodAdded(ctx context.Context, pod *corev1.Pod, netns Netns) error {
+	if f.onPodAdded != nil {
+		f.onPodAdded(pod, netns)
+	}
 	f.addedPods.Add(1)
 	return f.addError
 }
@@ -261,8 +267,17 @@ func (f *fakePodNetnsFinder) FindNetnsForPods(pods map[types.UID]*corev1.Pod) (P
 	return res, nil
 }
 
+func (f *fakePodNetnsFinder) CheckPodNetns(Netns, []netip.Addr) error {
+	return nil
+}
+
 type NoOpPodNetnsProcFinder struct{}
 
 func (p *NoOpPodNetnsProcFinder) FindNetnsForPods(pods map[types.UID]*corev1.Pod) (PodToNetns, error) {
 	return make(PodToNetns), errors.New("NoOpPodNetnsProcFinder always returns an error")
+}
+
+// CheckPodNetns rejects every netns, like FindNetnsForPods; no test needs it to pass.
+func (p *NoOpPodNetnsProcFinder) CheckPodNetns(Netns, []netip.Addr) error {
+	return errors.New("NoOpPodNetnsProcFinder always returns an error")
 }

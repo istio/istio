@@ -197,6 +197,50 @@ func TestCNIPluginServer(t *testing.T) {
 	mt.Assert(pluginRequestsTotal.Name(), map[string]string{"response_code": "500"}, monitortest.Exactly(1))
 }
 
+func TestCNIPluginServerRejectsAddWithoutNetns(t *testing.T) {
+	fakePodIP := "11.1.1.12"
+	_, addr, _ := net.ParseCIDR(fakePodIP + "/32")
+	setupLogging()
+	NodeName = "testnode"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pod-bingo",
+			Namespace: "funkyns",
+			Labels:    map[string]string{label.IoIstioDataplaneMode.Name: constants.DataplaneModeAmbient},
+		},
+		Spec:   corev1.PodSpec{NodeName: NodeName},
+		Status: corev1.PodStatus{PodIP: fakePodIP},
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "funkyns"}}
+	client := kube.NewFakeClient(ns, pod)
+
+	fs := &fakeServer{}
+	dpServer := getFakeDP(fs, client.Kube())
+	handlers := setupHandlers(ctx, client, dpServer, "istio-system", defaultAmbientSelector, nil)
+	// We are not going to start the server, so the sockpath is irrelevant
+	pluginServer := startCniPluginServer(ctx, "/tmp/test.sock", handlers, dpServer)
+	client.RunAndWait(ctx.Done())
+
+	// the pod is eligible, so only the missing netns can fail the event
+	eligible, err := handlers.GetPodIfAmbientEnabled(pod.Name, pod.Namespace)
+	assert.NoError(t, err)
+	if eligible == nil {
+		t.Fatal("expected the pod to be eligible for ambient")
+	}
+
+	payload, _ := json.Marshal(CNIPluginAddEvent{
+		PodName:      pod.Name,
+		PodNamespace: pod.Namespace,
+		IPs:          []IPConfig{{Address: *addr}},
+	})
+	rec := httptest.NewRecorder()
+	pluginServer.handleAddEvent(rec, httptest.NewRequest(http.MethodPost, pconstants.CNIAddEventPath, bytes.NewReader(payload)).WithContext(ctx))
+	assert.Equal(t, rec.Code, http.StatusBadRequest)
+	fs.AssertNotCalled(t, "AddPodToMesh", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
 func TestGetPodWithRetry(t *testing.T) {
 	fakePodIP := "11.1.1.12"
 
@@ -283,9 +327,8 @@ func TestCNIPluginServerPrefersCNIProvidedPodIP(t *testing.T) {
 		Netns:        "/var/netns/foo",
 		PodName:      "pod-bingo",
 		PodNamespace: "funkyns",
-		IPs: []IPConfig{{
-			Address: *addr,
-		}},
+		// the empty second address is not a valid IP and is skipped
+		IPs: []IPConfig{{Address: *addr}, {}},
 	}
 
 	setupLogging()

@@ -18,6 +18,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"syscall"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -341,6 +343,78 @@ func TestHostNetnsWithSameIno(t *testing.T) {
 
 	if len(podUIDNetns) != 0 {
 		t.Fatal("expected to find no pod netns")
+	}
+}
+
+func TestCheckPodNetns(t *testing.T) {
+	podIPs := []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+	cases := []struct {
+		name        string
+		inode       uint64
+		dev         uint64
+		podIPs      []netip.Addr
+		owned       bool
+		ownErr      error
+		wantChecker bool
+		wantErr     bool
+	}{
+		{name: "pod netns with pod IP", inode: 7, dev: 3, podIPs: podIPs, owned: true, wantChecker: true},
+		{name: "host netns", inode: 4242, dev: 3, podIPs: podIPs, owned: true, wantErr: true},
+		{name: "host inode on another device", inode: 4242, dev: 4, podIPs: podIPs, owned: true, wantChecker: true},
+		{name: "netns without pod IP", inode: 7, dev: 3, podIPs: podIPs, owned: false, wantChecker: true, wantErr: true},
+		{name: "check fails", inode: 7, dev: 3, podIPs: podIPs, ownErr: errors.New("bad netns"), wantChecker: true, wantErr: true},
+		{name: "no pod IPs", inode: 7, dev: 3, podIPs: nil},
+		{name: "host netns without pod IPs", inode: 4242, dev: 3, podIPs: nil, wantErr: true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			checkerCalled := false
+			n := &PodNetnsProcFinder{
+				hostNetnsStat: &syscall.Stat_t{Ino: 4242, Dev: 3},
+				netnsStat: func(ns Netns) (*syscall.Stat_t, error) {
+					return &syscall.Stat_t{Ino: ns.Inode(), Dev: tt.dev}, nil
+				},
+				netnsPodIPChecker: func(ns Netns, ips []netip.Addr) (bool, error) {
+					checkerCalled = true
+					if !slices.Equal(ips, tt.podIPs) {
+						t.Fatalf("checked %v, want %v", ips, tt.podIPs)
+					}
+					return tt.owned, tt.ownErr
+				},
+			}
+			err := n.CheckPodNetns(newFakeNsInode(1, tt.inode), tt.podIPs)
+			assert.Equal(t, err != nil, tt.wantErr)
+			assert.Equal(t, checkerCalled, tt.wantChecker)
+		})
+	}
+}
+
+// The host check compares the fstat of an opened netns with the stat of the host's
+// /proc/1/ns/net. Check that both give the same device and inode for a real netns.
+func TestCheckPodNetnsRejectsRealHostNetns(t *testing.T) {
+	const nsPath = "/proc/self/ns/net"
+	fi, err := os.Stat(nsPath)
+	if err != nil {
+		t.Skipf("cannot stat %s: %v", nsPath, err)
+	}
+	hostStat, err := GetStat(fi)
+	assert.NoError(t, err)
+	ns, err := OpenNetns(nsPath)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", nsPath, err)
+	}
+	defer ns.Close()
+
+	n := &PodNetnsProcFinder{
+		hostNetnsStat: hostStat,
+		netnsStat:     fstatNetns,
+		netnsPodIPChecker: func(Netns, []netip.Addr) (bool, error) {
+			t.Fatal("the host netns must be rejected before the pod IP check")
+			return true, nil
+		},
+	}
+	if err := n.CheckPodNetns(ns, []netip.Addr{netip.MustParseAddr("10.0.0.1")}); err == nil {
+		t.Fatal("expected the host netns to be rejected")
 	}
 }
 
