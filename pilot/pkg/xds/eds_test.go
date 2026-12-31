@@ -1920,6 +1920,12 @@ func TestEdsLocalClusterHashFilter(t *testing.T) {
 		}
 	}
 
+	mkEpInCluster := func(addr string, extraLabels map[string]string, c cluster.ID) *model.IstioEndpoint {
+		ep := mkEp(addr, extraLabels)
+		ep.Locality.ClusterID = c
+		return ep
+	}
+
 	withHash := func(base map[string]string, extra map[string]string) map[string]string {
 		out := map[string]string{}
 		for k, v := range base {
@@ -1932,10 +1938,11 @@ func TestEdsLocalClusterHashFilter(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		proxyLabels map[string]string
-		endpoints   []*model.IstioEndpoint
-		wantAddrs   map[string]bool
+		name         string
+		proxyLabels  map[string]string
+		proxyCluster cluster.ID
+		endpoints    []*model.IstioEndpoint
+		wantAddrs    map[string]bool
 	}{
 		{
 			name:        "pod-template-hash: matching endpoint included",
@@ -1971,6 +1978,20 @@ func TestEdsLocalClusterHashFilter(t *testing.T) {
 			endpoints: []*model.IstioEndpoint{
 				mkEp(proxyIP, nil),
 				mkEp(otherIP, nil),
+			},
+			wantAddrs: map[string]bool{proxyIP: true, otherIP: true},
+		},
+		{
+			// The same workload in a second cluster is backed by its own Deployment, so its
+			// pod-template-hash never matches. Comparing hashes across clusters empties
+			// local_cluster of every remote endpoint, which leaves the region check below it
+			// unreachable in a multi-cluster mesh.
+			name:         "pod-template-hash: endpoint in another cluster is not compared by hash",
+			proxyLabels:  withHash(topoLabels, map[string]string{"pod-template-hash": proxyHash}),
+			proxyCluster: "cluster-1",
+			endpoints: []*model.IstioEndpoint{
+				mkEpInCluster(proxyIP, map[string]string{"pod-template-hash": proxyHash}, "cluster-1"),
+				mkEpInCluster(otherIP, map[string]string{"pod-template-hash": otherHash}, "cluster-2"),
 			},
 			wantAddrs: map[string]bool{proxyIP: true, otherIP: true},
 		},
@@ -2022,6 +2043,7 @@ func TestEdsLocalClusterHashFilter(t *testing.T) {
 				WithMetadata(model.NodeMetadata{
 					Namespace: svcNS,
 					Labels:    tc.proxyLabels,
+					ClusterID: tc.proxyCluster,
 				})
 			resp := ads.RequestResponseAck(t, &discovery.DiscoveryRequest{
 				TypeUrl:       v3.EndpointType,

@@ -737,12 +737,16 @@ func (b *EndpointBuilder) filterIstioEndpoint(ep *model.IstioEndpoint) bool {
 
 		// In kubernetes it's better if we only include endpoints from the same ReplicaSet,
 		// since we can expect balanced traffic distribution across the pods in the same ReplicaSet,
-		// but not across multiple ReplicaSets in a Deployment.
-		if b.proxy.Labels["pod-template-hash"] != ep.Labels["pod-template-hash"] {
-			return false
-		}
-		if b.proxy.Labels["rollouts-pod-template-hash"] != ep.Labels["rollouts-pod-template-hash"] {
-			return false
+		// but not across multiple ReplicaSets in a Deployment. The same workload in another
+		// cluster has its own Deployment, so its hash never matches the proxy's and comparing
+		// across clusters would drop every remote endpoint before the region check below.
+		if b.clusterID == ep.Locality.ClusterID {
+			if b.proxy.Labels["pod-template-hash"] != ep.Labels["pod-template-hash"] {
+				return false
+			}
+			if b.proxy.Labels["rollouts-pod-template-hash"] != ep.Labels["rollouts-pod-template-hash"] {
+				return false
+			}
 		}
 
 		locality := util.ConvertLocality(ep.Locality.Label)

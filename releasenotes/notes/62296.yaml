@@ -1,0 +1,11 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - "62296"
+releaseNotes:
+  - |
+    **Fixed** `zoneAwareLbSetting` having no effect in a multi-cluster mesh. The self-discovery
+    `local_cluster` endpoint set compared `pod-template-hash` across clusters, where the same
+    workload is backed by its own Deployment, so every remote endpoint was dropped and the proxy
+    saw only its own zone.
