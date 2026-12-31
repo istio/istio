@@ -572,9 +572,13 @@ func (h *manyCollection[I, O]) handleChangedPrimaryInputEvents(items []Event[I],
 					h.log.WithLabels("oKey", oKey).Errorf("invalid event, deletion of non-existent object")
 					continue
 				}
+				deleted := oldRes
+				if updated, ok := carryDeletedInput(a.Latest(), oldRes); ok {
+					deleted = updated
+				}
 				e := Event[O]{
 					Event: controllers.EventDelete,
-					Old:   &oldRes,
+					Old:   &deleted,
 				}
 				events = append(events, e)
 				h.collectionState.outputs.delete(oKey)

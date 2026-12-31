@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63611
+releaseNotes:
+  - |
+    **Fixed** a ListenerSet keeping its previously written status, with a stale `observedGeneration`,
+    after its `spec.parentRef` was changed to a Gateway that does not exist or is not managed by Istio.
+    The status is now cleared.

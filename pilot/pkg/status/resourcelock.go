@@ -18,7 +18,9 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1alpha12 "istio.io/api/analysis/v1alpha1"
@@ -133,7 +135,7 @@ type WorkerPool struct {
 	// indicates the queue is closing
 	closing bool
 	// the function which will be run for each task in queue
-	write func(*config.Config)
+	write func(*config.Config) error
 	// the function to retrieve the initial status
 	get func(Resource) *config.Config
 	// current worker routine count
@@ -144,7 +146,7 @@ type WorkerPool struct {
 	lock             sync.Mutex
 }
 
-func NewWorkerPool(write func(*config.Config), get func(Resource) *config.Config, maxWorkers uint) WorkerQueue {
+func NewWorkerPool(write func(*config.Config) error, get func(Resource) *config.Config, maxWorkers uint) WorkerQueue {
 	return &WorkerPool{
 		write:            write,
 		get:              get,
@@ -205,25 +207,96 @@ func (wp *WorkerPool) maybeAddWorker() {
 			wp.currentlyWorking.Insert(convert(target))
 			wp.lock.Unlock()
 			// work should be done without holding the lock
-			cfg := wp.get(target)
-			if cfg != nil {
-				// Check that generation matches
-				if strconv.FormatInt(cfg.Generation, 10) == target.Generation {
-					sm := GetStatusManipulator(cfg.Status)
-					sm.SetObservedGeneration(cfg.Generation)
-					for c, i := range perControllerWork {
-						// TODO: this does not guarantee controller order.  perhaps it should?
-						c.fn(sm, i)
-					}
-					cfg.Status = sm.Unwrap()
-					wp.write(cfg)
-				}
-			}
+			wp.writeStatus(target, perControllerWork)
 			wp.lock.Lock()
 			wp.currentlyWorking.Delete(convert(target))
 			wp.lock.Unlock()
 		}
 	}()
+}
+
+// maxStatusClearConflictRetries bounds how many times a write that applies a conditional status clear
+// is retried after a resource version conflict.
+const maxStatusClearConflictRetries = 3
+
+// statusClearRetryBackoff is the delay before the first retry of a conflicting status clear. It gives the
+// informer time to observe the change that caused the conflict, and grows with each attempt.
+var statusClearRetryBackoff = 100 * time.Millisecond
+
+// writeStatus reads the live object and writes the merged status of all controllers.
+//
+// A conflict is normally safe to drop because the object change that caused it triggers a new status
+// computation. A conditional clear is different: it is queued when the object leaves a status collection,
+// so no later computation will queue it again. If a write that applies a clear conflicts, for example
+// because only metadata changed, read the object again and retry. The clear's UID, generation and status
+// checks run again on each attempt.
+func (wp *WorkerPool) writeStatus(target Resource, perControllerWork map[*Controller]any) {
+	for attempt := 0; ; attempt++ {
+		cfg := wp.get(target)
+		// Check that generation matches
+		if cfg == nil || strconv.FormatInt(cfg.Generation, 10) != target.Generation {
+			return
+		}
+		clearApplied, err := wp.writeStatusOnce(cfg, perControllerWork)
+		if err == nil || !clearApplied || !kerrors.IsConflict(err) {
+			return
+		}
+		if attempt >= maxStatusClearConflictRetries {
+			scope.Warnf("giving up on status clear for %s/%s after %d conflicts", target.Namespace, target.Name, attempt+1)
+			return
+		}
+		time.Sleep(statusClearRetryBackoff * time.Duration(attempt+1))
+	}
+}
+
+// writeStatusOnce applies the queued work to cfg and writes it. It reports whether a conditional clear was
+// applied and the error returned by the write.
+func (wp *WorkerPool) writeStatusOnce(cfg *config.Config, perControllerWork map[*Controller]any) (bool, error) {
+	// Evaluate clears against the status read from the store before any controller modifies it.
+	work := perControllerWork
+	var cleared map[*Controller]bool
+	hasClear := false
+	for _, i := range perControllerWork {
+		if _, ok := i.(conditionalStatusClear); ok {
+			hasClear = true
+			break
+		}
+	}
+	if hasClear {
+		work = make(map[*Controller]any, len(perControllerWork))
+		cleared = map[*Controller]bool{}
+		for c, i := range perControllerWork {
+			if clearRequest, ok := i.(conditionalStatusClear); ok {
+				if !clearRequest.unchanged(cfg) {
+					scope.Debugf("skipping status clear for %s/%s because the live status changed", cfg.Namespace, cfg.Name)
+					continue
+				}
+				i = clearRequest.empty
+				cleared[c] = true
+			}
+			work[c] = i
+		}
+		if len(work) == 0 {
+			return false, nil
+		}
+	}
+	sm := GetStatusManipulator(cfg.Status)
+	sm.SetObservedGeneration(cfg.Generation)
+	// Each controller has one entry per batch, holding its latest intent. A clear means its controller no
+	// longer manages the object, while an update in the same batch comes from a controller that does. Apply
+	// clears first so that a clear from the previous owner never replaces status from the new owner.
+	for c := range cleared {
+		c.fn(sm, work[c])
+	}
+	for c, i := range work {
+		if cleared[c] {
+			continue
+		}
+		// TODO: this does not guarantee controller order.  perhaps it should?
+		c.fn(sm, i)
+	}
+	cfg.Status = sm.Unwrap()
+	return len(cleared) > 0, wp.write(cfg)
 }
 
 // Manipulator gives controllers an opportunity to manipulate the status of an object.

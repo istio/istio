@@ -54,7 +54,17 @@ func NewStatusManyCollection[I controllers.Object, IStatus, O any](
 		st, objs := hf(ctx, i)
 		// Create/delete our status objects
 		if st == nil {
-			status.DeleteObject(GetKey(i))
+			// The input still exists but no longer has a status from this collection, for example a
+			// ListenerSet that was repointed at a Gateway this controller does not manage. The stored
+			// entry holds the previous version of the input, so report the current input on the delete
+			// event. Otherwise consumers see a stale generation and may discard the resulting status write.
+			reported := ObjectWithStatus[I, IStatus]{Obj: i}
+			if prev := status.GetKey(GetKey(i)); prev != nil {
+				reported.Status = prev.Status
+				previous := prev.Obj
+				reported.previousObj = &previous
+			}
+			status.deleteObject(GetKey(i), &reported)
 		} else {
 			cs := ObjectWithStatus[I, IStatus]{
 				Obj:    i,
@@ -95,6 +105,21 @@ type StatusCollection[I controllers.Object, IStatus any] = Collection[ObjectWith
 type ObjectWithStatus[I controllers.Object, IStatus any] struct {
 	Obj    I
 	Status IStatus
+
+	// previousObj is set only on delete events that replace the previously stored input with a
+	// newer one. It preserves the object, and its status, from before this controller stopped
+	// managing it.
+	previousObj *I
+}
+
+// PreviousObject returns the object that carried this entry's status while the controller still
+// managed it. Delete events normally carry that object in Obj, except when the input still exists
+// and Obj was replaced with the current input.
+func (c ObjectWithStatus[I, IStatus]) PreviousObject() I {
+	if c.previousObj != nil {
+		return *c.previousObj
+	}
+	return c.Obj
 }
 
 func (c ObjectWithStatus[I, IStatus]) ResourceName() string {
@@ -111,4 +136,67 @@ func (c ObjectWithStatus[I, IStatus]) Equals(o ObjectWithStatus[I, IStatus]) boo
 	// In theory, we could do this here but there is not a good way to get the o.Obj.Status since there is no common interface
 	// for GetStatus()
 	return Equal(c.Obj, o.Obj) && Equal(c.Status, o.Status)
+}
+
+// statusInputCarrier is implemented by ObjectWithStatus values and pointers.
+type statusInputCarrier interface {
+	statusInputObject() any
+}
+
+// statusInputReplacer is implemented by ObjectWithStatus values and pointers.
+type statusInputReplacer interface {
+	withStatusInputObject(obj any) (any, bool)
+}
+
+func (c ObjectWithStatus[I, IStatus]) statusInputObject() any {
+	return c.Obj
+}
+
+// withStatusInputObject returns a copy of c with Obj replaced by obj. The result is always a
+// pointer; carryDeletedInput converts it back to a value when the collection stores values.
+func (c ObjectWithStatus[I, IStatus]) withStatusInputObject(obj any) (any, bool) {
+	typed, ok := obj.(I)
+	if !ok {
+		return nil, false
+	}
+	previous := c.PreviousObject()
+	c.previousObj = &previous
+	c.Obj = typed
+	return &c, true
+}
+
+// carryDeletedInput returns oldOut with its input object replaced by the input object reported in
+// the delete event for in, when both are status entries (values or pointers) for the same kind of
+// object. A status entry can be deleted while its input still exists, for example a ListenerSet
+// repointed at a Gateway this controller does not manage, and the delete event then reports the
+// current input rather than the previously stored one. Derived status collections would otherwise
+// report their own previously stored copy, which can carry a stale generation
+// (see https://github.com/istio/istio/issues/63611).
+func carryDeletedInput[I, O any](in I, oldOut O) (O, bool) {
+	var zero O
+	src, ok := any(in).(statusInputCarrier)
+	if !ok || src.statusInputObject() == nil {
+		return zero, false
+	}
+	out, ok := any(oldOut).(statusInputReplacer)
+	if !ok {
+		return zero, false
+	}
+	updated, ok := out.withStatusInputObject(src.statusInputObject())
+	if !ok {
+		return zero, false
+	}
+	if typed, ok := updated.(O); ok {
+		return typed, true
+	}
+	if p, ok := updated.(interface{ elem() any }); ok {
+		if typed, ok := p.elem().(O); ok {
+			return typed, true
+		}
+	}
+	return zero, false
+}
+
+func (c *ObjectWithStatus[I, IStatus]) elem() any {
+	return *c
 }

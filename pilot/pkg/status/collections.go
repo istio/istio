@@ -159,7 +159,10 @@ func reconcileStatus[I controllers.Object, IS any](
 	getStatus func(I) IS,
 	tagWatcher revisions.TagWatcher,
 ) {
-	if krt.Equal(getStatus(desired.Obj), desired.Status) {
+	// A delete means the object left the status collection, for example because it is no longer
+	// managed by this controller. The status written for a delete is empty, not desired.Status, so
+	// the live status matching the previous desired status does not mean there is nothing to write.
+	if event != controllers.EventDelete && krt.Equal(getStatus(desired.Obj), desired.Status) {
 		// We want the same status we already have! No need for a write so skip this.
 		// Note: the Equals() function on ObjectWithStatus does not compare these. It only compares "old live + desired" == "new live + desired".
 		// So if either the live OR the desired status changes, this callback will trigger.
@@ -176,6 +179,18 @@ func reconcileStatus[I controllers.Object, IS any](
 		// if the object is being deleted, we should not reset status
 		var empty IS
 		wanted = &empty
+		if q, ok := statusWriter.(conditionalClearQueue); ok {
+			// Another controller may take over the object before the worker runs. Only clear
+			// status that this controller previously observed or computed.
+			previous := desired.PreviousObject()
+			q.enqueueConditionalStatusClear(conditionalStatusClear{
+				empty:    wanted,
+				previous: []any{copyStatus(getStatus(previous)), copyStatus(desired.Status)},
+				uid:      string(desired.Obj.GetUID()),
+			}, statusResource(desired.Obj))
+			log.Debugf("Enqueued status clear for %v %v", desired.ResourceName(), desired.Obj.GetResourceVersion())
+			return
+		}
 	}
 	enqueueStatus(statusWriter, desired.Obj, wanted)
 	log.Debugf("Enqueued status update for %v %v: %v", desired.ResourceName(), desired.Obj.GetResourceVersion(), wanted)
@@ -186,13 +201,16 @@ func ownsStatus(watcher revisions.TagWatcher, obj controllers.Object) bool {
 }
 
 func enqueueStatus[T any](sw Queue, obj controllers.Object, ws T) {
+	sw.EnqueueStatusUpdateResource(ws, statusResource(obj))
+}
+
+func statusResource(obj controllers.Object) Resource {
 	// TODO: this is a bit awkward since the status controller is reading from crdstore. I suppose it works -- it just means
 	// we cannot remove Gateway API types from there.
-	res := Resource{
+	return Resource{
 		GroupVersionResource: schematypes.GvrFromObject(obj),
 		Namespace:            obj.GetNamespace(),
 		Name:                 obj.GetName(),
 		Generation:           strconv.FormatInt(obj.GetGeneration(), 10),
 	}
-	sw.EnqueueStatusUpdateResource(ws, res)
 }

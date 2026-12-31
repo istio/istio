@@ -111,6 +111,13 @@ func NewMutableCollection[T any](synced Syncer, vals []T, opts ...CollectionOpti
 
 // DeleteObject deletes an object from the collection.
 func (s *staticList[T]) DeleteObject(k string) {
+	s.deleteObject(k, nil)
+}
+
+// deleteObject deletes an object from the collection. If reported is non-nil, the delete event
+// carries *reported instead of the stored object, so callers can describe the deletion with a
+// newer version of the object than the one that was stored.
+func (s *staticList[T]) deleteObject(k string, reported *T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, f := s.vals.data[k]
@@ -119,8 +126,12 @@ func (s *staticList[T]) DeleteObject(k string) {
 		for _, index := range s.indexes {
 			index.delete(old, k)
 		}
+		deleted := old
+		if reported != nil {
+			deleted = *reported
+		}
 		s.eventHandlers.Distribute([]Event[T]{{
-			Old:   &old,
+			Old:   &deleted,
 			Event: controllers.EventDelete,
 		}}, !s.HasSynced())
 	}
