@@ -8,7 +8,7 @@ Istio uses the concepts of **Revisions** and **Tags** to manage multiple control
 
 ## Conceptual Overview
 
-- **Revision**: A unique identifier (e.g., `istio-system/revision-1-20-2`) for a specific Istio control plane deployment. Each revision manages its own set of webhooks, configuration, and xDS resources.
+- **Revision**: A unique identifier (e.g., `1-20-2` or `canary`, set via `--revision`/`revision` value) for a specific Istio control plane deployment. Each revision manages its own set of webhooks, configuration, and xDS resources.
 - **Tag**: An alias that points to a specific revision. Tags provide a stable reference for workloads and can be updated to point to new revisions without changing workload labels.
 - Both tags and revisions influence which control plane instance orchestrates a workload and which xDS configuration it receives.
 
@@ -17,7 +17,7 @@ Istio uses the concepts of **Revisions** and **Tags** to manage multiple control
 1. **Revisioned Control Planes**: Multiple Istiod deployments run in the cluster, each with a unique `--revision` flag.
 2. **Webhook Selection**: Workloads are injected with sidecars by the webhook matching their `istio.io/rev` label (revision or tag).
 3. **xDS Generation**: Each Istiod instance generates xDS resources only for workloads labeled with its revision or a tag pointing to it.
-4. **Tag Management**: Tags are managed as custom resources and can be created, updated, or deleted to control traffic and upgrade flows.
+4. **Tag Management**: Tags are not CRDs. A tag is a `MutatingWebhookConfiguration` (plus a Service) labeled `istio.io/tag=<tag>` and `istio.io/rev=<revision>`; creating, updating, or deleting it controls injection and upgrade flows.
 
 ### Key Relationships
 - Workload labels (`istio.io/rev`) determine which revision or tag manages injection and xDS.
@@ -48,8 +48,9 @@ istioctl tag set prod --revision=canary
 - Change the tag to point to a different revision:
 
 ```bash
-istioctl tag set prod --revision=1-21-0
+istioctl tag set prod --revision=1-21-0 --overwrite
 ```
+- `--overwrite` is required to repoint an existing tag.
 - All workloads labeled with `istio.io/rev=prod` will now be managed by the new revision.
 
 #### 4. Deleting a Tag
@@ -57,7 +58,7 @@ istioctl tag set prod --revision=1-21-0
 ```bash
 istioctl tag remove prod
 ```
-- Removes the tag and its associated webhook.
+- Removes the tag and its associated webhook. Use `istioctl tag list` to list tags and `istioctl tag generate <tag> --revision=<revision>` to print the tag manifest to stdout.
 
 #### 5. Deleting a Revision
 - Remove the Istiod deployment and associated resources for a revision:
@@ -68,9 +69,9 @@ istioctl uninstall --revision=canary
 
 ## Key Interfaces/Models
 
-- Tag CRD: `manifests/charts/istio-control/istio-discovery/templates/revision-tags.yaml`
-- Tag CLI: `istioctl/pkg/tag/tag.go`
-- Revision detection: `pkg/revisions/tag_watcher.go`
+- Tag webhook/Service templates (Helm): `manifests/charts/istio-control/istio-discovery/templates/revision-tags-mwc.yaml`, `revision-tags-svc.yaml` (driven by the `revisionTags` value)
+- Tag CLI: `istioctl/pkg/tag/tag.go` (commands), `generate.go` (webhook generation), `util.go` (webhook lookup by `istio.io/tag` / `istio.io/rev` labels)
+- Revision detection: `pkg/revisions/tag_watcher.go` (`TagWatcher`), `pkg/revisions/default_watcher.go`
 
 ## Example Use Cases
 

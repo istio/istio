@@ -24,7 +24,7 @@ The framework enables developers to write expressive, reliable, and maintainable
 ```go
 // From pkg/test/framework/suite.go
 func TestMain(m *testing.M) {
-    framework.NewSuite("my_suite").
+    framework.NewSuite(m).
         Label(label.CustomSetup).
         Setup(mySetupFunction).
         Run()
@@ -95,12 +95,12 @@ func MyTest(ctx framework.TestContext) {
 #### Resource Management
 
 ```go
-// From pkg/test/framework/resource.go
+// From pkg/test/framework/components/namespace/namespace.go
 ns := namespace.NewOrFail(ctx, namespace.Config{
     Prefix: "test",
     Inject: true,
 })
-defer ns.Delete()
+// The namespace is deleted automatically when ctx completes.
 ```
 
 ### Component Flow
@@ -117,8 +117,9 @@ defer ns.Delete()
 - `pkg/test/framework/test.go`: Test definition and execution.
 - `pkg/test/framework/testcontext.go`: Test context and resource access.
 - `pkg/test/framework/runtime.go`: Runtime environment management.
-- `pkg/test/framework/resource.go`: Resource lifecycle and utilities.
-- `pkg/test/framework/logging.go`: Logging integration.
+- `pkg/test/framework/resource/`: Resource, context, settings and flag definitions (`resource.go`, `context.go`, `settings.go`, `flags.go`).
+- `pkg/test/framework/label/labels.go`: Label definitions (`Postsubmit`, `Multicluster`, `Full`, `CustomSetup`, `IPv4`, `PQC`).
+- `pkg/test/framework/logging.go`, `telemetry.go`: Logging configuration and telemetry test flags.
 - `pkg/test/framework/operations.go`: Test context creation and test runner entrypoints.
 
 ## Examples
@@ -126,7 +127,7 @@ defer ns.Delete()
 ### Example: Simple Integration Test
 
 ```go
-// From pkg/test/framework/integration/main_test.go
+// Illustrative; see pkg/test/framework/integration/framework_test.go for real usage
 func TestExample(t *testing.T) {
     framework.NewTest(t).
         Run(func(ctx framework.TestContext) {
@@ -138,7 +139,7 @@ func TestExample(t *testing.T) {
 ### Example: Multi-Cluster Test
 
 ```go
-// From pkg/test/framework/testcontext.go
+// Illustrative; Clusters() is defined in pkg/test/framework/testcontext.go
 func TestMultiCluster(ctx framework.TestContext) {
     for _, c := range ctx.Clusters().Primaries() {
         // Deploy and validate on each primary cluster
@@ -221,7 +222,7 @@ Status conditions are defined in `pilot/pkg/model/service.go`:
 - `ConditionType` is a string alias (e.g., `"istio.io/WaypointMissing"`)
 - `model.Condition` has `Status bool` which maps to `"True"`/`"False"` in the IstioCondition
 - `GetConditions()` on `ServiceInfo` returns a `ConditionSet` (map of ConditionType to *Condition)
-- The status queue in `ambient/statusqueue/conversion.go` converts these to `v1alpha1.IstioCondition` for server-side apply
+- The status queue in `pilot/pkg/serviceregistry/ambient/statusqueue/conversion.go` converts these to `v1alpha1.IstioCondition` for server-side apply
 
 ### Traffic Verification
 
@@ -245,10 +246,10 @@ This file should be updated as the test framework evolves and new patterns or ut
 
 ## Best Practices
 
-- Use labels to categorize and filter tests (e.g., `label.CustomSetup`, `label.Flaky`).
+- Use labels to categorize and filter tests (e.g., `label.CustomSetup`, `label.Postsubmit`, `label.IPv4`).
 - Use `NewTest` by default, `NewFullTest` for more involved coverage unlikely to vary by deployment model or configuration, and `NewMulticlusterTest` for multicluster-only coverage.
 - Put a classification label on a suite when it applies to the entire package, so excluded jobs avoid its setup cost.
-- Always clean up resources using `defer` or test context cleanup hooks.
+- Clean up resources with the test context cleanup hooks (`ctx.Cleanup(...)`); framework-created components such as namespaces are cleaned up automatically.
 - Use the provided resource and environment abstractions instead of direct Kubernetes API calls.
 - Prefer the appropriate `New*Test` constructor and `NewSuite` for test and suite setup to ensure consistent lifecycle management.
 - Leverage the logging and telemetry integration for debugging and observability.

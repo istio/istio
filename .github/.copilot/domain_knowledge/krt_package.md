@@ -31,7 +31,7 @@ pods := krt.WrapClient[*v1.Pod](n.podsClient, opts.WithName("pods")...)
 ```go
 // From pilot/pkg/controllers/untaint/nodeuntainter.go
 readyCniPods := krt.NewCollection(pods, func(ctx krt.HandlerContext, p *v1.Pod) **v1.Pod {
-    if p.Namespace != n.ourNs { return nil }
+    if p.Namespace != n.cniNs { return nil }
     if !n.cnilabels.SubsetOf(p.ObjectMeta.Labels) { return nil }
     if !IsPodReadyConditionTrue(p.Status) { return nil }
     return &p
@@ -41,8 +41,8 @@ readyCniPods := krt.NewCollection(pods, func(ctx krt.HandlerContext, p *v1.Pod) 
 #### One-to-Many Transformation
 
 ```go
-// From pkg/kube/krt/README.md
-Endpoints := krt.NewManyCollection[Endpoint](func(ctx krt.HandlerContext, svc *v1.Service) (res []Endpoint) {
+// Based on pkg/kube/krt/README.md
+Endpoints := krt.NewManyCollection(Services, func(ctx krt.HandlerContext, svc *v1.Service) (res []Endpoint) {
     for _, pod := range krt.Fetch(ctx, Pods, krt.FilterLabel(svc.Spec.Selector)) {
         res = append(res, Endpoint{Service: svc.Name, Pod: pod.Name, IP: pod.Status.PodIP})
     }
@@ -60,11 +60,28 @@ ConfigMapCount := krt.NewSingleton[int](func(ctx krt.HandlerContext) *int {
 })
 ```
 
-#### Status Collection
+#### Indexes, Joins and Static Collections
 
 ```go
-// From pilot/pkg/config/kube/gateway/gatewayclass_collection.go
-return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj *gateway.GatewayClass) (*gateway.GatewayClassStatus, *GatewayClass) {
+// From pilot/pkg/controllers/untaint/nodeuntainter.go
+ztunnelByNode := krt.NewIndex(readyZtunnelPods, "node", func(p *v1.Pod) []string {
+    return []string{p.Spec.NodeName}
+})
+// ...later, inside a transformation:
+krt.Fetch(ctx, readyZtunnelPods, krt.FilterIndex(ztunnelByNode, node.Name))
+```
+
+- `krt.JoinCollection` / `krt.JoinWithMergeCollection` (`join.go`, `mergejoin.go`) combine collections of the same type.
+- `krt.NewStatic` / `krt.NewStaticCollection` (`singleton.go`, `static.go`) create collections from fixed data; `krt.NewRecomputeTrigger` (`recomputetrigger.go`) forces recomputation from outside events.
+- `krt.MapCollection` (`map.go`) maps a collection to another type without re-running a full transformation.
+
+#### Status Collection
+
+`NewStatusCollection` returns two collections: the object statuses (`ObjectWithStatus`) and the primary outputs. The transformation returns `(*Status, *Output)`.
+
+```go
+// From pilot/pkg/config/kube/gatewaycommon/gatewayclass_collection.go
+return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj *gatewayv1.GatewayClass) (*gatewayv1.GatewayClassStatus, *GatewayClass) {
     // ...status computation...
 }, opts.WithName("GatewayClasses")...)
 ```
@@ -80,8 +97,11 @@ return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj 
 
 - `pkg/kube/krt/collection.go`: Core collection logic and dependency management.
 - `pkg/kube/krt/filter.go`: Filtering primitives for querying collections.
-- `pkg/kube/krt/informer.go`: Integration with Kubernetes informers.
-- `pkg/kube/krt/static.go`: Static collections.
+- `pkg/kube/krt/informer.go`: Integration with Kubernetes informers (`WrapClient`, `NewInformer`).
+- `pkg/kube/krt/static.go`, `singleton.go`: Static collections and singletons.
+- `pkg/kube/krt/index.go`: Indexes (`NewIndex`).
+- `pkg/kube/krt/join.go`, `mergejoin.go`, `map.go`: Joining and mapping collections.
+- `pkg/kube/krt/options.go`, `debug.go`: Collection options (`NewOptionsBuilder`, `WithName`) and the debug handler.
 - `pkg/kube/krt/status.go`: Status collection support.
 - `pkg/kube/krt/util.go`, `helpers.go`: Utility functions and helpers.
 - `pkg/kube/krt/README.md`: In-depth documentation and usage patterns.
@@ -117,8 +137,8 @@ readyCniNodes.Register(func(o krt.Event[*v1.Node]) {
 ### Example: GatewayClass Status Collection
 
 ```go
-// From pilot/pkg/config/kube/gateway/gatewayclass_collection.go
-return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj *gateway.GatewayClass) (*gateway.GatewayClassStatus, *GatewayClass) {
+// From pilot/pkg/config/kube/gatewaycommon/gatewayclass_collection.go
+return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj *gatewayv1.GatewayClass) (*gatewayv1.GatewayClassStatus, *GatewayClass) {
     // ...status computation...
 }, opts.WithName("GatewayClasses")...)
 ```
@@ -126,6 +146,7 @@ return krt.NewStatusCollection(gatewayClasses, func(ctx krt.HandlerContext, obj 
 ## Best Practices
 
 - Use the most specific collection type (`NewCollection`, `NewManyCollection`, `NewSingleton`) for your use case.
+- Name every collection (`opts.WithName(...)`) so it shows up in the debug handler.
 - Always use `krt.Fetch` to access other collections within transformation functions.
 - Ensure transformation functions are stateless and idempotent.
 - Use provided filters for efficient querying.

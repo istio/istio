@@ -4,6 +4,11 @@ This file provides repository-specific instructions for GitHub Copilot, summariz
 
 ---
 
+## AI Policy
+- Follow [AI-POLICY.md](../AI-POLICY.md) and [AGENTS.md](../AGENTS.md). Humans remain accountable for every contribution.
+- Never add AI tools as co-authors or commit trailers (`Co-authored-by:`, `Assisted-by:`), and never post comments or Slack messages on a contributor's behalf.
+- Don't commit, push or open PRs unless the human explicitly asks.
+
 ## Project Overview
 - **Istio** is an open source service mesh that provides a uniform way to secure, connect, and monitor microservices. It is designed to work with Kubernetes and other cluster management platforms.
 - The main components are **Envoy** (sidecar proxy), **Istiod** (control plane), and the **Operator** (CLI tool for installation and management).

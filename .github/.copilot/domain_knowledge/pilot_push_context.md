@@ -22,9 +22,10 @@ This document explains the purpose, construction, and usage of the `PushContext`
 
 ### Key Relationships
 
-- `PushContext` is owned by the `Environment` (see `pilot/pkg/model/environment.go`).
+- `PushContext` is owned by the `Environment` (`model.Environment` in `pilot/pkg/model/context.go`, via `SetPushContext`/`PushContext()`).
 - xDS generators (e.g., `CdsGenerator`, `LdsGenerator`) consume `PushContext`.
-- Each push event creates a new `PushContext` instance.
+- Each debounced push creates a new `PushContext` (`DiscoveryServer.initPushContext` in `pilot/pkg/xds/discovery.go`), while non-debounced pushes (immediate EDS/WDS updates) reuse the current one; an incremental push reuses unchanged state from the previous one, while a `Forced` request rebuilds it fully.
+- A `PushRequest` (`pilot/pkg/model/push_context.go`) describes what triggered the push (e.g. `ConfigsUpdated`) and is passed to generators alongside the `PushContext`.
 
 ## Code Implementation
 
@@ -32,39 +33,37 @@ This document explains the purpose, construction, and usage of the `PushContext`
 
 ```go
 // From pilot/pkg/model/push_context.go
-func (ps *PushContext) Init(
-    env *Environment,
-    mesh *meshconfig.MeshConfig,
-    ... // other params
-) error {
-    // Loads services, endpoints, virtual services, destination rules, etc.
-    ps.initServiceRegistry(env)
-    ps.initVirtualServices(env)
-    ps.initDestinationRules(env)
-    // ... more initialization
-    return nil
+func (ps *PushContext) InitContext(env *Environment, oldPushContext *PushContext, pushReq *PushRequest) {
+    ps.Mesh = env.Mesh()
+    ps.Networks = env.MeshNetworks()
+    ps.initDefaultExportMaps()
+    // Full rebuild, or incremental update from the previous PushContext
+    if pushReq == nil || oldPushContext == nil || !oldPushContext.InitDone.Load() || pushReq.Forced {
+        ps.createNewContext(env) // initServiceRegistry, initVirtualServices, initDestinationRules, ...
+    } else {
+        ps.updateContext(env, oldPushContext, pushReq)
+    }
+    // ...
+    ps.InitDone.Store(true)
 }
 ```
 
 ### Usage in xDS Generation
 
 ```go
-// From pilot/pkg/xds/eds.go
-func (s *DiscoveryServer) generateEndpoints(
-    proxy *model.Proxy,
-    push *model.PushContext,
-    ...
-) []*endpoint.ClusterLoadAssignment {
-    // Uses push.Services, push.ServiceInstances, etc.
-    // to build ClusterLoadAssignment for Envoy
+// From pilot/pkg/model/context.go
+type XdsResourceGenerator interface {
+    Generate(proxy *Proxy, w *WatchedResource, req *PushRequest) (Resources, XdsLogDetails, error)
 }
+// Implementations (CdsGenerator, LdsGenerator, EdsGenerator, ...) in pilot/pkg/xds/
+// read the current PushContext via req.Push (e.g. endpoints.NewEndpointBuilder(clusterName, proxy, push)).
 ```
 
 ## Key Interfaces/Models
 
-- `PushContext` struct: `pilot/pkg/model/push_context.go`
-- `Environment`: Holds the current mesh state, owns `PushContext`
-- xDS Generators: `pilot/pkg/xds/`
+- `PushContext` and `PushRequest` structs: `pilot/pkg/model/push_context.go`
+- `Environment`: Holds the current mesh state, owns `PushContext` (`pilot/pkg/model/context.go`)
+- xDS Generators: `pilot/pkg/xds/` (`cds.go`, `lds.go`, `rds.go`, `eds.go`, ...)
 
 ## Example Use Cases
 
@@ -79,3 +78,6 @@ func (s *DiscoveryServer) generateEndpoints(
 - Profile and optimize `PushContext` construction for large meshes.
 
 ## Related Components
+
+- [krt_package.md](krt_package.md): Declarative collections used by newer controllers.
+- [istio_tags_and_revisions.md](istio_tags_and_revisions.md): Revisions and tags determine which proxies a control plane pushes to.
