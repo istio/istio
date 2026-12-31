@@ -1503,7 +1503,7 @@ func (ps *PushContext) IsClusterLocal(service *Service) bool {
 
 // InitContext will initialize the data structures used for code generation.
 // This should be called before starting the push, from the thread creating
-// the push context.
+// the push context. It may add Sidecar changes observed in the store to pushReq.ConfigsUpdated.
 func (ps *PushContext) InitContext(env *Environment, oldPushContext *PushContext, pushReq *PushRequest) {
 	// Acquire a lock to ensure we don't concurrently initialize the same PushContext.
 	// If this does happen, one thread will block then exit early from InitDone=true
@@ -1566,7 +1566,7 @@ func (ps *PushContext) updateContext(
 		trafficExtensionsChanged, proxyConfigsChanged bool
 
 	changedEnvoyFilters := sets.New[types.NamespacedName]()
-	changedSidecars := sets.New[types.NamespacedName]()
+	changedSidecarNamespaces := sets.New[string]()
 
 	// We do not need to watch Ingress or Gateway API changes. Both of these have their own controllers which will send
 	// events for Istio types (Gateway and VirtualService).
@@ -1582,7 +1582,7 @@ func (ps *PushContext) updateContext(
 			gatewayChanged = true
 		case kind.Sidecar:
 			sidecarsChanged = true
-			changedSidecars.Insert(types.NamespacedName{Namespace: conf.Namespace, Name: conf.Name})
+			changedSidecarNamespaces.Insert(conf.Namespace)
 		case kind.TrafficExtension:
 			trafficExtensionsChanged = true
 		case kind.EnvoyFilter:
@@ -1686,8 +1686,17 @@ func (ps *PushContext) updateContext(
 	if servicesChanged || virtualServicesChanged || destinationRulesChanged || authnChanged || envoyFiltersChanged ||
 		(sidecarsChanged && !features.ScopeSidecarUpdates) {
 		ps.initSidecarScopes(env)
+		prev, cur := oldPushContext.sidecarIndex.sidecarsByNamespace, ps.sidecarIndex.sidecarsByNamespace
+		for ns, scopes := range cur {
+			pushReq.addSidecarChanges(ns, sidecarScopesByName(prev[ns]), scopes)
+		}
+		for ns, scopes := range prev {
+			if _, found := cur[ns]; !found {
+				pushReq.addSidecarChanges(ns, sidecarScopesByName(scopes), nil)
+			}
+		}
 	} else if sidecarsChanged {
-		ps.updateSidecarScopes(env, oldPushContext, changedSidecars)
+		ps.updateSidecarScopes(env, oldPushContext, changedSidecarNamespaces, pushReq)
 	} else {
 		// new ADS connection may insert new entry to computedSidecarsByNamespace/gatewayDefaultSidecarsByNamespace.
 		oldPushContext.sidecarIndex.derivedSidecarMutex.RLock()
@@ -2130,12 +2139,35 @@ func orderSidecarConfigs(rawSidecarConfigs []config.Config) []config.Config {
 	return sidecarConfigs
 }
 
-func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *PushContext, changed sets.Set[types.NamespacedName]) {
-	changedNamespaces := sets.New[string]()
-	for ck := range changed {
-		changedNamespaces.Insert(ck.Namespace)
+func sidecarScopesByName(scopes []*SidecarScope) map[string]*SidecarScope {
+	byName := make(map[string]*SidecarScope, len(scopes))
+	for _, sc := range scopes {
+		byName[sc.Name] = sc
 	}
+	return byName
+}
 
+// The store can be ahead of the events in this push. Include changes as soon as a rebuild
+// observes them, while proxies still have the old scope for dependency filtering and generation.
+// Remove matches from prev so the remaining entries identify deletions.
+func (req *PushRequest) addSidecarChanges(ns string, prev map[string]*SidecarScope, cur []*SidecarScope) {
+	for _, sc := range cur {
+		old := prev[sc.Name]
+		delete(prev, sc.Name)
+		if old == sc {
+			continue
+		}
+		key := ConfigKey{Kind: kind.Sidecar, Namespace: ns, Name: sc.Name}
+		if !req.ConfigsUpdated.Contains(key) && (old == nil || !proto.Equal(old.Sidecar, sc.Sidecar)) {
+			req.ConfigsUpdated.Insert(key)
+		}
+	}
+	for name := range prev {
+		req.ConfigsUpdated.Insert(ConfigKey{Kind: kind.Sidecar, Namespace: ns, Name: name})
+	}
+}
+
+func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *PushContext, changedNamespaces sets.String, req *PushRequest) {
 	if len(oldPushContext.sidecarIndex.sidecarsByNamespace) > 0 {
 		ps.sidecarIndex.sidecarsByNamespace = maps.Clone(oldPushContext.sidecarIndex.sidecarsByNamespace)
 	}
@@ -2143,8 +2175,13 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 
 	rootNSChanged := false
 	for ns := range changedNamespaces {
+		changed := func(name string) bool {
+			return req.ConfigsUpdated.Contains(ConfigKey{Kind: kind.Sidecar, Namespace: ns, Name: name})
+		}
+		prevByName := sidecarScopesByName(oldPushContext.sidecarIndex.sidecarsByNamespace[ns])
 		rawSidecarConfigs := env.List(gvk.Sidecar, ns)
 		if len(rawSidecarConfigs) == 0 {
+			req.addSidecarChanges(ns, prevByName, nil)
 			delete(ps.sidecarIndex.sidecarsByNamespace, ns)
 			if ns == ps.Mesh.RootNamespace && ps.sidecarIndex.meshRootSidecarConfig != nil {
 				ps.sidecarIndex.meshRootSidecarConfig = nil
@@ -2164,24 +2201,18 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 			}
 			oldRoot := oldPushContext.sidecarIndex.meshRootSidecarConfig
 			if (oldRoot == nil) != (rootNSConfig == nil) ||
-				(rootNSConfig != nil && (oldRoot.Name != rootNSConfig.Name || changed.Contains(rootNSConfig.NamespacedName()) ||
+				(rootNSConfig != nil && (oldRoot.Name != rootNSConfig.Name || changed(rootNSConfig.Name) ||
 					!proto.Equal(oldRoot.Spec.(*networking.Sidecar), rootNSConfig.Spec.(*networking.Sidecar)))) {
 				rootNSChanged = true
 			}
 			ps.sidecarIndex.meshRootSidecarConfig = rootNSConfig
 		}
 
-		prevNs := oldPushContext.sidecarIndex.sidecarsByNamespace[ns]
-		prevByName := make(map[string]*SidecarScope, len(prevNs))
-		for _, sc := range prevNs {
-			prevByName[sc.Name] = sc
-		}
-
 		scopes := make([]*SidecarScope, len(sidecarConfigs))
 		var toConvert []config.Config
 		var toConvertIdx []int
 		for i, sidecarConfig := range sidecarConfigs {
-			if !changed.Contains(sidecarConfig.NamespacedName()) {
+			if !changed(sidecarConfig.Name) {
 				// The store may already hold a newer spec whose event is still pending. Ordering above uses that
 				// spec, so a scope is reused only if it was built from the same spec.
 				if prev, ok := prevByName[sidecarConfig.Name]; ok && proto.Equal(prev.Sidecar, sidecarConfig.Spec.(*networking.Sidecar)) {
@@ -2200,6 +2231,7 @@ func (ps *PushContext) updateSidecarScopes(env *Environment, oldPushContext *Pus
 				scopes[idx] = converted[j]
 			}
 		}
+		req.addSidecarChanges(ns, prevByName, scopes)
 		ps.sidecarIndex.sidecarsByNamespace[ns] = scopes
 	}
 

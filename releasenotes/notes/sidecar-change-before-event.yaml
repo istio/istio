@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+
+releaseNotes:
+  - |
+    **Fixed** an issue where a proxy could keep outdated configuration after its namespace or mesh default
+    `Sidecar` was created, edited, or deleted at about the same time as another resource.

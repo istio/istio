@@ -1977,7 +1977,10 @@ func TestWaypointAndEastWestGatewaySkipSidecarUpdates(t *testing.T) {
 	}
 }
 
-// A root default Sidecar deletion picked up by an unrelated push must still reset scopes built from it.
+// A root default Sidecar deletion picked up by an unrelated push must reset scopes built from it and push their
+// proxies in that same push, not when the delete event arrives. InitContext adds the deletion to
+// PushRequest.ConfigsUpdated, so the request it was given must also be the one used for the proxy, as in
+// DiscoveryServer.Push. Building a separate request for each step would drop the added key and hide a missed push.
 func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
 	root := config.Config{
 		Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "istio-system", Name: "root-default"},
@@ -1996,17 +1999,99 @@ func TestComputeProxyStateRootSidecarDeletedAfterUnrelatedPush(t *testing.T) {
 	// Delete is visible in the store, but an unrelated EnvoyFilter push rebuilds the index first.
 	assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "root-default", "istio-system", nil))
 	ef := model.ConfigKey{Kind: kind.EnvoyFilter, Namespace: "ns-x", Name: "ef"}
-	push1 := model.NewPushContext()
-	push1.InitContext(cg.Env(), push0, &model.PushRequest{ConfigsUpdated: sets.New(ef)})
-	server.computeProxyState(p, &model.PushRequest{Push: push1, ConfigsUpdated: sets.New(ef)})
-
-	// Now the delete event is processed.
 	del := model.ConfigKey{Kind: kind.Sidecar, Namespace: "istio-system", Name: "root-default"}
-	push2 := model.NewPushContext()
-	push2.InitContext(cg.Env(), push1, &model.PushRequest{ConfigsUpdated: sets.New(del)})
-	server.computeProxyState(p, &model.PushRequest{Push: push2, ConfigsUpdated: sets.New(del)})
-
+	req := &model.PushRequest{Push: model.NewPushContext(), ConfigsUpdated: sets.New(ef)}
+	req.Push.InitContext(cg.Env(), push0, req)
+	assert.Equal(t, req.ConfigsUpdated, sets.New(ef, del))
+	server.computeProxyState(p, req)
 	assert.Equal(t, p.SidecarScope.Name, "default-sidecar")
+	filtered, needsPush := DefaultProxyNeedsPush(p, req)
+	assert.Equal(t, needsPush, true)
+	assert.Equal(t, filtered.ConfigsUpdated, sets.New(del))
+	assert.Equal(t, filtered.Forced, false)
+
+	// The deletion was already pushed and neither scope depends on it anymore, so its own event is a no-op.
+	req = &model.PushRequest{Push: model.NewPushContext(), ConfigsUpdated: sets.New(del)}
+	req.Push.InitContext(cg.Env(), p.LastPushContext, req)
+	server.computeProxyState(p, req)
+	_, needsPush = DefaultProxyNeedsPush(p, req)
+	assert.Equal(t, needsPush, false)
+}
+
+// Both incremental namespace updates and full index rebuilds can observe a Sidecar before its event.
+func TestProxyNeedsPushNamespaceDefaultChangedBeforeEvent(t *testing.T) {
+	sidecar := func(name, app, host string, policy *networking.OutboundTrafficPolicy) config.Config {
+		spec := &networking.Sidecar{
+			Egress:                []*networking.IstioEgressListener{{Hosts: []string{host}}},
+			OutboundTrafficPolicy: policy,
+		}
+		if app != "" {
+			spec.WorkloadSelector = &networking.WorkloadSelector{Labels: map[string]string{"app": app}}
+		}
+		return config.Config{Meta: config.Meta{GroupVersionKind: gvk.Sidecar, Namespace: "ns", Name: name}, Spec: spec}
+	}
+	registryOnly := &networking.OutboundTrafficPolicy{Mode: networking.OutboundTrafficPolicy_REGISTRY_ONLY}
+	allowAny := &networking.OutboundTrafficPolicy{Mode: networking.OutboundTrafficPolicy_ALLOW_ANY}
+	keyA := model.ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "a"}
+	keyDefault := model.ConfigKey{Kind: kind.Sidecar, Namespace: "ns", Name: "default"}
+	keyService := model.ConfigKey{Kind: kind.ServiceEntry, Namespace: "other", Name: "unrelated.example.com"}
+
+	for _, change := range []string{"create", "delete", "edit"} {
+		for _, trigger := range []model.ConfigKey{keyA, keyService} {
+			t.Run(change+"/"+trigger.Kind.String(), func(t *testing.T) {
+				def := sidecar("default", "", "./*", registryOnly)
+				configs := []config.Config{sidecar("a", "a", "./*", nil)}
+				before, after := registryOnly.Mode, allowAny.Mode
+				if change == "create" {
+					before, after = after, before
+				} else {
+					configs = append(configs, def)
+				}
+				cg := core.NewConfigGenTest(t, core.TestOptions{Configs: configs})
+				server := &DiscoveryServer{Env: cg.Env()}
+				p := &model.Proxy{
+					Type: model.SidecarProxy, ConfigNamespace: "ns", Labels: map[string]string{"app": "b"},
+					Metadata: &model.NodeMetadata{}, XdsNode: &envoycore.Node{}, LastPushContext: cg.PushContext(),
+				}
+				server.computeProxyState(p, nil)
+				assert.Equal(t, p.SidecarScope.OutboundTrafficPolicy.Mode, before)
+				process := func(key model.ConfigKey) (*model.PushRequest, bool) {
+					req := &model.PushRequest{Push: model.NewPushContext(), ConfigsUpdated: sets.New(key)}
+					req.Push.InitContext(cg.Env(), p.LastPushContext, req)
+					server.computeProxyState(p, req)
+					return DefaultProxyNeedsPush(p, req)
+				}
+
+				// Both changes are in the store, but only the event of the unrelated config is processed.
+				switch change {
+				case "create":
+					_, err := cg.Env().ConfigStore.Create(def)
+					assert.NoError(t, err)
+				case "delete":
+					assert.NoError(t, cg.Env().ConfigStore.Delete(gvk.Sidecar, "default", "ns", nil))
+				case "edit":
+					_, err := cg.Env().ConfigStore.Update(sidecar("default", "", "./*", allowAny))
+					assert.NoError(t, err)
+				}
+				_, err := cg.Env().ConfigStore.Update(sidecar("a", "a", "other/*", nil))
+				assert.NoError(t, err)
+				filtered, needsPush := process(trigger)
+				assert.Equal(t, p.SidecarScope.OutboundTrafficPolicy.Mode, after)
+				assert.Equal(t, needsPush, true)
+				assert.Equal(t, filtered.ConfigsUpdated, sets.New(keyDefault))
+				assert.Equal(t, filtered.Forced, false)
+
+				// The change is pushed only once for unrelated configs.
+				_, needsPush = process(keyService)
+				assert.Equal(t, needsPush, false)
+
+				// The deletion was already sent, while the new or edited default still applies to the proxy.
+				filtered, needsPush = process(keyDefault)
+				assert.Equal(t, needsPush, change != "delete")
+				assert.Equal(t, filtered.Forced, false)
+			})
+		}
+	}
 }
 
 // Former consumers of a root default Sidecar are pushed when it stops applying to them, but not on later edits.
