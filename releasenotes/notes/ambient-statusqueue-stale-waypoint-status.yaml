@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63618
+releaseNotes:
+  - |
+    **Fixed** ambient status reporting leaving a stale `istio.io/WaypointBound` or `istio.io/WaypointAccepted` condition
+    on a Service, ServiceEntry, or AuthorizationPolicy that still exists but is no longer part of the ambient
+    status collections, for example a Service converted to `ExternalName`. The condition is now removed.
