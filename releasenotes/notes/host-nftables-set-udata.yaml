@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 58492
+releaseNotes:
+  - |
+    **Fixed** `istio-cni` creating host nftables sets with userdata that host nft binaries older
+    than 1.1.4 (for example on OpenShift 4.18 to 4.21) crash on when listing the ruleset. The sets
+    are now created without userdata, and sets created by earlier versions are replaced on startup.
