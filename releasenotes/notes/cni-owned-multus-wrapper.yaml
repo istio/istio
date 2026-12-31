@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: installation
+issue:
+  - 62711
+releaseNotes:
+  - |
+    **Fixed** Istio-owned CNI configuration with thin or thick Multus ahead of the primary CNI. The installer now
+    chains the primary CNI instead of copying the Multus wrapper, and the owned config remains ready after restart.
