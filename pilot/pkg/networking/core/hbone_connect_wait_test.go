@@ -104,7 +104,7 @@ func TestHBONEConnectWaitOptInAndCacheIsolation(t *testing.T) {
 						if appProtocol == protocol.TCP {
 							subset = "tcp"
 						}
-						c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, subset, cg.PushContext().Mesh, nil, nil)
+						c = cb.buildWaypointInboundVIPCluster(proxy, svc, *port, waypointVIPClusterKind(subset), "", cg.PushContext().Mesh, nil, nil)
 					} else {
 						c = &cluster.Cluster{ClusterDiscoveryType: &cluster.Cluster_Type{Type: cluster.Cluster_EDS}}
 						cb.applyTrafficPolicy(svc, buildClusterOpts{
