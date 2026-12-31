@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 63041
+releaseNotes:
+- |
+  **Fixed** Gateway API status not being recomputed when a managed Gateway Service's endpoints change.

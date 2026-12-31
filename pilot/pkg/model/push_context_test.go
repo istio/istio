@@ -2572,6 +2572,63 @@ func TestGatewaySpecificSidecarScopeReuse(t *testing.T) {
 	}
 }
 
+func TestEndpointUpdateRefreshesServiceIndex(t *testing.T) {
+	env := NewEnvironment()
+	env.Watcher = meshwatcher.NewTestWatcher(mesh.DefaultMeshConfig())
+	gatewayController := &testGatewayController{}
+	env.GatewayAPIController = gatewayController
+	stop := test.NewStop(t)
+	store := NewFakeStore()
+	go store.Run(stop)
+	env.ConfigStore = store
+	env.VirtualServiceController = NewVirtualServiceController(store, VSControllerOptions{}, env.Watcher)
+	go env.VirtualServiceController.Run(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced, env.VirtualServiceController.HasSynced)
+	service := &Service{
+		Hostname: "gateway.default.svc.cluster.local",
+		Ports:    PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+		Attributes: ServiceAttributes{
+			Namespace:       "default",
+			ServiceRegistry: provider.Kubernetes,
+		},
+		Resolution: ClientSideLB,
+	}
+	env.ServiceDiscovery = &localServiceDiscovery{services: []*Service{service}}
+	env.Init()
+
+	old := NewPushContext()
+	old.InitContext(env, nil, nil)
+	if got := len(old.ServiceEndpointsByPort(service, 80, nil)); got != 0 {
+		t.Fatalf("expected no endpoints before the update, got %d", got)
+	}
+
+	env.EndpointIndex.UpdateServiceEndpoints(ShardKey{Cluster: "Kubernetes", Provider: provider.Kubernetes}, string(service.Hostname), "default", []*IstioEndpoint{{
+		Addresses:       []string{"10.0.0.1"},
+		EndpointPort:    8080,
+		ServicePortName: "http",
+	}}, true)
+
+	updated := NewPushContext()
+	updated.InitContext(env, old, &PushRequest{
+		ConfigsUpdated: sets.New(ConfigKey{Kind: kind.Endpoints, Name: string(service.Hostname), Namespace: "default"}),
+	})
+	if got := len(updated.ServiceEndpointsByPort(service, 80, nil)); got != 1 {
+		t.Fatalf("expected endpoint update to refresh the service index, got %d endpoints", got)
+	}
+	if gatewayController.reconcileCount != 2 {
+		t.Fatalf("expected endpoint update to reconcile gateway status, got %d reconciliations", gatewayController.reconcileCount)
+	}
+}
+
+type testGatewayController struct {
+	GatewayController
+	reconcileCount int
+}
+
+func (c *testGatewayController) Reconcile(*PushContext) {
+	c.reconcileCount++
+}
+
 func TestIncrementalSidecarScopeUpdate(t *testing.T) {
 	stop := test.NewStop(t)
 	store := NewFakeStore()
