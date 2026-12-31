@@ -40,11 +40,11 @@ type fakeServer struct {
 	testWG *WaitGroup // optional waitgroup, if code under test makes a number of async calls to fakeServer
 }
 
-func (f *fakeServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error {
+func (f *fakeServer) AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs, sandboxID string) error {
 	if f.testWG != nil {
 		defer f.testWG.Done()
 	}
-	args := f.Called(ctx, pod, podIPs, netNs)
+	args := f.Called(ctx, pod, podIPs, netNs, sandboxID)
 	return args.Error(0)
 }
 

@@ -71,7 +71,7 @@ func TestPushCNIAddEventSucceed(t *testing.T) {
 
 	cniC := fakeCNIEventClient(testServer.URL)
 
-	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, "testpod", "testns")
+	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, "testpod", "testns", "")
 
 	assert.NoError(t, err)
 }
@@ -86,7 +86,7 @@ func TestPushCNIAddEventNotOK(t *testing.T) {
 
 	cniC := fakeCNIEventClient(testServer.URL)
 
-	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, "testpod", "testns")
+	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, "testpod", "testns", "")
 
 	assert.Error(t, err)
 	assert.Equal(t, strings.Contains(err.Error(), fmt.Sprintf("unable to push CNI event (status code %d)", http.StatusInternalServerError)), true)
@@ -95,6 +95,7 @@ func TestPushCNIAddEventNotOK(t *testing.T) {
 func TestPushCNIAddEventGoodPayload(t *testing.T) {
 	testPod := "testpod"
 	testNS := "testns"
+	testUID := "test-uid"
 	// Fake out a test HTTP server and use that instead of a real HTTP server over gRPC to validate  req/resp flows
 	testServer := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		defer req.Body.Close()
@@ -107,6 +108,8 @@ func TestPushCNIAddEventGoodPayload(t *testing.T) {
 		assert.Equal(t, msg.PodName, testPod)
 		assert.Equal(t, msg.PodNamespace, testNS)
 		assert.Equal(t, msg.Netns, fakeCmdArgs.Netns)
+		assert.Equal(t, msg.ContainerID, fakeCmdArgs.ContainerID)
+		assert.Equal(t, msg.PodUID, testUID)
 		res.WriteHeader(http.StatusOK)
 		res.Write([]byte("server happy"))
 	}))
@@ -114,7 +117,7 @@ func TestPushCNIAddEventGoodPayload(t *testing.T) {
 
 	cniC := fakeCNIEventClient(testServer.URL)
 
-	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, testPod, testNS)
+	err := PushCNIEvent(cniC, fakeCmdArgs, []*cniv1.IPConfig{&fakePrevResultIPConfig}, testPod, testNS, testUID)
 
 	assert.NoError(t, err)
 }
@@ -130,7 +133,7 @@ func TestPushCNIAddEventBadPayload(t *testing.T) {
 
 	cniC := fakeCNIEventClient(testServer.URL)
 
-	err := PushCNIEvent(cniC, nil, nil, testPod, testNS)
+	err := PushCNIEvent(cniC, nil, nil, testPod, testNS, "")
 
 	assert.Error(t, err)
 	assert.Equal(t, strings.Contains(err.Error(), "CmdArgs event was nil"), true)

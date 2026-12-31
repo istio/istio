@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	wrappers "google.golang.org/protobuf/types/known/wrapperspb"
 	v1 "k8s.io/api/core/v1"
@@ -770,6 +771,16 @@ func getPodIPs(p *v1.Pod) []v1.PodIP {
 	k8sPodIPs := p.Status.PodIPs
 	if len(k8sPodIPs) == 0 && p.Status.PodIP != "" {
 		k8sPodIPs = []v1.PodIP{{IP: p.Status.PodIP}}
+	}
+	// The condition is only read while the pod is Pending and kubelet has not published an IP yet.
+	// It stays on the pod afterwards and is ignored.
+	if len(k8sPodIPs) == 0 && p.Status.Phase == v1.PodPending {
+		if _, condition := GetPodCondition(&p.Status, constants.AmbientPodIPsCondition); condition != nil && condition.Status == v1.ConditionTrue {
+			message, _, _ := strings.Cut(condition.Message, constants.AmbientPodIPsSandboxSeparator)
+			for ip := range strings.SplitSeq(message, ",") {
+				k8sPodIPs = append(k8sPodIPs, v1.PodIP{IP: ip})
+			}
+		}
 	}
 	return k8sPodIPs
 }

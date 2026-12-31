@@ -45,7 +45,8 @@ type MeshDataplane interface {
 	ConstructInitialSnapshot(existingAmbientPods []*corev1.Pod) error
 	Start(ctx context.Context)
 
-	AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs string) error
+	// AddPodToMesh enrolls a pod; an empty sandboxID means the CNI sandbox is unknown.
+	AddPodToMesh(ctx context.Context, pod *corev1.Pod, podIPs []netip.Addr, netNs, sandboxID string) error
 	RemovePodFromMesh(ctx context.Context, pod *corev1.Pod, isDelete bool) error
 	// DrainPodInMesh asks ztunnel to drain a terminating pod's inbound connections.
 	DrainPodInMesh(ctx context.Context, pod *corev1.Pod) error
