@@ -45,9 +45,12 @@ func (e *EndpointFilter) Verify(ep *endpoint.LbEndpoint, cluster string) bool {
 		return true
 	}
 	if e.Address != "" {
-		found := slices.FindFunc(retrieveEndpointAddresses(ep), func(s string) bool {
-			return strings.EqualFold(s, e.Address)
-		}) != nil
+		// Accept the address on its own as well as the address:port form shown in the summary.
+		matches := func(s string) bool { return strings.EqualFold(s, e.Address) }
+		found := slices.ContainsFunc(retrieveEndpointAddresses(ep), matches) ||
+			slices.ContainsFunc(endpointAddresses(ep), func(a *core.Address) bool {
+				return matches(a.GetSocketAddress().GetAddress())
+			})
 		if !found {
 			return false
 		}
@@ -74,11 +77,17 @@ func retrieveEndpointPort(ep *endpoint.LbEndpoint) uint32 {
 	return ep.GetEndpoint().GetAddress().GetSocketAddress().GetPortValue()
 }
 
-func retrieveEndpointAddresses(ep *endpoint.LbEndpoint) []string {
+// endpointAddresses returns the primary address of the endpoint, followed by any additional ones.
+func endpointAddresses(ep *endpoint.LbEndpoint) []*core.Address {
 	addrs := []*core.Address{ep.GetEndpoint().GetAddress()}
 	for _, a := range ep.GetEndpoint().GetAdditionalAddresses() {
 		addrs = append(addrs, a.GetAddress())
 	}
+	return addrs
+}
+
+func retrieveEndpointAddresses(ep *endpoint.LbEndpoint) []string {
+	addrs := endpointAddresses(ep)
 	result := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
 		if addr := addr.GetSocketAddress(); addr != nil {

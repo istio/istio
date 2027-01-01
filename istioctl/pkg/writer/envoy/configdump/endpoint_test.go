@@ -21,6 +21,9 @@ import (
 	"path"
 	"testing"
 
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+
 	"istio.io/istio/pilot/test/util"
 	"istio.io/istio/pkg/test/util/assert"
 )
@@ -52,6 +55,46 @@ func TestPrintEndpointsSummary(t *testing.T) {
 
 			wantOutputFile := path.Join("testdata/endpoint", fmt.Sprintf("%s_output.txt", tt.name))
 			util.CompareContent(t, gotOut.Bytes(), wantOutputFile)
+		})
+	}
+}
+
+func TestEndpointFilterAddress(t *testing.T) {
+	socketAddress := func(address string, port uint32) *core.Address {
+		return &core.Address{Address: &core.Address_SocketAddress{SocketAddress: &core.SocketAddress{
+			Address:       address,
+			PortSpecifier: &core.SocketAddress_PortValue{PortValue: port},
+		}}}
+	}
+	lbEndpoint := func(address *core.Address, additional ...*core.Address) *endpoint.LbEndpoint {
+		ep := &endpoint.Endpoint{Address: address}
+		for _, a := range additional {
+			ep.AdditionalAddresses = append(ep.AdditionalAddresses, &endpoint.Endpoint_AdditionalAddress{Address: a})
+		}
+		return &endpoint.LbEndpoint{HostIdentifier: &endpoint.LbEndpoint_Endpoint{Endpoint: ep}}
+	}
+	dualStack := lbEndpoint(socketAddress("10.244.0.8", 80), socketAddress("fd00:10:244::8", 80))
+	pipe := lbEndpoint(&core.Address{Address: &core.Address_Pipe{Pipe: &core.Pipe{Path: "/var/run/app.sock"}}})
+
+	tests := []struct {
+		name   string
+		ep     *endpoint.LbEndpoint
+		filter EndpointFilter
+		want   bool
+	}{
+		{"address", dualStack, EndpointFilter{Address: "10.244.0.8"}, true},
+		{"address and port", dualStack, EndpointFilter{Address: "10.244.0.8:80"}, true},
+		{"address with port filter", dualStack, EndpointFilter{Address: "10.244.0.8", Port: 80}, true},
+		{"address with other port filter", dualStack, EndpointFilter{Address: "10.244.0.8", Port: 81}, false},
+		{"additional address", dualStack, EndpointFilter{Address: "FD00:10:244::8"}, true},
+		{"address prefix", dualStack, EndpointFilter{Address: "10.244.0"}, false},
+		{"address and other port", dualStack, EndpointFilter{Address: "10.244.0.8:8080"}, false},
+		{"pipe", pipe, EndpointFilter{Address: "/var/run/app.sock"}, true},
+		{"address against pipe", pipe, EndpointFilter{Address: "10.244.0.8"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.filter.Verify(tt.ep, ""), tt.want)
 		})
 	}
 }
