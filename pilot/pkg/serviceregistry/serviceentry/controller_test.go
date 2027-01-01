@@ -2292,7 +2292,11 @@ func TestServiceEntrySameNamedPodsInDifferentClusters(t *testing.T) {
 	second = second.DeepCopy()
 	second.Endpoint.Addresses = []string{"3.3.3.4"}
 	sd.WorkloadInstanceHandler(testWorkloadUID(second), model.EventUpdate)
-	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 4}, Event{Type: "proxy", ID: "3.3.3.3", Cluster: "second"}, Event{Type: "proxy", ID: "3.3.3.4", Cluster: "second"})
+	expectEvents(t, events,
+		Event{Type: "eds", ID: "selector.com", EndpointCount: 4},
+		Event{Type: "proxy", ID: "3.3.3.3", Cluster: "second"},
+		Event{Type: "proxy", ID: "3.3.3.4", Cluster: "second"},
+	)
 	expectAddresses("2.2.2.2", "3.3.3.4")
 
 	sd.WorkloadInstanceHandler(testWorkloadUID(first), model.EventDelete)
