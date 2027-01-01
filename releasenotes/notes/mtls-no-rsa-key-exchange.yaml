@@ -1,0 +1,15 @@
+apiVersion: release-notes/v2
+kind: security-fix
+area: security
+
+releaseNotes:
+  - |
+    **Removed** the cipher suites with RSA key exchange, `AES256-GCM-SHA384` and `AES128-GCM-SHA256`, from the default
+    for inbound mTLS connections of workloads. They have no forward secrecy, and RFC 10015 forbids them in TLS 1.2.
+
+upgradeNotes:
+  - title: Workloads no longer accept RSA key exchange by default
+    content: |
+      Clients that connect to a workload with mTLS need to support ECDHE or TLS 1.3. Istio proxies support both.
+      If another client needs RSA key exchange, set `meshConfig.meshMTLS.cipherSuites` to a list that contains
+      `AES256-GCM-SHA384` or `AES128-GCM-SHA256`.
