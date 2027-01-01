@@ -681,8 +681,8 @@ func parseStatus(status string) ParsedContainers {
 	parser := func(key string, obj map[string]interface{}) []corev1.Container {
 		out := make([]corev1.Container, 0)
 		if value, exist := obj[key]; exist && value != nil {
-			values, ok := value.([]interface{}) 			if !ok { 				log.Errorf("Failed to parse %s in %s annotation: expected a list, got %T", key, annotation.SidecarStatus.Name, value) 				return out 			} 			for _, v := range values {
-				name, ok := v.(string) 				if !ok { 					log.Errorf("Failed to parse %s in %s annotation: expected a string, got %T", key, annotation.SidecarStatus.Name, v) 					continue 				} 				out = append(out, corev1.Container{Name: name})
+			values, ok := value.([]interface{}); if !ok { 				log.Errorf("Failed to parse %s in %s annotation: expected a list, got %T", key, annotation.SidecarStatus.Name, value); return out }; for _, v := range values {
+				name, ok := v.(string); if !ok { 					log.Errorf("Failed to parse %s in %s annotation: expected a string, got %T", key, annotation.SidecarStatus.Name, v); continue }; out = append(out, corev1.Container{Name: name})
 			}
 		}
 		return out
