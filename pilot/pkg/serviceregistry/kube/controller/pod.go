@@ -219,6 +219,7 @@ func (pc *PodCache) notifyWorkloadHandlers(pod *v1.Pod, ev model.Event, ip strin
 		})
 	}
 	workloadInstance := &model.WorkloadInstance{
+		UID:       model.WorkloadInstanceUID(model.PodKind, pc.c.Cluster(), pod.Namespace, pod.Name),
 		Name:      pod.Name,
 		Namespace: pod.Namespace,
 		Kind:      model.PodKind,

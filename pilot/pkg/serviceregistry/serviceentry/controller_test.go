@@ -33,6 +33,7 @@ import (
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/model/status"
 	"istio.io/istio/pilot/pkg/serviceregistry/util/xdsfake"
+	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
@@ -68,10 +69,18 @@ func createConfigs(configs []*config.Config, store model.ConfigStore, t testing.
 	}
 }
 
+// Test-created workloads have no owning registry, so assign the same UID as a registry.
+func testWorkloadUID(wi *model.WorkloadInstance) *model.WorkloadInstance {
+	// Do not mutate objects already in a KRT collection.
+	out := *wi
+	out.UID = model.WorkloadInstanceUID(wi.Kind, wi.Endpoint.Locality.ClusterID, wi.Namespace, wi.Name)
+	return &out
+}
+
 func callInstanceHandlers(instances []*model.WorkloadInstance, sd *Controller, ev model.Event, t testing.TB) {
 	t.Helper()
 	for _, instance := range instances {
-		sd.WorkloadInstanceHandler(instance, ev)
+		sd.WorkloadInstanceHandler(testWorkloadUID(instance), ev)
 	}
 }
 
@@ -866,7 +875,7 @@ func TestMergeServiceInstancesDeterministic(t *testing.T) {
 	}
 	var instances []*WorkloadServiceInstance
 	for _, service := range convertServices(cfg, nil, false) {
-		instances = append(instances, convertWorkloadInstanceToInstances(workload, service)...)
+		instances = append(instances, convertWorkloadInstanceToInstances(testWorkloadUID(workload), service)...)
 	}
 	want := []string{
 		"selector/wl/2.2.2.2/tcp-444",
@@ -909,7 +918,7 @@ func TestMergeServiceInstancesDNSRoundRobinYieldsToOlderService(t *testing.T) {
 			Kind:      model.WorkloadEntryKind,
 			Endpoint:  &model.IstioEndpoint{Addresses: []string{address}},
 		}
-		return convertWorkloadInstanceToInstances(wi, convertServices(cfg, nil, false)[0])[0]
+		return convertWorkloadInstanceToInstances(testWorkloadUID(wi), convertServices(cfg, nil, false)[0])[0]
 	}
 	now := time.Now()
 	// The younger round robin service sorts first by name, so its precedence must come from creation time.
@@ -942,7 +951,7 @@ func TestMergeServiceInstancesPrefersPods(t *testing.T) {
 		Kind:      model.WorkloadEntryKind,
 		Endpoint:  &model.IstioEndpoint{Addresses: []string{"3.3.3.3"}, Locality: model.Locality{ClusterID: "a-cluster"}},
 	}
-	instances := append(convertWorkloadInstanceToInstances(we, service), convertWorkloadInstanceToInstances(pod, service)...)
+	instances := append(convertWorkloadInstanceToInstances(testWorkloadUID(we), service), convertWorkloadInstanceToInstances(testWorkloadUID(pod), service)...)
 	merged, _ := mergeServiceInstances(instances)
 	assert.Equal(t, slices.Map(merged, func(i *model.IstioEndpoint) string {
 		return i.Key()
@@ -2197,7 +2206,7 @@ func TestWorkloadInstanceSameNameDifferentKinds(t *testing.T) {
 			updateWLE := func(event model.Event) {
 				t.Helper()
 				if source == "external" {
-					sd.WorkloadInstanceHandler(wle, event)
+					sd.WorkloadInstanceHandler(testWorkloadUID(wle), event)
 					return
 				}
 				cfg := createWorkloadEntry(wle.Name, wle.Namespace, &networking.WorkloadEntry{
@@ -2220,23 +2229,23 @@ func TestWorkloadInstanceSameNameDifferentKinds(t *testing.T) {
 				}, want)
 			}
 
-			sd.WorkloadInstanceHandler(pod, model.EventAdd)
+			sd.WorkloadInstanceHandler(testWorkloadUID(pod), model.EventAdd)
 			expectAddresses("2.2.2.2")
 			updateWLE(model.EventAdd)
 			expectAddresses("2.2.2.2", "3.3.3.3")
 
 			pod = pod.DeepCopy()
 			pod.Endpoint.Addresses = []string{"2.2.2.3"}
-			sd.WorkloadInstanceHandler(pod, model.EventUpdate)
+			sd.WorkloadInstanceHandler(testWorkloadUID(pod), model.EventUpdate)
 			expectAddresses("2.2.2.3", "3.3.3.3")
 			wle = wle.DeepCopy()
 			wle.Endpoint.Addresses = []string{"3.3.3.4"}
 			updateWLE(model.EventUpdate)
 			expectAddresses("2.2.2.3", "3.3.3.4")
 
-			sd.WorkloadInstanceHandler(pod, model.EventDelete)
+			sd.WorkloadInstanceHandler(testWorkloadUID(pod), model.EventDelete)
 			expectAddresses("3.3.3.4")
-			sd.WorkloadInstanceHandler(pod, model.EventAdd)
+			sd.WorkloadInstanceHandler(testWorkloadUID(pod), model.EventAdd)
 			expectAddresses("2.2.2.3", "3.3.3.4")
 			updateWLE(model.EventDelete)
 			expectAddresses("2.2.2.3")
@@ -2245,8 +2254,9 @@ func TestWorkloadInstanceSameNameDifferentKinds(t *testing.T) {
 }
 
 func TestServiceEntrySameNamedPodsInDifferentClusters(t *testing.T) {
-	store, sd, _ := initServiceDiscovery(t)
+	store, sd, events := initServiceDiscovery(t)
 	createConfigs([]*config.Config{selector}, store, t)
+	expectEvents(t, events, Event{Type: "service", ID: "selector.com"}, Event{Type: "xds", ID: "selector.com"})
 	svc := convertServices(*selector, nil, false)[0]
 
 	first := &model.WorkloadInstance{
@@ -2272,29 +2282,44 @@ func TestServiceEntrySameNamedPodsInDifferentClusters(t *testing.T) {
 		}, want)
 	}
 
-	sd.WorkloadInstanceHandler(first, model.EventAdd)
+	sd.WorkloadInstanceHandler(testWorkloadUID(first), model.EventAdd)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 2}, Event{Type: "proxy", ID: "2.2.2.2", Cluster: "first"})
 	expectAddresses("2.2.2.2")
-	sd.WorkloadInstanceHandler(second, model.EventAdd)
+	sd.WorkloadInstanceHandler(testWorkloadUID(second), model.EventAdd)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 4}, Event{Type: "proxy", ID: "3.3.3.3", Cluster: "second"})
 	expectAddresses("2.2.2.2", "3.3.3.3")
 
 	second = second.DeepCopy()
 	second.Endpoint.Addresses = []string{"3.3.3.4"}
-	sd.WorkloadInstanceHandler(second, model.EventUpdate)
+	sd.WorkloadInstanceHandler(testWorkloadUID(second), model.EventUpdate)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 4}, Event{Type: "proxy", ID: "3.3.3.3", Cluster: "second"}, Event{Type: "proxy", ID: "3.3.3.4", Cluster: "second"})
 	expectAddresses("2.2.2.2", "3.3.3.4")
 
-	sd.WorkloadInstanceHandler(first, model.EventDelete)
+	sd.WorkloadInstanceHandler(testWorkloadUID(first), model.EventDelete)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 2})
+	events.AssertEmpty(t, 100*time.Millisecond)
 	expectAddresses("3.3.3.4")
-	sd.WorkloadInstanceHandler(first, model.EventAdd)
+	sd.WorkloadInstanceHandler(testWorkloadUID(first), model.EventAdd)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 4}, Event{Type: "proxy", ID: "2.2.2.2", Cluster: "first"})
 	expectAddresses("2.2.2.2", "3.3.3.4")
-	sd.WorkloadInstanceHandler(second, model.EventDelete)
+	relabelled := first.DeepCopy()
+	relabelled.Endpoint.Labels = map[string]string{"app": "other"}
+	sd.WorkloadInstanceHandler(testWorkloadUID(relabelled), model.EventUpdate)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 2}, Event{Type: "proxy", ID: "2.2.2.2", Cluster: "first"})
+	events.AssertEmpty(t, 100*time.Millisecond)
+	expectAddresses("3.3.3.4")
+	sd.WorkloadInstanceHandler(testWorkloadUID(first), model.EventUpdate)
+	expectEvents(t, events, Event{Type: "eds", ID: "selector.com", EndpointCount: 4}, Event{Type: "proxy", ID: "2.2.2.2", Cluster: "first"})
+
+	sd.WorkloadInstanceHandler(testWorkloadUID(second), model.EventDelete)
 	expectAddresses("2.2.2.2")
 
 	withoutCluster := first.DeepCopy()
 	withoutCluster.Endpoint.Locality.ClusterID = ""
 	withoutCluster.Endpoint.Addresses = []string{"4.4.4.4"}
-	sd.WorkloadInstanceHandler(withoutCluster, model.EventAdd)
+	sd.WorkloadInstanceHandler(testWorkloadUID(withoutCluster), model.EventAdd)
 	expectAddresses("2.2.2.2", "4.4.4.4")
-	sd.WorkloadInstanceHandler(withoutCluster, model.EventDelete)
+	sd.WorkloadInstanceHandler(testWorkloadUID(withoutCluster), model.EventDelete)
 	expectAddresses("2.2.2.2")
 }
 
@@ -2332,6 +2357,49 @@ func TestServiceEntrySameNamedWorkloadEntriesInDifferentClusters(t *testing.T) {
 	expectAddresses("2.2.2.2", "3.3.3.4")
 	assert.NoError(t, remoteStore.Delete(gvk.WorkloadEntry, remoteEntry.Name, remoteEntry.Namespace, nil))
 	expectAddresses("2.2.2.2")
+	createConfigs([]*config.Config{remoteEntry}, remoteStore, t)
+	expectAddresses("2.2.2.2", "3.3.3.4")
+	deleteConfigs([]*config.Config{local}, store, t)
+	expectAddresses("3.3.3.4")
+	createConfigs([]*config.Config{local}, store, t)
+	expectAddresses("2.2.2.2", "3.3.3.4")
+}
+
+func TestServiceEntryProxyLookupsByCluster(t *testing.T) {
+	store, sd, _ := initServiceDiscovery(t)
+	createConfigs([]*config.Config{selector}, store, t)
+	for _, id := range []cluster.ID{"first", "second"} {
+		target := uint32(1111)
+		if id == "second" {
+			target = 2222
+		}
+		wi := &model.WorkloadInstance{
+			UID:  model.WorkloadInstanceUID(model.PodKind, id, selector.Namespace, "shared"),
+			Kind: model.PodKind, Name: "shared", Namespace: selector.Namespace,
+			Endpoint: &model.IstioEndpoint{
+				Addresses: []string{"2.2.2.2"},
+				Labels:    map[string]string{"app": "wle", "source": id.String()},
+				Locality:  model.Locality{ClusterID: id},
+			},
+			PortMap: map[string]uint32{"tcp-444": target},
+		}
+		sd.WorkloadInstanceHandler(wi, model.EventAdd)
+	}
+	for _, tc := range []struct {
+		id   cluster.ID
+		port uint32
+	}{{"first", 1111}, {"second", 2222}} {
+		proxy := &model.Proxy{IPAddresses: []string{"2.2.2.2"}, Metadata: &model.NodeMetadata{Namespace: selector.Namespace, ClusterID: tc.id}}
+		assert.EventuallyEqual(t, func() []uint32 {
+			return slices.Sort(slices.Map(sd.GetProxyServiceTargets(proxy), func(s model.ServiceTarget) uint32 { return s.Port.TargetPort }))
+		}, []uint32{445, tc.port})
+		assert.EventuallyEqual(t, func() string { return sd.GetProxyWorkloadLabels(proxy)["source"] }, tc.id.String())
+	}
+	proxy := &model.Proxy{IPAddresses: []string{"2.2.2.2"}, Metadata: &model.NodeMetadata{Namespace: selector.Namespace, ClusterID: "third"}}
+	assert.Equal(t, len(sd.GetProxyServiceTargets(proxy)), 0)
+	assert.Equal(t, sd.GetProxyWorkloadLabels(proxy), nil)
+	proxy.Metadata.ClusterID = ""
+	assert.EventuallyEqual(t, func() int { return len(sd.GetProxyServiceTargets(proxy)) }, 4)
 }
 
 // A pod reaches this registry only after its proxy connected and snapshotted ServiceTargets from an
@@ -3419,6 +3487,7 @@ func BenchmarkWorkloadInstanceHandler(b *testing.B) {
 			TLSMode:        model.IstioMutualTLSModeLabel,
 		},
 	}
+	fi1, fi2, fi3 = testWorkloadUID(fi1), testWorkloadUID(fi2), testWorkloadUID(fi3)
 	for i := 0; i < b.N; i++ {
 		sd.WorkloadInstanceHandler(fi1, model.EventAdd)
 		sd.WorkloadInstanceHandler(fi2, model.EventAdd)
@@ -3478,4 +3547,44 @@ func servicesDiff(os []*model.Service, ns []*model.Service) ([]*model.Service, [
 	deleted = maps.Values(oldServiceHosts)
 
 	return added, deleted, updated, unchanged
+}
+
+func TestMergeServiceInstancesDNSRoundRobinPreservesWorkloadOrder(t *testing.T) {
+	cfg := selector.DeepCopy()
+	cfg.Spec.(*networking.ServiceEntry).Resolution = networking.ServiceEntry_DNS_ROUND_ROBIN
+	service := convertServices(cfg, nil, false)[0]
+	instance := func(name string, id cluster.ID, address string) []*WorkloadServiceInstance {
+		return convertWorkloadInstanceToInstances(testWorkloadUID(&model.WorkloadInstance{
+			Namespace: "selector",
+			Name:      name,
+			Kind:      model.WorkloadEntryKind,
+			Endpoint: &model.IstioEndpoint{
+				Addresses: []string{address},
+				Locality:  model.Locality{ClusterID: id},
+			},
+		}), service)
+	}
+	for _, tc := range []struct {
+		name, left, right         string
+		leftCluster, rightCluster cluster.ID
+		want                      string
+	}{
+		{"name before cluster", "aa", "zz", "z-cluster", "a-cluster", "2.2.2.2"},
+		{"legacy name prefix", "worker", "worker-0", "a-cluster", "z-cluster", "3.3.3.3"},
+		{"same-name cluster tie", "worker", "worker", "z-cluster", "a-cluster", "3.3.3.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instances := append(instance(tc.left, tc.leftCluster, "2.2.2.2"), instance(tc.right, tc.rightCluster, "3.3.3.3")...)
+			for _, reverse := range []bool{false, true} {
+				input := slices.Clone(instances)
+				if reverse {
+					slices.Reverse(input)
+				}
+				merged, _ := mergeServiceInstances(input)
+				assert.Equal(t, slices.Map(merged, func(ep *model.IstioEndpoint) string {
+					return ep.FirstAddressOrNil()
+				}), []string{tc.want, tc.want})
+			}
+		})
+	}
 }

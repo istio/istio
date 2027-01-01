@@ -400,6 +400,17 @@ func (c *Controller) GetProxyWorkloadLabels(proxy *model.Proxy) labels.Instance 
 		}
 	}
 
+	// The ServiceEntry registry also indexes workloads from remote clusters. Search it
+	// when the proxy's own registries did not have labels, leaving cluster-local precedence intact.
+	if clusterID != "" {
+		for _, r := range c.GetRegistries() {
+			if r.Provider() == provider.External && clusterID != r.Cluster() {
+				if lbls := r.GetProxyWorkloadLabels(proxy); lbls != nil {
+					return lbls
+				}
+			}
+		}
+	}
 	return nil
 }
 

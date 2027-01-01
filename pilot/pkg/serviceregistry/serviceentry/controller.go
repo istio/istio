@@ -167,9 +167,6 @@ type WorkloadServiceInstance struct {
 	Service     *model.Service       `json:"service,omitempty"`
 	ServicePort *model.Port          `json:"servicePort,omitempty"`
 	Endpoint    *model.IstioEndpoint `json:"endpoint,omitempty"`
-
-	// The exact key in AllWorkloads; empty for inline ServiceEntry endpoints.
-	workloadKey string
 }
 
 func (wsi *WorkloadServiceInstance) ResourceName() string {
@@ -190,7 +187,6 @@ func (wsi *WorkloadServiceInstance) EqualsIgnoringService(other *WorkloadService
 		return true
 	}
 	return wsi.UID == other.UID &&
-		wsi.workloadKey == other.workloadKey &&
 		wsi.ServicePort.Equals(other.ServicePort) &&
 		wsi.Endpoint.Equals(other.Endpoint)
 }
@@ -538,7 +534,9 @@ func (s *Controller) pushProxyUpdates(events []krt.Event[*WorkloadServiceInstanc
 			push(oldKey)
 			push(newKey)
 		case controllers.EventDelete:
-			if si.workloadKey == "" || s.outputs.AllWorkloads.GetKey(si.workloadKey) == nil {
+			// The service and port suffix is identical to the one attached at conversion.
+			workloadUID := strings.TrimSuffix(si.UID, workloadServiceInstanceUID(workloadServiceInstanceUIDPrefix("", si.Service), si.ServicePort))
+			if s.outputs.AllWorkloads.GetKey(workloadUID) == nil {
 				// this workload no longer exists, we don't need to update any proxy
 				continue
 			}
@@ -625,7 +623,7 @@ func (s *Controller) GetProxyServiceTargets(node *model.Proxy) []model.ServiceTa
 	out := make([]model.ServiceTarget, 0)
 	for _, ip := range node.IPAddresses {
 		for _, i := range s.outputs.ServiceInstancesByIP.Lookup(ip) {
-			if node.Metadata.Namespace == "" || i.Service.Attributes.Namespace == node.Metadata.Namespace {
+			if matchesProxy(i, node) {
 				out = append(out, model.ServiceTarget{
 					Service: i.Service,
 					Port: model.ServiceInstancePort{
@@ -639,6 +637,12 @@ func (s *Controller) GetProxyServiceTargets(node *model.Proxy) []model.ServiceTa
 	return out
 }
 
+// Match both namespace and cluster when proxy metadata supplies them.
+func matchesProxy(i *WorkloadServiceInstance, proxy *model.Proxy) bool {
+	return (proxy.GetNamespace() == "" || i.Service.Attributes.Namespace == proxy.GetNamespace()) &&
+		(proxy.GetClusterID() == "" || i.Endpoint.Locality.ClusterID == proxy.GetClusterID())
+}
+
 func (s *Controller) GetProxyWorkloadLabels(proxy *model.Proxy) labels.Instance {
 	if s.workloadEntryController {
 		return nil
@@ -646,7 +650,7 @@ func (s *Controller) GetProxyWorkloadLabels(proxy *model.Proxy) labels.Instance 
 
 	for _, ip := range proxy.IPAddresses {
 		for _, i := range s.outputs.ServiceInstancesByIP.Lookup(ip) {
-			if proxy.Metadata.Namespace == "" || i.Service.Attributes.Namespace == proxy.Metadata.Namespace {
+			if matchesProxy(i, proxy) {
 				return i.Endpoint.Labels
 			}
 		}
@@ -753,6 +757,19 @@ func mergeServiceInstances(instances []*WorkloadServiceInstance) ([]*model.Istio
 	// round robin service only publishes its first instance on a port nobody claimed before it.
 	slices.SortFunc(instances, func(a, b *WorkloadServiceInstance) int {
 		if r := compareServices(a.Service, b.Service); r != 0 {
+			return r
+		}
+		// Cluster identifies a workload, but must not change the DNS winner.
+		// Compare the old kind/namespace/name/service/port order before breaking
+		// ties using the full cluster-aware UID.
+		aKind, aRest, _ := strings.Cut(a.UID, "/")
+		bKind, bRest, _ := strings.Cut(b.UID, "/")
+		if r := strings.Compare(aKind, bKind); r != 0 {
+			return r
+		}
+		_, aRest, _ = strings.Cut(aRest, "/")
+		_, bRest, _ = strings.Cut(bRest, "/")
+		if r := strings.Compare(aRest, bRest); r != 0 {
 			return r
 		}
 		return strings.Compare(a.UID, b.UID)

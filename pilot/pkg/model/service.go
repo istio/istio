@@ -438,6 +438,8 @@ func (k workloadKind) String() string {
 }
 
 type WorkloadInstance struct {
+	// UID is assigned by the owning registry and scopes the workload to its cluster.
+	UID       string `json:"uid,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 	// Where the workloadInstance come from, valid values are`Pod` or `WorkloadEntry`
@@ -448,13 +450,13 @@ type WorkloadInstance struct {
 	DNSServiceEntryOnly bool `json:"dnsServiceEntryOnly,omitempty"`
 }
 
+// WorkloadInstanceUID returns a stable, kind-first identity for a registry workload.
+func WorkloadInstanceUID(kind workloadKind, clusterID cluster.ID, namespace, name string) string {
+	return kind.String() + "/" + clusterID.String() + "/" + namespace + "/" + name
+}
+
 func (instance *WorkloadInstance) ResourceName() string {
-	// Different clusters can have workloads with the same kind, namespace and name.
-	var clusterID cluster.ID
-	if instance.Endpoint != nil {
-		clusterID = instance.Endpoint.Locality.ClusterID
-	}
-	return clusterID.String() + "/" + instance.Kind.String() + "/" + instance.Namespace + "/" + instance.Name
+	return instance.UID
 }
 
 func (instance *WorkloadInstance) GetLabels() map[string]string {
@@ -478,7 +480,8 @@ func (instance *WorkloadInstance) DeepCopy() *WorkloadInstance {
 }
 
 func (instance *WorkloadInstance) Equals(other *WorkloadInstance) bool {
-	eql := instance.Namespace == other.Namespace &&
+	eql := instance.UID == other.UID &&
+		instance.Namespace == other.Namespace &&
 		instance.Name == other.Name &&
 		instance.Kind == other.Kind &&
 		instance.DNSServiceEntryOnly == other.DNSServiceEntryOnly
