@@ -1,0 +1,7 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: istioctl
+
+releaseNotes:
+- |
+  **Fixed** `istioctl proxy-config eds --address` not matching any endpoint unless the port was included in the address.
