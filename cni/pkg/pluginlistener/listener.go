@@ -32,6 +32,8 @@ type Listener struct {
 	*net.UnixListener
 	path  string
 	bound os.FileInfo
+	// checkPeer, when set, must accept a connection before Accept returns it.
+	checkPeer func(*net.UnixConn) error
 }
 
 // Listen removes any socket left at path and listens on it.
@@ -65,6 +67,26 @@ func Listen(network, path string) (*Listener, error) {
 	return &Listener{UnixListener: ul, path: path, bound: bound}, nil
 }
 
+// Accept waits for the next connection. If the listener checks peers, it closes each
+// connection that fails the check and waits for the next one.
+func (l *Listener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			return nil, err
+		}
+		if l.checkPeer == nil {
+			return c, nil
+		}
+		if err := l.checkPeer(c); err != nil {
+			log.Warnf("rejected connection on %s: %v", l.path, err)
+			_ = c.Close()
+			continue
+		}
+		return c, nil
+	}
+}
+
 // Close closes the listener and removes its socket file unless another process has
 // since bound a socket at the same path.
 func (l *Listener) Close() error {
@@ -90,11 +112,12 @@ func NewListener(path string) (*Listener, error) {
 		return nil, err
 	}
 
-	// Update file permission so that cni plugin has permission to access it.
-	if err := os.Chmod(path, 0o666); err != nil {
+	// Only root may connect. The container runtime runs the CNI plugin as root.
+	if err := os.Chmod(path, 0o600); err != nil {
 		_ = listener.Close()
-		return nil, fmt.Errorf("failed to update %q permission", path)
+		return nil, fmt.Errorf("failed to update %q permission: %w", path, err)
 	}
+	listener.checkPeer = requireRootPeer
 
 	return listener, nil
 }

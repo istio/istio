@@ -56,6 +56,7 @@ func newPodNetnsCache(openNetns func(nspath string) (NetnsCloser, error)) *podNe
 	}
 }
 
+// UpsertPodCache has no production caller; it stays for the tests of the upsert rules.
 func (p *podNetnsCache) UpsertPodCache(pod *corev1.Pod, nspath string) (Netns, error) {
 	newnetns, err := p.openNetns(nspath)
 	if err != nil {
@@ -66,6 +67,20 @@ func (p *podNetnsCache) UpsertPodCache(pod *corev1.Pod, nspath string) (Netns, e
 		Netns:    newnetns,
 	}
 	return p.UpsertPodCacheWithNetns(string(pod.UID), wl), nil
+}
+
+// OpenCheckedNetns opens the netns at nspath without caching it. If check returns an
+// error, the netns is closed.
+func (p *podNetnsCache) OpenCheckedNetns(nspath string, check func(Netns) error) (NetnsCloser, error) {
+	ns, err := p.openNetns(nspath)
+	if err != nil {
+		return nil, err
+	}
+	if err := check(ns); err != nil {
+		ns.Close()
+		return nil, fmt.Errorf("rejected netns %s: %w", nspath, err)
+	}
+	return ns, nil
 }
 
 // Update the cache with the given Netns. If there is already a Netns for the given uid, we return it, and close the one provided.
@@ -89,6 +104,52 @@ func (p *podNetnsCache) UpsertPodCacheWithNetns(uid string, workload WorkloadInf
 
 	p.addToCacheUnderLock(uid, workload)
 	return workload.Netns
+}
+
+// podCacheSwap records what SwapPodNetns replaced, so UndoSwap can put it back.
+type podCacheSwap struct {
+	uid string
+	// ours is the netns SwapPodNetns cached, or nil if the cache kept its own netns.
+	ours    NetnsCloser
+	prev    WorkloadInfo
+	hadPrev bool
+}
+
+// SwapPodNetns works like UpsertPodCacheWithNetns, and also returns what it replaced.
+// Like there, the cache owns a netns once it is cached: a finalizer closes it when nothing
+// references it any more.
+func (p *podNetnsCache) SwapPodNetns(uid string, workload WorkloadInfo) (Netns, podCacheSwap) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prev, hadPrev := p.currentPodCache[uid]
+	if prev.Netns != nil && prev.Netns.Inode() == workload.Netns.Inode() {
+		workload.Netns.Close()
+		p.currentPodCache[uid] = WorkloadInfo{Workload: workload.Workload, Netns: prev.Netns}
+		return prev.Netns, podCacheSwap{uid: uid}
+	}
+	p.addToCacheUnderLock(uid, workload)
+	return workload.Netns, podCacheSwap{uid: uid, ours: workload.Netns, prev: prev, hadPrev: hadPrev}
+}
+
+// UndoSwap puts back the entry that SwapPodNetns replaced, but only if the cache still holds
+// the netns that swap cached. If a remove or another add changed the entry since, it leaves
+// the cache alone. It reports whether it changed the cache.
+func (p *podNetnsCache) UndoSwap(swap podCacheSwap) bool {
+	if swap.ours == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cur, ok := p.currentPodCache[swap.uid]; !ok || cur.Netns != swap.ours {
+		return false
+	}
+	if swap.hadPrev {
+		// The previous netns, if any, still has its finalizer from when it was cached.
+		p.currentPodCache[swap.uid] = swap.prev
+	} else {
+		delete(p.currentPodCache, swap.uid)
+	}
+	return true
 }
 
 // Get the netns if it's in the cache

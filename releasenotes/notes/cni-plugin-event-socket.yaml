@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: feature
+area: installation
+releaseNotes:
+- |
+  **Improved** the istio-cni node agent's plugin event socket. The socket is now `0600`, and the node agent only
+  accepts connections from root. On a CNI ADD, the node agent rejects the pod if its network namespace is the host
+  network namespace or does not hold one of the pod IPs from the CNI result. If the CNI result has no IPs (for
+  example with a non-chained plugin), the node agent skips the pod IP check and only rejects the host network namespace.

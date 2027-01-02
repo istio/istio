@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"istio.io/api/annotation"
 	"istio.io/istio/cni/pkg/config"
 	"istio.io/istio/cni/pkg/iptables"
+	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/tools/istio-iptables/pkg/dependencies"
@@ -64,6 +67,12 @@ func getTestFixureWithIptablesConfig(ctx context.Context, fakeDeps *dependencies
 	}
 	// the fake fs's netns fds can't be entered; ownership checks are tested separately
 	procFinder.netnsPodIPChecker = func(Netns, []netip.Addr) (bool, error) { return true, nil }
+	// fake netns fds can't be stat'ed; report the fake inode on the fake fs device.
+	// fake netns inodes count up from 1; keep the fake host netns clear of them
+	procFinder.netnsStat = func(ns Netns) (*syscall.Stat_t, error) {
+		return &syscall.Stat_t{Ino: ns.Inode(), Dev: fakeNetnsDev}, nil
+	}
+	procFinder.hostNetnsStat = &syscall.Stat_t{Ino: fakeHostNetnsInode, Dev: fakeNetnsDev}
 
 	netServer := newNetServer(ztunnelServer, podNsMap, podIptC, procFinder)
 
@@ -155,6 +164,560 @@ func TestServerAddPod(t *testing.T) {
 	err := netServer.AddPodToMesh(ctx, &corev1.Pod{ObjectMeta: podMeta}, podIPs, "fakenetns")
 	assert.NoError(t, err)
 	assert.Equal(t, 1, ztunnelServer.addedPods.Load())
+}
+
+const (
+	// fake netns inode the test fixture treats as the host netns
+	fakeHostNetnsInode = 1 << 40
+	// device of the fake netns files in the test fixture
+	fakeNetnsDev = 3
+)
+
+// netnsOpenerWithInodes makes the fixture's netns opener hand out fake netns with the
+// given inodes, in order, and returns every netns it opened.
+func netnsOpenerWithInodes(fixture netTestFixture, inodes ...uint64) *[]*fakeNs {
+	opened := &[]*fakeNs{}
+	fixture.podNsMap.openNetns = func(string) (NetnsCloser, error) {
+		ns := newFakeNsInode(inc(), inodes[len(*opened)])
+		*opened = append(*opened, ns)
+		return ns, nil
+	}
+	return opened
+}
+
+func TestServerAddPodChecksNetnsForPodIPs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7)
+	var checkedIPs []netip.Addr
+	fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = func(ns Netns, podIPs []netip.Addr) (bool, error) {
+		checkedIPs = podIPs
+		return true, nil
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "fakenetns")
+	assert.NoError(t, err)
+	if !slices.Equal(checkedIPs, podIPs) {
+		t.Fatalf("netns checked against %v, want %v", checkedIPs, podIPs)
+	}
+	if fixture.podNsMap.Get("123") != Netns((*opened)[0]) {
+		t.Fatal("expected netns 0 in the cache")
+	}
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 1)
+}
+
+func TestServerAddPodRejectsNetns(t *testing.T) {
+	podIP := netip.MustParseAddr("99.9.9.9")
+	cases := []struct {
+		name    string
+		inode   uint64
+		podIPs  []netip.Addr
+		checker func(Netns, []netip.Addr) (bool, error)
+	}{
+		{
+			name:    "host netns",
+			inode:   fakeHostNetnsInode,
+			podIPs:  []netip.Addr{podIP},
+			checker: func(Netns, []netip.Addr) (bool, error) { return true, nil },
+		},
+		{
+			name:    "netns without the pod IP",
+			inode:   7,
+			podIPs:  []netip.Addr{podIP},
+			checker: func(Netns, []netip.Addr) (bool, error) { return false, nil },
+		},
+		{
+			name:    "netns check fails",
+			inode:   7,
+			podIPs:  []netip.Addr{podIP},
+			checker: func(Netns, []netip.Addr) (bool, error) { return false, errors.New("bad netns") },
+		},
+		{
+			name:    "host netns without pod IPs",
+			inode:   fakeHostNetnsInode,
+			podIPs:  nil,
+			checker: func(Netns, []netip.Addr) (bool, error) { return true, nil },
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			setupLogging()
+			fixture := getTestFixure(ctx)
+			opened := netnsOpenerWithInodes(fixture, tt.inode)
+			fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = tt.checker
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+			err := fixture.netServer.AddPodToMesh(ctx, pod, tt.podIPs, "fakenetns")
+			if !errors.Is(err, ErrNonRetryableAdd) {
+				t.Fatalf("expected a nonretryable error, got %v", err)
+			}
+			// the rejected netns is closed, not cached, and never reaches ztunnel
+			assert.Equal(t, len(*opened), 1)
+			assert.Equal(t, (*opened)[0].closed.Load(), true)
+			if _, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]; ok {
+				t.Fatal("expected no cache entry for the pod")
+			}
+			assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 0)
+		})
+	}
+}
+
+func TestServerAddPodRejectedNetnsKeepsCachedNetns(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7, 8)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "fakenetns")
+	assert.NoError(t, err)
+
+	// a second ADD with a netns that fails the check changes nothing
+	fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = func(Netns, []netip.Addr) (bool, error) {
+		return false, nil
+	}
+	err = fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "othernetns")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	assert.Equal(t, (*opened)[1].closed.Load(), true)
+	assert.Equal(t, (*opened)[0].closed.Load(), false)
+	if fixture.podNsMap.Get("123") != Netns((*opened)[0]) {
+		t.Fatal("expected netns 0 in the cache")
+	}
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 1)
+}
+
+// A new sandbox for a running pod gets a new netns. An ADD with a netns that passes the
+// check replaces the cached one.
+func TestServerAddPodReplacesCachedNetnsAfterCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7, 8)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+	assert.NoError(t, err)
+	err = fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.10")}, "newnetns")
+	assert.NoError(t, err)
+	if fixture.podNsMap.Get("123") != Netns((*opened)[1]) {
+		t.Fatal("expected netns 1 in the cache")
+	}
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 2)
+}
+
+// A CNI result without IPs (e.g. a non-chained plugin) skips the pod IP check, but the
+// netns still can't be the host netns (tested in TestServerAddPodRejectsNetns).
+func TestServerAddPodWithoutPodIPsSkipsIPCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7)
+	fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = func(Netns, []netip.Addr) (bool, error) {
+		t.Fatal("the pod IP check must not run without pod IPs")
+		return false, nil
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, nil, "fakenetns")
+	assert.NoError(t, err)
+	if fixture.podNsMap.Get("123") != Netns((*opened)[0]) {
+		t.Fatal("expected netns 0 in the cache")
+	}
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 1)
+}
+
+// An entry that the informer (or another request) installs while a CNI ADD is being checked
+// must survive when that ADD fails.
+func TestServerAddPodFailedCheckKeepsEntryAddedMeanwhile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7)
+	other := newFakeNsInode(inc(), 8)
+	fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = func(Netns, []netip.Addr) (bool, error) {
+		fixture.podNsMap.UpsertPodCacheWithNetns("123", WorkloadInfo{Netns: other})
+		return false, nil
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	assert.Equal(t, (*opened)[0].closed.Load(), true)
+	if fixture.podNsMap.Get("123") != Netns(other) {
+		t.Fatal("expected the netns added during the check to stay in the cache")
+	}
+	assert.Equal(t, other.closed.Load(), false)
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 0)
+}
+
+// buildZtunnelSnapshot adds known pods with no netns yet. A failed CNI ADD must keep that
+// entry, so ztunnel still gets a "keep" for the pod.
+func TestServerAddPodFailedCheckKeepsEmptyEntry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	netnsOpenerWithInodes(fixture, 7)
+	fixture.netServer.podNs.(*PodNetnsProcFinder).netnsPodIPChecker = func(Netns, []netip.Addr) (bool, error) {
+		return false, nil
+	}
+	fixture.podNsMap.Ensure("123")
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	entry, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]
+	if !ok {
+		t.Fatal("expected the empty entry to stay in the snapshot")
+	}
+	if entry.Netns != nil {
+		t.Fatal("expected the entry to still have no netns")
+	}
+}
+
+// The netns from a CNI ADD is in the snapshot while its rules are set up, and when ztunnel
+// hears about the pod.
+func TestServerAddPodPublishesNetnsBeforeZtunnel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened := netnsOpenerWithInodes(fixture, 7)
+	fixture.netServer.netnsRunner = func(fdable NetnsFd, toRun func() error) error {
+		if fixture.podNsMap.Get("123") != Netns((*opened)[0]) {
+			t.Fatal("expected the netns in the snapshot during rule setup")
+		}
+		return toRun()
+	}
+	published := false
+	fixture.ztunnelServer.onPodAdded = func(_ *corev1.Pod, netns Netns) {
+		published = fixture.podNsMap.Get("123") == netns
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+	assert.NoError(t, err)
+	assert.Equal(t, published, true)
+	if fixture.podNsMap.Get("123") != Netns((*opened)[0]) {
+		t.Fatal("expected netns 0 in the cache")
+	}
+}
+
+// A failed rule setup puts back exactly the entry the ADD replaced.
+func TestServerAddPodRuleFailureRestoresPreviousEntry(t *testing.T) {
+	ruleErr := errors.New("fake rule error")
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+	cases := []struct {
+		name string
+		// setup prepares the snapshot before the failing ADD
+		setup func(t *testing.T, ctx context.Context, fixture netTestFixture)
+	}{
+		{name: "no entry", setup: func(*testing.T, context.Context, netTestFixture) {}},
+		{name: "empty entry", setup: func(_ *testing.T, _ context.Context, fixture netTestFixture) {
+			fixture.podNsMap.Ensure("123")
+		}},
+		{name: "older netns", setup: func(t *testing.T, ctx context.Context, fixture netTestFixture) {
+			assert.NoError(t, fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "oldnetns"))
+		}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			setupLogging()
+			fixture := getTestFixure(ctx)
+			opened := netnsOpenerWithInodes(fixture, 7, 8)
+			tt.setup(t, ctx, fixture)
+			before, hadBefore := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]
+			fixture.netServer.netnsRunner = func(NetnsFd, func() error) error { return ruleErr }
+
+			err := fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "newnetns")
+			if !errors.Is(err, ErrNonRetryableAdd) {
+				t.Fatalf("expected a nonretryable error, got %v", err)
+			}
+			after, hasAfter := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]
+			assert.Equal(t, hasAfter, hadBefore)
+			if after.Netns != before.Netns || after.Workload != before.Workload {
+				t.Fatal("expected the previous entry back in the snapshot")
+			}
+			if before.Netns != nil {
+				assert.Equal(t, (*opened)[0].closed.Load(), false)
+			}
+		})
+	}
+}
+
+// If another ADD replaces the entry during rule setup, a failed ADD leaves the replacement.
+func TestServerAddPodRuleFailureKeepsReplacement(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	netnsOpenerWithInodes(fixture, 7)
+	other := newFakeNsInode(inc(), 8)
+	fixture.netServer.netnsRunner = func(NetnsFd, func() error) error {
+		fixture.podNsMap.UpsertPodCacheWithNetns("123", WorkloadInfo{Netns: other})
+		return errors.New("fake rule error")
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	if fixture.podNsMap.Get("123") != Netns(other) {
+		t.Fatal("expected the replacement to stay in the cache")
+	}
+	assert.Equal(t, other.closed.Load(), false)
+	assert.Equal(t, fixture.ztunnelServer.addedPods.Load(), 0)
+}
+
+// A pod removed during rule setup stays out of the snapshot, whether the setup then works
+// or fails.
+func TestServerAddPodRemovedDuringRuleSetup(t *testing.T) {
+	for _, ruleErr := range []error{nil, errors.New("fake rule error")} {
+		t.Run(fmt.Sprintf("rule error %v", ruleErr), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			setupLogging()
+			fixture := getTestFixure(ctx)
+			netnsOpenerWithInodes(fixture, 7)
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+			fixture.netServer.netnsRunner = func(NetnsFd, func() error) error {
+				assert.NoError(t, fixture.netServer.RemovePodFromMesh(ctx, pod, true))
+				return ruleErr
+			}
+
+			_ = fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "fakenetns")
+			if _, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]; ok {
+				t.Fatal("expected the removed pod to stay out of the snapshot")
+			}
+			assert.Equal(t, fixture.ztunnelServer.deletedPods.Load(), 1)
+		})
+	}
+}
+
+// netnsOpenerByPath makes the fixture's netns opener hand out a fake netns with the inode
+// given for each path. It returns the netns opened per path and the number of opens.
+func netnsOpenerByPath(fixture netTestFixture, inodes map[string]uint64) (func(path string) *fakeNs, *atomic.Int32) {
+	var mu sync.Mutex
+	opened := map[string]*fakeNs{}
+	opens := &atomic.Int32{}
+	fixture.podNsMap.openNetns = func(path string) (NetnsCloser, error) {
+		opens.Add(1)
+		ns := newFakeNsInode(inc(), inodes[path])
+		mu.Lock()
+		defer mu.Unlock()
+		opened[path] = ns
+		return ns, nil
+	}
+	return func(path string) *fakeNs {
+		mu.Lock()
+		defer mu.Unlock()
+		return opened[path]
+	}, opens
+}
+
+// blockingNetnsRunner fails rule setup in the netns with inode blockInode after it signals
+// entered and waits for release. For any other netns it returns otherErr, or runs the rules
+// if otherErr is nil.
+func blockingNetnsRunner(blockInode uint64, entered, release chan struct{}, otherErr error) func(NetnsFd, func() error) error {
+	return func(fdable NetnsFd, toRun func() error) error {
+		if fdable.(Netns).Inode() == blockInode {
+			close(entered)
+			<-release
+			return errors.New("fake rule error")
+		}
+		if otherErr != nil {
+			return otherErr
+		}
+		return toRun()
+	}
+}
+
+// A second ADD for the same pod waits until the first one is done, so the first one's undo
+// can't race with it. Both fail here, and the pod ends up with its original entry.
+func TestServerAddPodSerializesSameUID(t *testing.T) {
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, ctx context.Context, fixture netTestFixture)
+	}{
+		{name: "no entry", setup: func(*testing.T, context.Context, netTestFixture) {}},
+		{name: "empty entry", setup: func(_ *testing.T, _ context.Context, fixture netTestFixture) {
+			fixture.podNsMap.Ensure("123")
+		}},
+		{name: "older netns", setup: func(t *testing.T, ctx context.Context, fixture netTestFixture) {
+			assert.NoError(t, fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "old"))
+		}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			setupLogging()
+			fixture := getTestFixure(ctx)
+			opened, opens := netnsOpenerByPath(fixture, map[string]uint64{"old": 6, "a": 7, "b": 8})
+			tt.setup(t, ctx, fixture)
+			entered, release := make(chan struct{}), make(chan struct{})
+			// A blocks in rule setup and then fails; B's rule setup fails too
+			fixture.netServer.netnsRunner = blockingNetnsRunner(7, entered, release, errors.New("fake rule error"))
+			before, hadBefore := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]
+
+			errA := make(chan error, 1)
+			go func() { errA <- fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "a") }()
+			<-entered
+			opensBefore := opens.Load()
+			errB := make(chan error, 1)
+			go func() { errB <- fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "b") }()
+			// B waits for the lock A holds: it has not opened or cached its netns
+			retry.UntilOrFail(t, func() bool { return fixture.netServer.addLocks.refs("123") == 2 }, retry.Timeout(5*time.Second))
+			assert.Equal(t, opens.Load(), opensBefore)
+			if fixture.podNsMap.Get("123") != Netns(opened("a")) {
+				t.Fatal("expected A's netns in the snapshot while A sets up rules")
+			}
+
+			close(release)
+			for _, ch := range []chan error{errA, errB} {
+				if err := <-ch; !errors.Is(err, ErrNonRetryableAdd) {
+					t.Fatalf("expected a nonretryable error, got %v", err)
+				}
+			}
+			after, hasAfter := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]
+			assert.Equal(t, hasAfter, hadBefore)
+			if after.Netns != before.Netns || after.Workload != before.Workload {
+				t.Fatal("expected the original entry back in the snapshot")
+			}
+			assert.Equal(t, fixture.netServer.addLocks.len(), 0)
+		})
+	}
+}
+
+// A remove does not wait for the ADD lock: it takes the entry while the ADD sets up rules.
+func TestServerAddPodLockDoesNotBlockRemove(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	netnsOpenerByPath(fixture, map[string]uint64{"a": 7})
+	entered, release := make(chan struct{}), make(chan struct{})
+	fixture.netServer.netnsRunner = blockingNetnsRunner(7, entered, release, nil)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	errA := make(chan error, 1)
+	go func() {
+		errA <- fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "a")
+	}()
+	<-entered
+	assert.NoError(t, fixture.netServer.RemovePodFromMesh(ctx, pod, true))
+	if _, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]; ok {
+		t.Fatal("expected the remove to take the entry")
+	}
+
+	close(release)
+	if err := <-errA; !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	if _, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]; ok {
+		t.Fatal("expected the removed pod to stay out of the snapshot")
+	}
+	assert.Equal(t, fixture.netServer.addLocks.len(), 0)
+}
+
+// ADDs for different pods do not wait for each other.
+func TestServerAddPodDifferentUIDsInParallel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	netnsOpenerByPath(fixture, map[string]uint64{"a": 7, "b": 8})
+	entered, release := make(chan struct{}), make(chan struct{})
+	fixture.netServer.netnsRunner = blockingNetnsRunner(7, entered, release, nil)
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+	podA := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "bar", UID: "123"}}
+	podB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "bar", UID: "456"}}
+
+	errA := make(chan error, 1)
+	go func() { errA <- fixture.netServer.AddPodToMesh(ctx, podA, podIPs, "a") }()
+	<-entered
+	// B finishes while A still holds its lock
+	assert.NoError(t, fixture.netServer.AddPodToMesh(ctx, podB, podIPs, "b"))
+
+	close(release)
+	if err := <-errA; !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	assert.Equal(t, fixture.netServer.addLocks.len(), 0)
+}
+
+// If the same netns is already cached, a failed ADD leaves it in place.
+func TestServerAddPodRuleFailureKeepsSameNetns(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	opened, _ := netnsOpenerByPath(fixture, map[string]uint64{"a": 7, "b": 7})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+	podIPs := []netip.Addr{netip.MustParseAddr("99.9.9.9")}
+	assert.NoError(t, fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "a"))
+	fixture.netServer.netnsRunner = func(NetnsFd, func() error) error { return errors.New("fake rule error") }
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, podIPs, "b")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	if fixture.podNsMap.Get("123") != Netns(opened("a")) {
+		t.Fatal("expected the cached netns to stay")
+	}
+	assert.Equal(t, opened("a").closed.Load(), false)
+	assert.Equal(t, opened("b").closed.Load(), true)
+}
+
+// The netns of a failed ADD leaves the snapshot and is closed once it is garbage collected.
+func TestServerAddPodRuleFailureClosesNetnsEventually(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setupLogging()
+	fixture := getTestFixure(ctx)
+	var closed *atomic.Bool
+	fixture.podNsMap.openNetns = func(string) (NetnsCloser, error) {
+		// keep only the closed flag, so nothing in the test references the netns
+		ns := newFakeNsInode(inc(), 7)
+		closed = ns.closed
+		return ns, nil
+	}
+	fixture.netServer.netnsRunner = func(NetnsFd, func() error) error { return errors.New("fake rule error") }
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar", UID: "123"}}
+
+	err := fixture.netServer.AddPodToMesh(ctx, pod, []netip.Addr{netip.MustParseAddr("99.9.9.9")}, "a")
+	if !errors.Is(err, ErrNonRetryableAdd) {
+		t.Fatalf("expected a nonretryable error, got %v", err)
+	}
+	if _, ok := fixture.podNsMap.ReadCurrentPodSnapshot()["123"]; ok {
+		t.Fatal("expected no cache entry for the pod")
+	}
+	//revive:disable-next-line:call-to-gc Just a test that we are cleaning up the netns
+	runtime.GC()
+	assertNSClosed(t, closed)
 }
 
 func TestServerRemovePod(t *testing.T) {
