@@ -31,6 +31,7 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/host"
+	"istio.io/istio/pkg/config/labels"
 	"istio.io/istio/pkg/test/util/retry"
 )
 
@@ -260,6 +261,25 @@ func TestGetProxyWorkloadLabels(t *testing.T) {
 	instances := aggregateCtl.GetProxyWorkloadLabels(&model.Proxy{IPAddresses: []string{mock.HelloInstanceV0}})
 	if instances != nil {
 		t.Fatalf("expected nil workload labels, got: %v", instances)
+	}
+}
+
+func TestGetProxyWorkloadLabelsFromExternalRegistry(t *testing.T) {
+	ctl := NewController(Options{&mockMeshConfigHolder{}, "local"})
+	external := memory.NewServiceDiscovery()
+	external.AddWorkload("1.2.3.4", labels.Instance{"app": "external"})
+	ctl.AddRegistry(serviceregistry.Simple{ProviderID: provider.External, ClusterID: "local", DiscoveryController: external})
+	local := memory.NewServiceDiscovery()
+	local.AddWorkload("1.2.3.4", labels.Instance{"app": "pod"})
+	ctl.AddRegistry(serviceregistry.Simple{ProviderID: provider.Kubernetes, ClusterID: "remote", DiscoveryController: local})
+
+	p := &model.Proxy{IPAddresses: []string{"1.2.3.4"}, Metadata: &model.NodeMetadata{ClusterID: "remote"}}
+	if got := ctl.GetProxyWorkloadLabels(p)["app"]; got != "pod" {
+		t.Fatalf("cluster-local workload should win, got %q", got)
+	}
+	p.Metadata.ClusterID = "other-remote"
+	if got := ctl.GetProxyWorkloadLabels(p)["app"]; got != "external" {
+		t.Fatalf("external registry must be consulted for remote workloads, got %q", got)
 	}
 }
 

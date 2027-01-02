@@ -731,7 +731,7 @@ func makeInstance(cfg *config.Config, workloadName string, addresses []string, p
 	}
 	return &WorkloadServiceInstance{
 		UID: workloadServiceInstanceUID(
-			workloadServiceInstanceUIDPrefix(model.WorkloadEntryKind.String(), cfg.Namespace, workloadName, svc),
+			workloadServiceInstanceUIDPrefix(model.WorkloadInstanceUID(model.WorkloadEntryKind, "", cfg.Namespace, workloadName), svc),
 			servicePort,
 		),
 		Namespace: cfg.Namespace,
@@ -1153,6 +1153,12 @@ func TestConvertWorkloadEntryToServiceInstances(t *testing.T) {
 
 			if tt.wle.Locality != "" || tt.clusterID != "" || tt.wle.Network != "" {
 				for _, serviceInstance := range tt.out {
+					if tt.clusterID != "" {
+						// Cluster identity changes the internal instance key, not the rendered endpoint.
+						workloadUID := model.WorkloadInstanceUID(model.WorkloadEntryKind, tt.clusterID, tt.se.Namespace, tt.se.Name)
+						serviceInstance.UID = workloadServiceInstanceUID(
+							workloadServiceInstanceUIDPrefix(workloadUID, serviceInstance.Service), serviceInstance.ServicePort)
+					}
 					serviceInstance.Endpoint.Locality = model.Locality{
 						Label:     tt.wle.Locality,
 						ClusterID: tt.clusterID,
@@ -1491,6 +1497,7 @@ func TestConvertWorkloadEntryToWorkloadInstance(t *testing.T) {
 				cluster.ID(clusterID),
 				tt.getNetworkIDCb,
 			)
+			tt.out.UID = model.WorkloadInstanceUID(model.WorkloadEntryKind, cluster.ID(clusterID), tt.wle.Namespace, tt.wle.Name)
 			if err := compare(t, instance, tt.out); err != nil {
 				t.Fatal(err)
 			}

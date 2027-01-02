@@ -182,6 +182,32 @@ func TestIsValidSubsetKey(t *testing.T) {
 	}
 }
 
+func TestWorkloadInstanceResourceName(t *testing.T) {
+	for _, tt := range []struct {
+		kind      workloadKind
+		clusterID cluster.ID
+		want      string
+	}{
+		{PodKind, "first", "Pod/first/default/test"},
+		{PodKind, "second", "Pod/second/default/test"},
+		{WorkloadEntryKind, "first", "WorkloadEntry/first/default/test"},
+		{PodKind, "", "Pod//default/test"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			wi := &WorkloadInstance{
+				UID:       WorkloadInstanceUID(tt.kind, tt.clusterID, "default", "test"),
+				Kind:      tt.kind,
+				Namespace: "default",
+				Name:      "test",
+			}
+			assert.Equal(t, wi.ResourceName(), tt.want)
+			// Endpoint changes do not change registry-owned workload identity.
+			wi.Endpoint = &IstioEndpoint{Locality: Locality{ClusterID: "other"}}
+			assert.Equal(t, wi.ResourceName(), tt.want)
+		})
+	}
+}
+
 func TestWorkloadInstanceEqual(t *testing.T) {
 	exampleInstance := &WorkloadInstance{
 		Endpoint: &IstioEndpoint{

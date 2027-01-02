@@ -92,7 +92,7 @@ func (fx *Updater) ConfigUpdate(req *model.PushRequest) {
 
 func (fx *Updater) ProxyUpdate(c cluster.ID, ip string) {
 	select {
-	case fx.Events <- Event{Type: "proxy", ID: ip}:
+	case fx.Events <- Event{Type: "proxy", ID: ip, Cluster: c}:
 	default:
 	}
 	if fx.Delegate != nil {
@@ -111,6 +111,7 @@ type Event struct {
 	Reason model.ReasonStats
 
 	Namespace string
+	Cluster   cluster.ID
 
 	// The endpoints associated with an EDS push if any
 	Endpoints []*model.IstioEndpoint
@@ -240,6 +241,7 @@ func (fx *Updater) matchOrFail(t test.Failer, strict bool, events ...Event) {
 				if e.Type == want.Type &&
 					(want.ID == "" || e.ID == want.ID) &&
 					(want.Namespace == "" || want.Namespace == e.Namespace) &&
+					(want.Cluster == "" || want.Cluster == e.Cluster) &&
 					(want.EndpointCount == 0 || want.EndpointCount == len(e.Endpoints)) {
 					// Matched - delete event from desired
 					events = slices.Delete(events, i)

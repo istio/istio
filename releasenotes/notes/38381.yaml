@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+- 38381
+releaseNotes:
+- |
+  **Fixed** ServiceEntries with workload selectors losing endpoints when pods or WorkloadEntries in different clusters
+  have the same name and namespace. Both the config-cluster and remote-cluster WorkloadEntry
+  now contribute endpoints instead of the config-cluster entry taking precedence.
