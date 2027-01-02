@@ -459,6 +459,10 @@ func NewController(
 					Namespace: t.ParentGateway.Namespace,
 				}
 			}), false),
+		// The listener of a Gateway has the ext_proc filter only if an InferencePool has the Gateway as a parent (see
+		// HasInferencePool). The parents come from the HTTPRoute status, which is written after the route itself was
+		// pushed, so they need their own push.
+		outputs.InferencePools.RegisterBatch(pushInferencePoolParents(xdsUpdater), false),
 		outputs.InferencePools.Register(func(e krt.Event[InferencePool]) {
 			obj := e.Latest()
 			c.shadowServiceReconciler.Add(types.NamespacedName{
@@ -659,6 +663,29 @@ func pushXds[T any](xds model.XDSUpdater, f func(T) model.ConfigKey) func(events
 				if c != (model.ConfigKey{}) {
 					cu.Insert(c)
 				}
+			}
+		}
+		if len(cu) == 0 {
+			return
+		}
+		xds.ConfigUpdate(&model.PushRequest{
+			ConfigsUpdated: cu,
+			Reason:         model.NewReasonStats(model.ConfigUpdate),
+		})
+	}
+}
+
+// pushInferencePoolParents pushes the Gateways that an InferencePool was attached to or detached from.
+func pushInferencePoolParents(xds model.XDSUpdater) func(events []krt.Event[InferencePool]) {
+	return func(events []krt.Event[InferencePool]) {
+		if xds == nil {
+			return
+		}
+		cu := sets.New[model.ConfigKey]()
+		for _, e := range events {
+			before, after := ptr.OrEmpty(e.Old).gatewayParents, ptr.OrEmpty(e.New).gatewayParents
+			for gw := range before.Difference(after).Merge(after.Difference(before)) {
+				cu.Insert(model.ConfigKey{Kind: kind.Gateway, Name: gw.Name, Namespace: gw.Namespace})
 			}
 		}
 		if len(cu) == 0 {
