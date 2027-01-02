@@ -26,7 +26,8 @@ const (
 	VariableNameParserState                                 // consuming a %VAR% name
 	ExpectArrayParserState                                  // expect starting [ in %VAR([...])%
 	ExpectStringParserState                                 // expect starting " in array of strings
-	StringParserState                                       // consuming an array element string
+	StringParserState                                       // consuming an unquoted string argument
+	QuotedStringParserState                                 // consuming a quoted array element string
 	ExpectArrayDelimiterOrEndParserState                    // expect array delimiter (,) or end of array (])
 	ExpectArgsEndParserState                                // expect closing ) in %VAR(...)%
 	ExpectVariableEndParserState                            // expect closing % in %VAR(...)%
@@ -103,13 +104,20 @@ func validateHeaderValue(headerValue string) error {
 		case ExpectStringParserState:
 			// Skip over whitespace looking for the starting quote of a JSON string.
 			if ch == '"' {
-				state = StringParserState
+				state = QuotedStringParserState
 			} else if !isSpace(ch) {
 				return errors.New("invalid header configuration. Expecting '\"'")
 			}
 
 		case StringParserState:
-			// Consume a JSON string (ignoring backslash-escaped chars).
+			// Consume an unquoted string argument, which ends at the closing paren.
+			if ch == ')' {
+				state = ExpectVariableEndParserState
+			}
+
+		case QuotedStringParserState:
+			// Consume a quoted JSON string (ignoring backslash-escaped chars).
+			// Delimiters such as ')' are literal characters inside the quotes.
 			if ch == '\\' {
 				if !hasNextCh {
 					return errors.New("invalid header configuration. Un-terminated backslash in JSON string")
@@ -117,8 +125,6 @@ func validateHeaderValue(headerValue string) error {
 
 				// Skip escaped char.
 				pos++
-			} else if ch == ')' {
-				state = ExpectVariableEndParserState
 			} else if ch == '"' {
 				state = ExpectArrayDelimiterOrEndParserState
 			}

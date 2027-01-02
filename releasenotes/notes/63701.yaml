@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63701
+releaseNotes:
+  - |
+    **Fixed** header value validation for custom request/response headers. A `)` inside a quoted
+    array element of `%VAR([...])%` is now treated as a literal character, and an unterminated
+    quoted array element is rejected instead of being silently accepted.
