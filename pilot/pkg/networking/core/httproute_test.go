@@ -3239,6 +3239,24 @@ spec:%s
 	// Workloads with the same effective policy still share an entry.
 	require.Equal(t, "outbound|8080||shared.example.com", catchAllFunc("shared-proxy-2"))
 	require.Len(t, cg.ConfigGen.Cache.Keys(model.RDSType), 3)
+
+	// Sniffed routes have no catch-all virtual host, so they are shared regardless of the outbound policy.
+	cg.ConfigGen.Cache = model.NewXdsCache()
+	var sniffed *route.RouteConfiguration
+	for _, app := range []string{"app-proxy", "shared-proxy", "passthrough"} {
+		proxy := cg.SetupProxy(&model.Proxy{ConfigNamespace: "reviews", Labels: map[string]string{"app": app}})
+		resources, _ := cg.ConfigGen.BuildHTTPRoutes(proxy, req, []string{"app.example.com:8080"})
+		require.Len(t, resources, 1)
+		rc := &route.RouteConfiguration{}
+		require.NoError(t, resources[0].Resource.UnmarshalTo(rc))
+		require.Len(t, rc.VirtualHosts, 1)
+		require.Equal(t, "app.example.com:8080", rc.VirtualHosts[0].Name)
+		if sniffed == nil {
+			sniffed = rc
+		}
+		require.True(t, proto.Equal(sniffed, rc))
+		require.Len(t, cg.ConfigGen.Cache.Keys(model.RDSType), 1)
+	}
 }
 
 // TestSidecarRouteCacheEgressProxyUpdate verifies that changing only the egress proxy of a Sidecar does not
