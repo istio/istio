@@ -3,6 +3,7 @@ kind: Gateway
 metadata:
   labels:
     istio.io/rev: rapid
+    istio.io/waypoint-for: service
   name: bookinfo-reviews
 spec:
   gatewayClassName: istio-waypoint

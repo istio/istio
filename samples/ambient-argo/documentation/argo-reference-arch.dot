@@ -30,14 +30,14 @@ digraph G {
     subgraph cluster_istio {
         fontsize="24"
         label = "NS istio-system"
-        istiod18[label="Istio 1.18.5 Control"]
-        istiod19[label="Istio 1.19.3 Control"]
+        istiod131[label="Istio 1.31.6 Control"]
+        istiod132[label="Istio 1.32.2 Control"]
         ztunnelds[label="ztunnel"]
         cnids[label="cni"]
         extrads[label="prometheus, etc"]
-        tagdef[label="tag default->1.18.5"]
-        tagrap[label="tag rapid->1.19.3"]
-        tagsta[label="tag stable->1.18.5"]
+        tagdef[label="tag default->1.31.6"]
+        tagrap[label="tag rapid->1.32.2"]
+        tagsta[label="tag stable->1.31.6"]
     }
 
     subgraph cluster_app {
@@ -68,8 +68,8 @@ digraph G {
   ztunnel -> ztunchart -> ztunnelds
   istiodchart[label="istiod",class="helm"]
   cpt -> istiodchart
-  istiodchart -> istiod18
-  istiodchart -> istiod19
+  istiodchart -> istiod131
+  istiodchart -> istiod132
   cnichart[label="cni",class="helm"]
   cni -> cnichart -> cnids
   istiogh[label="istio github"]

@@ -6,10 +6,10 @@ spec:
   generators:
   - list:
       elements:
-      - version: 1.18.5
-        revision: 1-18-5
-      - version: 1.19.3
-        revision: 1-19-3
+      - version: 1.31.6
+        revision: 1-31-6
+      - version: 1.32.2
+        revision: 1-32-2
   template:
     metadata:
       name: 'istio-control-{{revision}}'
@@ -20,14 +20,9 @@ spec:
         targetRevision: '{{version}}'
         helm:
           valuesObject:
+            profile: ambient
             revision: '{{revision}}'
-          valueFiles:
-            - >-
-              $values/manifests/charts/istio-control/istio-discovery/ambient-values.yaml
         chart: istiod
-      - repoURL: 'https://github.com/istio/istio.git'
-        targetRevision: HEAD
-        ref: values
       destination:
         name: ambient-cluster
         namespace: istio-system
