@@ -98,18 +98,19 @@ func (wq *WorkQueue) Push(target Resource, ctl *Controller, progress any) {
 	}
 }
 
-// Pop returns the first item in the queue not in exclusion, along with it's latest progress
+// Pop returns the first item in the queue not in exclusion, along with it's latest progress.
+// Tasks that were deleted after they were queued are dropped on the way.
 func (wq *WorkQueue) Pop(exclusion sets.Set[lockResource]) (target Resource, progress map[*Controller]any) {
 	wq.lock.Lock()
 	defer wq.lock.Unlock()
-	for i := 0; i < len(wq.tasks); i++ {
-		if !exclusion.Contains(wq.tasks[i]) {
-			// remove from tasks
-			t, ok := wq.cache[wq.tasks[i]]
-			wq.tasks = append(wq.tasks[:i], wq.tasks[i+1:]...)
-			if !ok {
-				return Resource{}, nil
-			}
+	for i := 0; i < len(wq.tasks); {
+		if exclusion.Contains(wq.tasks[i]) {
+			i++
+			continue
+		}
+		t, ok := wq.cache[wq.tasks[i]]
+		wq.tasks = append(wq.tasks[:i], wq.tasks[i+1:]...)
+		if ok {
 			return t.cacheResource, t.perControllerStatus
 		}
 	}
@@ -197,7 +198,8 @@ func (wp *WorkerPool) maybeAddWorker() {
 			target, perControllerWork := wp.q.Pop(wp.currentlyWorking)
 
 			if target == (Resource{}) {
-				// could have been deleted, or could be no items in queue not currently worked on
+				// every task left is being worked on, and the worker that has it will look at the queue again
+				wp.workerCount--
 				wp.lock.Unlock()
 				return
 			}
