@@ -25,10 +25,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -849,6 +852,94 @@ func TestStatsError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStatsAppErrorLogs checks that an application that is down does not log an error for every scrape.
+func TestStatsAppErrorLogs(t *testing.T) {
+	const scrapes = 3
+	for _, targets := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d targets", targets), func(t *testing.T) {
+			// Send the log to a file, with debug lines, to count the lines of each level.
+			logFile := filepath.Join(t.TempDir(), "log")
+			opts := log.DefaultOptions()
+			opts.OutputPaths = []string{logFile}
+			opts.SetDefaultOutputLevel(log.DefaultScopeName, log.DebugLevel)
+			if err := log.Configure(opts); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = log.Configure(log.DefaultOptions()) })
+
+			var down atomic.Bool
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if down.Load() {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			defer app.Close()
+			_, port, err := net.SplitHostPort(strings.TrimPrefix(app.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := &PrometheusScrapeConfiguration{Port: port, Path: "/0"}
+			for i := range targets {
+				config.Targets = append(config.Targets, ScrapeTarget{Port: port, Path: fmt.Sprintf("/%d", i)})
+			}
+			server := &Server{
+				prometheus:      config,
+				config:          Options{NoEnvoy: true},
+				registry:        TestingRegistry(t),
+				http:            &http.Client{},
+				maxAppBodyBytes: defaultMaxAppMetricsBodyBytes,
+			}
+
+			before := appScrapeErrorCount(t, server.registry)
+			// The application is up, goes down, recovers, and goes down again.
+			for _, isDown := range []bool{false, true, false, true} {
+				down.Store(isDown)
+				for range scrapes {
+					server.handleStats(httptest.NewRecorder(), &http.Request{})
+				}
+			}
+			if err := log.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			out, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := func(level string) int { return strings.Count(string(out), "\t"+level+"\t") }
+			assert.Equal(t, count("error"), 2*targets)
+			assert.Equal(t, count("debug"), 2*targets*(scrapes-1))
+			assert.Equal(t, count("info"), targets)
+			// Every failure is counted, also those that are not logged as an error.
+			assert.Equal(t, appScrapeErrorCount(t, server.registry)-before, float64(2*targets*scrapes))
+		})
+	}
+}
+
+func TestScrapeFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var f scrapeFailures
+		a, b := ScrapeTarget{Port: "80", Path: "/a"}, ScrapeTarget{Port: "80", Path: "/b"}
+
+		assert.Equal(t, f.succeeded(a), false)
+		assert.Equal(t, f.failed(a), true)
+		assert.Equal(t, f.failed(a), false)
+		// Targets do not affect each other.
+		assert.Equal(t, f.failed(b), true)
+
+		// A failure that lasts is logged again after the interval.
+		time.Sleep(scrapeFailureLogInterval - time.Second)
+		assert.Equal(t, f.failed(a), false)
+		time.Sleep(time.Second)
+		assert.Equal(t, f.failed(a), true)
+		assert.Equal(t, f.failed(a), false)
+
+		// A new failure after a success is logged at once.
+		assert.Equal(t, f.succeeded(a), true)
+		assert.Equal(t, f.succeeded(a), false)
+		assert.Equal(t, f.failed(a), true)
+	})
 }
 
 // targetSpec parameterizes a single httptest.Server backing one ScrapeTarget in the

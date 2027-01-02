@@ -1,0 +1,10 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: telemetry
+issue:
+- 62811
+releaseNotes:
+- |
+  **Improved** the istio-agent logs when metrics merging is enabled and the application cannot be scraped. The error is
+  now logged when the application starts failing and every 5 minutes while that lasts, instead of for every scrape. The
+  other failures are logged at debug level. The metric `istio_agent_scrape_failures_total` still counts every failure.

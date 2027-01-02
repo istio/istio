@@ -172,9 +172,46 @@ type Server struct {
 	// and incremented on AppScrapeErrors. Defaults to defaultMaxAppMetricsBodyBytes;
 	// tests may override via the struct literal.
 	maxAppBodyBytes int
+
+	appScrapeFailures scrapeFailures
 }
 
 const defaultMaxAppMetricsBodyBytes = 10 * 1024 * 1024 // 10 MiB
+
+// scrapeFailureLogInterval is how often a scrape target that keeps failing is logged.
+const scrapeFailureLogInterval = 5 * time.Minute
+
+// scrapeFailures limits the logs about failing scrape targets. An application that is down fails every scrape until
+// it is back. The number of failures is available as a metric, so it is enough to log when a target starts failing,
+// and from time to time while that lasts.
+type scrapeFailures struct {
+	mutex sync.Mutex
+	// lastLogged has an entry for each target that failed its last scrape.
+	lastLogged map[ScrapeTarget]time.Time
+}
+
+// failed records a failed scrape and returns true if it should be logged.
+func (f *scrapeFailures) failed(target ScrapeTarget) bool {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if last, failing := f.lastLogged[target]; failing && time.Since(last) < scrapeFailureLogInterval {
+		return false
+	}
+	if f.lastLogged == nil {
+		f.lastLogged = map[ScrapeTarget]time.Time{}
+	}
+	f.lastLogged[target] = time.Now()
+	return true
+}
+
+// succeeded records a successful scrape and returns true if the previous one failed.
+func (f *scrapeFailures) succeeded(target ScrapeTarget) bool {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	_, failing := f.lastLogged[target]
+	delete(f.lastLogged, target)
+	return failing
+}
 
 func initializeMonitoring() (prometheus.Gatherer, error) {
 	registry := prometheus.NewRegistry()
@@ -693,10 +730,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			appFormat, appBodies, appBodyFormats = s.scrapeMultipleApps(r)
 		} else {
 			var contentType string
-			if application, appCancel, contentType, err = s.scrape(appMetricsURL(s.prometheus.Port, s.prometheus.Path), r.Header); err != nil {
-				log.Errorf("failed scraping application metrics: %v", err)
-				metrics.AppScrapeErrors.Increment()
+			target := ScrapeTarget{Port: s.prometheus.Port, Path: s.prometheus.Path}
+			if application, appCancel, contentType, err = s.scrape(appMetricsURL(target.Port, target.Path), r.Header); err != nil {
+				s.appScrapeFailed(target, log.Errorf, "failed scraping application metrics: %v", err)
 			} else {
+				s.appScrapeSucceeded(target)
 				appFormat = negotiateMetricsFormat(contentType)
 			}
 		}
@@ -1012,12 +1050,10 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 			// Path is %q-quoted to neutralize CWE-117 log injection via newline-containing
 			// annotation values (the path comes from prometheus.istio.io/scrape-targets).
 			failErr := func(format string, args ...any) {
-				log.Errorf("scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
-				metrics.AppScrapeErrors.Increment()
+				s.appScrapeFailed(tgt, log.Errorf, "scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
 			}
 			failWarn := func(format string, args ...any) {
-				log.Warnf("scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
-				metrics.AppScrapeErrors.Increment()
+				s.appScrapeFailed(tgt, log.Warnf, "scrape target %q:%q: "+format, append([]any{tgt.Port, tgt.Path}, args...)...)
 			}
 			body, cancel, contentType, err := s.scrape(appMetricsURL(tgt.Port, tgt.Path), r.Header)
 			if cancel != nil {
@@ -1040,6 +1076,7 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 				failWarn("response exceeds %d bytes; dropping target", s.maxAppBodyBytes)
 				return
 			}
+			s.appScrapeSucceeded(tgt)
 			bodies[idx] = buf.Bytes()
 			contentTypes[idx] = contentType
 		}(i, t)
@@ -1073,6 +1110,22 @@ func (s *Server) scrapeMultipleApps(r *http.Request) (expfmt.Format, [][]byte, [
 		format = FmtText
 	}
 	return format, bodies, bodyFormats
+}
+
+// appScrapeFailed counts a failed scrape of the application. It is logged with logf, or at debug level if the target
+// keeps failing and was logged recently.
+func (s *Server) appScrapeFailed(target ScrapeTarget, logf func(format string, args ...any), format string, args ...any) {
+	metrics.AppScrapeErrors.Increment()
+	if !s.appScrapeFailures.failed(target) {
+		logf = log.Debugf
+	}
+	logf(format, args...)
+}
+
+func (s *Server) appScrapeSucceeded(target ScrapeTarget) {
+	if s.appScrapeFailures.succeeded(target) {
+		log.Infof("scrape target %q:%q: application metrics are available again", target.Port, target.Path)
+	}
 }
 
 func appMetricsURL(port, path string) string {
