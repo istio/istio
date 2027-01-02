@@ -122,3 +122,51 @@ func TestCreateRouteStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateRouteStatusMessageOrderDeterministic(t *testing.T) {
+	group := k8s.Group("gateway.networking.k8s.io")
+	kind := k8s.Kind("Gateway")
+	namespace := k8s.Namespace("istio-system")
+	ref := k8s.ParentReference{
+		Group:     &group,
+		Kind:      &kind,
+		Namespace: &namespace,
+		Name:      "multi-host-gw",
+	}
+	appleMsg := `hostnames matched parent hostname "apple.example", but namespace "banana" is not allowed by the parent`
+	bananaMsg := `hostnames matched parent hostname "banana.example", but namespace "banana" is not allowed by the parent`
+	mkResult := func(message string) RouteParentResult {
+		return RouteParentResult{
+			OriginalReference: ref,
+			DeniedReason:      &ParentError{Reason: ParentErrorNotAllowed, Message: message},
+		}
+	}
+	acceptedMessage := func(t *testing.T, results []RouteParentResult) string {
+		t.Helper()
+		parents := createRouteStatus(results, "banana", 1, nil)
+		if len(parents) != 1 {
+			t.Fatalf("expected one parent status, got %d", len(parents))
+		}
+		for _, cond := range parents[0].Conditions {
+			if cond.Type == string(k8s.RouteConditionAccepted) {
+				return cond.Message
+			}
+		}
+		t.Fatalf("accepted condition not found in %+v", parents[0].Conditions)
+		return ""
+	}
+
+	first := mkResult(bananaMsg)
+	gotOrder1 := acceptedMessage(t, []RouteParentResult{first, mkResult(appleMsg)})
+	gotOrder2 := acceptedMessage(t, []RouteParentResult{mkResult(appleMsg), mkResult(bananaMsg)})
+	want := appleMsg + "; " + bananaMsg
+	if gotOrder1 != want {
+		t.Errorf("message order not deterministic/sorted:\ngot:  %q\nwant: %q", gotOrder1, want)
+	}
+	if gotOrder2 != gotOrder1 {
+		t.Errorf("message differs by evaluation order:\norder1: %q\norder2: %q", gotOrder1, gotOrder2)
+	}
+	if first.DeniedReason.Message != bananaMsg {
+		t.Errorf("input ParentError was mutated: got %q, want %q", first.DeniedReason.Message, bananaMsg)
+	}
+}

@@ -17,6 +17,7 @@ package gateway
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8s "sigs.k8s.io/gateway-api/apis/v1"
@@ -115,6 +116,16 @@ func createRouteStatus(
 
 		toReport := results[0]
 		mostSevereRankSeen := rankParentError(toReport)
+		// Collect the denial messages at the most severe rank so they can be
+		// joined in a deterministic order. The order in which sections are
+		// evaluated is not guaranteed, so joining in evaluation order would
+		// produce a flapping status message (and spurious status writes).
+		var deniedReason *ParentError
+		var messages []string
+		if toReport.DeniedReason != nil {
+			deniedReason = toReport.DeniedReason
+			messages = append(messages, toReport.DeniedReason.Message)
+		}
 
 		for _, result := range results[1:] {
 			resultRank := rankParentError(result)
@@ -122,13 +133,27 @@ func createRouteStatus(
 			if resultRank < mostSevereRankSeen {
 				mostSevereRankSeen = resultRank
 				toReport = result
-			} else if resultRank == mostSevereRankSeen {
-				// join the error messages
-				if toReport.DeniedReason == nil {
-					toReport.DeniedReason = result.DeniedReason
-				} else {
-					toReport.DeniedReason.Message += "; " + result.DeniedReason.Message
+				deniedReason = result.DeniedReason
+				messages = messages[:0]
+				if result.DeniedReason != nil {
+					messages = append(messages, result.DeniedReason.Message)
 				}
+			} else if resultRank == mostSevereRankSeen && result.DeniedReason != nil {
+				if deniedReason == nil {
+					deniedReason = result.DeniedReason
+				}
+				messages = append(messages, result.DeniedReason.Message)
+			}
+		}
+		if deniedReason != nil {
+			if len(messages) > 1 {
+				sort.Strings(messages)
+				// Copy the error so joining does not mutate the caller's ParentError.
+				joined := *deniedReason
+				joined.Message = strings.Join(messages, "; ")
+				toReport.DeniedReason = &joined
+			} else if toReport.DeniedReason == nil {
+				toReport.DeniedReason = deniedReason
 			}
 		}
 
