@@ -1,0 +1,9 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - 63594
+releaseNotes:
+- |
+  **Fixed** an issue where sidecars scoped by a `Sidecar` resource kept the domains of an `ExternalName` Service in
+  their routes after that Service was deleted or pointed at another Service.

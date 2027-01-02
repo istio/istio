@@ -18,17 +18,21 @@ import (
 	"testing"
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	corev1 "k8s.io/api/core/v1"
 
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
 	"istio.io/istio/pilot/test/xds"
+	"istio.io/istio/pilot/test/xdstest"
 	"istio.io/istio/pkg/config"
 	"istio.io/istio/pkg/config/schema/gvk"
 	"istio.io/istio/pkg/config/schema/kind"
+	"istio.io/istio/pkg/kube/kclient/clienttest"
 	"istio.io/istio/pkg/slices"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/util/sets"
 )
 
@@ -160,4 +164,117 @@ func TestDeltaRDS(t *testing.T) {
 		ConfigsUpdated: sets.New(model.ConfigKey{Kind: kind.ServiceEntry, Name: "svc-0", Namespace: "default"}),
 	})
 	ads.ExpectNoResponse()
+}
+
+// TestRDSExternalNameAliasRemoved checks that a sidecar drops the domains of an ExternalName Service from the routes of
+// the Service it pointed to. The Sidecar matches on port, so the ExternalName Service itself is not in its scope.
+func TestRDSExternalNameAliasRemoved(t *testing.T) {
+	const (
+		aliasHost = "alias.default.svc.cluster.local"
+		oldTarget = "outbound|80||old.default.svc.cluster.local"
+		newTarget = "outbound|80||new.default.svc.cluster.local"
+	)
+	services := `apiVersion: v1
+kind: Service
+metadata:
+  name: old
+  namespace: default
+spec:
+  clusterIP: 1.2.3.4
+  ports:
+  - name: http
+    port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: new
+  namespace: default
+spec:
+  clusterIP: 1.2.3.5
+  ports:
+  - name: http
+    port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alias
+  namespace: default
+spec:
+  type: ExternalName
+  externalName: old.default.svc.cluster.local
+`
+	sidecar := `apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: by-port
+  namespace: default
+spec:
+  egress:
+  - port:
+      number: 80
+      protocol: HTTP
+      name: http
+    hosts: [%s]
+`
+	tests := []struct {
+		name   string
+		hosts  string
+		change func(services clienttest.TestClient[*corev1.Service])
+		want   []string
+	}{
+		{
+			name:   "deleted",
+			hosts:  `"*/*"`,
+			change: func(services clienttest.TestClient[*corev1.Service]) { services.Delete("alias", "default") },
+		},
+		{
+			name:  "points elsewhere",
+			hosts: `"*/*"`,
+			change: func(services clienttest.TestClient[*corev1.Service]) {
+				svc := services.Get("alias", "default").DeepCopy()
+				svc.Spec.ExternalName = "new.default.svc.cluster.local"
+				services.Update(svc)
+			},
+			want: []string{newTarget},
+		},
+		{
+			name:  "points to a service the sidecar does not import",
+			hosts: `"*/old.default.svc.cluster.local", "*/alias.default.svc.cluster.local"`,
+			change: func(services clienttest.TestClient[*corev1.Service]) {
+				svc := services.Get("alias", "default").DeepCopy()
+				svc.Spec.ExternalName = "new.default.svc.cluster.local"
+				services.Update(svc)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+				KubernetesObjectString: services,
+				ConfigString:           fmt.Sprintf(sidecar, tt.hosts),
+			})
+			ads := s.ConnectADS().WithType(v3.RouteType)
+			// aliasTargets returns the clusters that requests for the alias are routed to.
+			aliasTargets := func(resp *discovery.DiscoveryResponse) []string {
+				var out []string
+				for _, rc := range xdstest.UnmarshalRouteConfiguration(t, resp.Resources) {
+					for _, vh := range rc.VirtualHosts {
+						if slices.Contains(vh.Domains, aliasHost) {
+							for _, r := range vh.Routes {
+								out = append(out, r.GetRoute().GetCluster())
+							}
+						}
+					}
+				}
+				return out
+			}
+			resp := ads.RequestResponseAck(t, &discovery.DiscoveryRequest{ResourceNames: []string{"80"}})
+			assert.Equal(t, aliasTargets(resp), []string{oldTarget})
+
+			tt.change(clienttest.NewDirectClient[*corev1.Service, corev1.Service, *corev1.ServiceList](t, s.KubeClient()))
+			assert.Equal(t, aliasTargets(ads.ExpectResponse(t)), tt.want)
+		})
+	}
 }
