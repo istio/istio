@@ -131,6 +131,22 @@ func CheckWildcardValues(key string, values []string) error {
 	return nil
 }
 
+// CheckPathValues checks that a path without a path template operator places its wildcard only at
+// the start or end. Any other placement is translated into an exact match on the literal value,
+// which no request path matches. Paths that use a {*} or {**} operator are left to
+// CheckValidPathTemplate, which already rejects a '*' outside those operators.
+func CheckPathValues(key string, paths []string) error {
+	for _, path := range paths {
+		if ContainsPathTemplate(path) {
+			continue
+		}
+		if err := CheckWildcardValues(key, []string{path}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CheckTrustDomainValues checks that trust domain values are valid wildcard values and do not contain '/'.
 func CheckTrustDomainValues(key string, values []string) error {
 	if err := CheckWildcardValues(key, values); err != nil {
@@ -241,12 +257,15 @@ func ValidateAttribute(key string, values []string) error {
 	case isEqual(key, attrRemoteIP):
 		return ValidateIPs(values)
 	case isEqual(key, attrSrcNamespace):
+		// A namespace is expanded into a regex that keeps every wildcard, so any placement matches.
 	case isEqual(key, attrSrcServiceAccount):
 		return CheckServiceAccount(key, values)
 	case isEqual(key, attrSrcPrincipal):
+		return CheckWildcardValues(key, values)
 	case isEqual(key, attrSrcTrustDomain):
 		return CheckWildcardValues(key, values)
 	case isEqual(key, attrRequestPrincipal):
+		return CheckWildcardValues(key, values)
 	case isEqual(key, attrRequestAudiences):
 	case isEqual(key, attrRequestPresenter):
 	case hasPrefix(key, attrRequestClaims):
@@ -258,6 +277,7 @@ func ValidateAttribute(key string, values []string) error {
 	case isEqual(key, attrDestPort):
 		return ValidatePorts(values)
 	case isEqual(key, attrConnSNI):
+		return CheckWildcardValues(key, values)
 	case hasPrefix(key, attrExperimental):
 		return validateMapKey(key)
 	case isEqual(key, attrDestNamespace):

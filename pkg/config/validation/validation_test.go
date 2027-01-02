@@ -6503,6 +6503,120 @@ func TestValidateAuthorizationPolicy(t *testing.T) {
 			valid:   true,
 			Warning: false,
 		},
+		{
+			name: "wildcard in the middle of a host",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{Hosts: []string{"*.example.com*"}}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "wildcard in the middle of a notHost",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{NotHosts: []string{"foo*bar.example.com"}}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "exact, prefix, suffix and presence hosts",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{
+						Hosts:    []string{"example.com", "*.example.com", "example.com:*", "*"},
+						NotHosts: []string{"*.test.example.com"},
+					}}}},
+				},
+			},
+			valid: true,
+		},
+		{
+			name: "wildcard in the middle of a method",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{Methods: []string{"G*T"}}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "wildcard in the middle of a path",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{NotPaths: []string{"/foo/*/bar"}}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "path template operators are not wildcards",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{To: []*security_beta.Rule_To{{Operation: &security_beta.Operation{
+						Paths:    []string{"/foo/{*}/bar/{**}"},
+						NotPaths: []string{"/admin*", "*/metrics", "*"},
+					}}}},
+				},
+			},
+			valid: true,
+		},
+		{
+			name: "wildcard in the middle of a principal",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{
+						Principals: []string{"cluster.local/ns/*/sa/productpage"},
+					}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "wildcard in the middle of a requestPrincipal",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{
+						NotRequestPrincipals: []string{"iss*uer/sub-1"},
+					}}}},
+				},
+			},
+			valid: false,
+		},
+		{
+			name: "issuer and subject wildcards in a requestPrincipal",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{
+						RequestPrincipals: []string{"*/sub-1", "https://example.com/*", "*"},
+					}}}},
+				},
+			},
+			valid: true,
+		},
+		{
+			name: "namespaces keep every wildcard",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{From: []*security_beta.Rule_From{{Source: &security_beta.Source{
+						Namespaces:    []string{"foo*bar*baz"},
+						NotNamespaces: []string{"te*st"},
+					}}}},
+				},
+			},
+			valid: true,
+		},
+		{
+			name: "wildcard in the middle of a condition value",
+			in: &security_beta.AuthorizationPolicy{
+				Rules: []*security_beta.Rule{
+					{When: []*security_beta.Condition{{Key: "connection.sni", Values: []string{"*.example.com*"}}}},
+				},
+			},
+			valid: false,
+		},
 	}
 
 	for _, c := range cases {
