@@ -4,7 +4,7 @@ metadata:
   annotations:
     internal.istio.io/parents: HTTPRoute/name-and-port-agree.default,HTTPRoute/section-name.default
     internal.istio.io/route-semantics: gateway
-  name: default~34000~echo-1.default.svc.domain.suffix
+  name: default~echo-1.default.svc.domain.suffix
   namespace: default
 spec:
   gateways:
@@ -35,7 +35,7 @@ metadata:
   annotations:
     internal.istio.io/parents: GRPCRoute/grpc-section-name.default
     internal.istio.io/route-semantics: gateway
-  name: default~80~echo-2.default.svc.domain.suffix
+  name: default~echo-2.default.svc.domain.suffix
   namespace: default
 spec:
   gateways:

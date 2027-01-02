@@ -134,7 +134,6 @@ func HTTPRouteCollection(
 			routes := gwResult.routes
 			if parent.IsMesh() {
 				routes = meshResult.routes
-				// for mesh routes, build one VS per namespace/port->host
 				routeKey = obj.Namespace
 				ref := types.NamespacedName{
 					Namespace: string(ptr.OrDefault(parent.OriginalReference.Namespace, gatewayv1.Namespace(obj.Namespace))),
@@ -142,7 +141,6 @@ func HTTPRouteCollection(
 				}
 				if meshPort := meshParentPort(ctx, ref, parent); meshPort != nil {
 					routes = augmentPortMatch(routes, *meshPort)
-					routeKey += "/" + strconv.Itoa(int(*meshPort))
 				}
 				if parent.InternalKind == gvk.ServiceEntry {
 					ses := ptr.Flatten(krt.FetchOne(ctx.Krt, ctx.ServiceEntries, krt.FilterKey(ref.String())))
@@ -362,7 +360,6 @@ func GRPCRouteCollection(
 			routes := gwResult.routes
 			if parent.IsMesh() {
 				routes = meshResult.routes
-				// for mesh routes, build one VS per namespace/port->host
 				routeKey = obj.Namespace
 				ref := types.NamespacedName{
 					Namespace: string(ptr.OrDefault(parent.OriginalReference.Namespace, gatewayv1.Namespace(obj.Namespace))),
@@ -370,7 +367,6 @@ func GRPCRouteCollection(
 				}
 				if meshPort := meshParentPort(ctx, ref, parent); meshPort != nil {
 					routes = augmentPortMatch(routes, *meshPort)
-					routeKey += "/" + strconv.Itoa(int(*meshPort))
 				}
 				if parent.InternalKind == gvk.ServiceEntry {
 					ses := ptr.Flatten(krt.FetchOne(ctx.Krt, ctx.ServiceEntries, krt.FilterKey(ref.String())))
