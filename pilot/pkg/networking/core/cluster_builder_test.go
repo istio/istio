@@ -2517,7 +2517,8 @@ spec:
 			}
 			push.AddServiceInstances(svc, map[int][]*model.IstioEndpoint{80: eps})
 			cb := NewClusterBuilder(proxy, &model.PushRequest{Push: push}, model.NewXdsCache())
-			clusters := xdstest.ExtractClusters(cb.buildWaypointInboundVIP(proxy, map[host.Name]*model.Service{svc.Hostname: svc}, push.Mesh))
+			clusters := xdstest.ExtractClusters(cb.buildWaypointInboundVIP(proxy, newWaypointServices([]*model.Service{svc},
+				sets.New(model.NamespacedHostname{Hostname: svc.Hostname, Namespace: svc.Attributes.Namespace})), push.Mesh))
 			for _, proto := range []string{"http", "tcp"} {
 				t.Run(proto, func(t *testing.T) {
 					base := clusters[model.BuildSubsetKey(model.TrafficDirectionInboundVIP, proto, svc.Hostname, 80)]

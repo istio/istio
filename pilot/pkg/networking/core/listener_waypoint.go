@@ -109,6 +109,13 @@ func xfccIncludeClientIdentityEnabled(node *model.Proxy) bool {
 	return strings.EqualFold(node.Metadata.Annotations[xfccClientIdentityAnnotation], "true")
 }
 
+func (lb *ListenerBuilder) boundServices() *waypointServices {
+	if lb.waypointServices == nil {
+		_, lb.waypointServices = findWaypointResources(lb.node, lb.push)
+	}
+	return lb.waypointServices
+}
+
 func (lb *ListenerBuilder) serviceForHostname(name host.Name) *model.Service {
 	return lb.node.SidecarScope.GetService(name)
 }
@@ -203,16 +210,12 @@ func (lb *ListenerBuilder) buildWaypointInbound() []*listener.Listener {
 	// For E/W gateways, we also might need TLS passthrough, so that internal services (eg.
 	// the Kubernetes API Server) can be exposed through the E/W gateways, and AUTO_PASSTHROUGH,
 	// so that the same gateway can serve sidecar (non-ambient) multi-network traffic.
-	var orderedWPS []*model.Service
 	wls, wps := findWaypointResources(lb.node, lb.push)
-	if wps != nil {
-		orderedWPS = wps.orderedServices
-		lb.waypointSvcs = wps.services
-	}
+	lb.waypointServices = wps
 
 	listeners := []*listener.Listener{
 		lb.buildWaypointInboundConnectTerminate(),
-		lb.buildWaypointInternal(wls, orderedWPS),
+		lb.buildWaypointInternal(wls, wps.orderedServices),
 	}
 
 	if features.EnableAmbientMultiNetwork && isAmbientEastWestGateway(lb.node) {
@@ -436,7 +439,14 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 		}
 	}
 
+	wps := lb.boundServices()
 	for _, svc := range svcs {
+		clusterNamespace := wps.clusterNamespace(svc)
+		authorities := svcHostnameMap.Map
+		if !wps.ownsHostname(svc) {
+			// The authority has no namespace, so this service is only reachable by its addresses.
+			authorities = map[string]*matcher.Matcher_OnMatch{}
+		}
 		var waypoint host.Name
 		var ingressUseWaypoint bool
 		if isAmbientEastWestGateway && features.EnableAmbientMultiNetwork {
@@ -456,7 +466,8 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 
 			portString := strconv.Itoa(port.Port)
 			authorityKey := fmt.Sprintf("%s:%d", svc.Hostname, port.Port)
-			tcpClusterName := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", svc.Hostname, port.Port)
+			clusterHostname := model.BuildWaypointHostname(clusterNamespace, svc.Hostname)
+			tcpClusterName := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "tcp", clusterHostname, port.Port)
 
 			cc := inboundChainConfig{
 				clusterName:   tcpClusterName,
@@ -475,7 +486,7 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 			}
 			var tcpChain, httpChain *listener.FilterChain
 			origDst := svc.GetAddressForProxy(lb.node) + ":" + portString
-			httpClusterName := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "http", svc.Hostname, port.Port)
+			httpClusterName := model.BuildSubsetKey(model.TrafficDirectionInboundVIP, "http", clusterHostname, port.Port)
 			var filters []*listener.Filter
 			if len(svcAddresses) > 0 && features.EnableAmbientMultiNetwork && !isAmbientEastWestGateway {
 				filters = []*listener.Filter{getOrigDstSfs(origDst, false)}
@@ -532,10 +543,10 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 
 					requestSourceMatcher := match.ToMatcher(m.BuildMatcher())
 					portMapper.Map[portString] = requestSourceMatcher
-					svcHostnameMap.Map[authorityKey] = requestSourceMatcher
+					authorities[authorityKey] = requestSourceMatcher
 				} else {
 					portMapper.Map[portString] = match.ToChain(tcpChain.Name)
-					svcHostnameMap.Map[authorityKey] = match.ToChain(tcpChain.Name)
+					authorities[authorityKey] = match.ToChain(tcpChain.Name)
 				}
 				// We want to send to all ports regardless of protocol, but we want the filter chains to tcp proxy no matter what
 				// (since we're expecting double-hbone). There's no point in sniffing, so we just send to the TCP chain.
@@ -552,13 +563,13 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 						HTTP: match.ToChain(httpClusterName),
 					}))
 					portMapper.Map[portString] = protocolMatcher
-					svcHostnameMap.Map[authorityKey] = protocolMatcher
+					authorities[authorityKey] = protocolMatcher
 					portProtocols[port.Port] = protocol.Unsupported
 				} else if port.Protocol.IsHTTP() {
 					// Otherwise, just insert HTTP/TCP
 					chains = append(chains, httpChain)
 					portMapper.Map[portString] = match.ToChain(httpChain.Name)
-					svcHostnameMap.Map[authorityKey] = match.ToChain(httpChain.Name)
+					authorities[authorityKey] = match.ToChain(httpChain.Name)
 					// TCP and HTTP on the same port, mark it as requiring sniffing
 					if portProtocols[port.Port] != "" && portProtocols[port.Port] != protocol.HTTP {
 						portProtocols[port.Port] = protocol.Unsupported
@@ -574,7 +585,7 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 					// Note that this could include double hbone
 					chains = append(chains, tcpChain)
 					portMapper.Map[portString] = match.ToChain(tcpChain.Name)
-					svcHostnameMap.Map[authorityKey] = match.ToChain(tcpChain.Name)
+					authorities[authorityKey] = match.ToChain(tcpChain.Name)
 					// TCP and HTTP on the same port, mark it as requiring sniffing
 					if portProtocols[port.Port] != "" && !portProtocols[port.Port].IsTCP() {
 						portProtocols[port.Port] = protocol.Unsupported
@@ -586,7 +597,7 @@ func (lb *ListenerBuilder) buildWaypointInternal(wls []*model.WorkloadInfo, svcs
 
 			// If the service has no addresses, we don't want this waypoint to be able to serve its hostname
 			if len(svcAddresses) == 0 {
-				delete(svcHostnameMap.Map, authorityKey)
+				delete(authorities, authorityKey)
 			}
 		}
 		// Skip the IP-range matcher when there are no addresses; envoy
@@ -1037,7 +1048,7 @@ func (lb *ListenerBuilder) buildWaypointNetworkFilters(svc *model.Service, fcc i
 		if len(routes) == 1 {
 			route := routes[0]
 			service := lb.node.SidecarScope.GetService(host.Name(route.Destination.Host))
-			clusterName := lb.getWaypointDestinationCluster(route.Destination, service, fcc.port.Port)
+			clusterName := lb.getWaypointDestinationCluster(svc, route.Destination, service, fcc.port.Port)
 			tcpProxy.ClusterSpecifier = &tcp.TcpProxy_Cluster{Cluster: clusterName}
 		} else if len(routes) > 1 {
 			clusterSpecifier := &tcp.TcpProxy_WeightedClusters{
@@ -1046,7 +1057,7 @@ func (lb *ListenerBuilder) buildWaypointNetworkFilters(svc *model.Service, fcc i
 			for _, route := range routes {
 				service := lb.node.SidecarScope.GetService(host.Name(route.Destination.Host))
 				if route.Weight > 0 {
-					clusterName := lb.getWaypointDestinationCluster(route.Destination, service, fcc.port.Port)
+					clusterName := lb.getWaypointDestinationCluster(svc, route.Destination, service, fcc.port.Port)
 					clusterSpecifier.WeightedClusters.Clusters = append(clusterSpecifier.WeightedClusters.Clusters, &tcp.TcpProxy_WeightedCluster_ClusterWeight{
 						Name:   clusterName,
 						Weight: uint32(route.Weight),
@@ -1179,7 +1190,7 @@ func buildWaypointInboundHTTPRouteConfig(lb *ListenerBuilder, svc *model.Service
 		if vs.Spec.(*networking.VirtualService).Http == nil {
 			continue
 		}
-		vsRoutes, err := lb.waypointInboundRoute(*vs, cc.port.Port, perRouteAuthz)
+		vsRoutes, err := lb.waypointInboundRoute(svc, *vs, cc.port.Port, perRouteAuthz)
 		if err != nil {
 			log.Debugf("omitting routes for virtual service %v/%v due to error: %v", vs.Namespace, vs.Name, err)
 			continue
@@ -1223,7 +1234,9 @@ func getVirtualServiceForWaypoint(configNamespace string, svc *model.Service, co
 	return matching
 }
 
-func (lb *ListenerBuilder) waypointInboundRoute(virtualService config.Config, listenPort int, perRouteAuthz *authz.PerRouteBuilder) ([]*route.Route, error) {
+func (lb *ListenerBuilder) waypointInboundRoute(
+	svc *model.Service, virtualService config.Config, listenPort int, perRouteAuthz *authz.PerRouteBuilder,
+) ([]*route.Route, error) {
 	vs, ok := virtualService.Spec.(*networking.VirtualService)
 	if !ok { // should never happen
 		return nil, fmt.Errorf("in not a virtual service: %#v", virtualService)
@@ -1250,7 +1263,7 @@ func (lb *ListenerBuilder) waypointInboundRoute(virtualService config.Config, li
 		}
 
 		if len(http.Match) == 0 {
-			if r := lb.translateWaypointRoute(virtualService, http, nil, listenPort); r != nil {
+			if r := lb.translateWaypointRoute(svc, virtualService, http, nil, listenPort); r != nil {
 				istio_route.ApplyPerRouteAuthPolicy(r, origin, authzOpts)
 				out = append(out, r)
 			}
@@ -1265,7 +1278,7 @@ func (lb *ListenerBuilder) waypointInboundRoute(virtualService config.Config, li
 				continue
 			}
 
-			if r := lb.translateWaypointRoute(virtualService, http, match, listenPort); r != nil {
+			if r := lb.translateWaypointRoute(svc, virtualService, http, match, listenPort); r != nil {
 				istio_route.ApplyPerRouteAuthPolicy(r, origin, authzOpts)
 				out = append(out, r)
 				// This is a catch all path. Routes are matched in order, so we will never go beyond this match
@@ -1290,6 +1303,7 @@ func (lb *ListenerBuilder) waypointInboundRoute(virtualService config.Config, li
 var meshGateway = sets.New("mesh")
 
 func (lb *ListenerBuilder) translateWaypointRoute(
+	svc *model.Service,
 	virtualService config.Config,
 	in *networking.HTTPRoute,
 	match *networking.HTTPMatchRequest,
@@ -1301,7 +1315,9 @@ func (lb *ListenerBuilder) translateWaypointRoute(
 		Mesh:                      lb.push.Mesh,
 		Push:                      lb.push,
 		LookupService:             lb.serviceForHostname,
-		LookupDestinationCluster:  lb.getWaypointDestinationCluster,
+		LookupDestinationCluster: func(destination *networking.Destination, service *model.Service, listenerPort int) string {
+			return lb.getWaypointDestinationCluster(svc, destination, service, listenerPort)
+		},
 		LookupHash: func(destination *networking.HTTPRouteDestination) *networking.LoadBalancerSettings_ConsistentHashLB {
 			dr := lb.waypointDestinationRule(host.Name(destination.GetDestination().GetHost()))
 			return istio_route.HashForDestinationRule(dr, destination)
@@ -1323,18 +1339,28 @@ func (lb *ListenerBuilder) translateWaypointRoute(
 // outbound. The direction-to-rule mapping itself is shared with EDS.
 func (lb *ListenerBuilder) waypointDestinationRule(hostname host.Name) *model.ConsolidatedDestRule {
 	dir := model.TrafficDirectionOutbound
-	if _, f := lb.waypointSvcs[hostname]; f {
+	if _, f := lb.boundServices().services[hostname]; f {
 		dir = model.TrafficDirectionInboundVIP
 	}
 	return endpoints.DestinationRuleForCluster(lb.node, dir, hostname)
 }
 
 // getWaypointDestinationCluster generates a cluster name for the route. If the destination is invalid
-// or cannot be found, "UnknownService" is returned.
-func (lb *ListenerBuilder) getWaypointDestinationCluster(destination *networking.Destination, service *model.Service, listenerPort int) string {
+// or cannot be found, "UnknownService" is returned. source is the service the route belongs to.
+func (lb *ListenerBuilder) getWaypointDestinationCluster(
+	source *model.Service, destination *networking.Destination, service *model.Service, listenerPort int,
+) string {
 	if len(destination.GetHost()) == 0 {
 		// only happens when the gateway-api BackendRef is invalid
 		return "UnknownService"
+	}
+	wps := lb.boundServices()
+	sourceNamespace := ""
+	if source != nil {
+		sourceNamespace = source.Attributes.Namespace
+	}
+	if svc := wps.destination(host.Name(destination.Host), sourceNamespace); svc != nil {
+		service = svc
 	}
 	dir, port := model.TrafficDirectionInboundVIP, listenerPort
 
@@ -1351,17 +1377,20 @@ func (lb *ListenerBuilder) getWaypointDestinationCluster(destination *networking
 	}
 
 	subset := portToSubset(service, port, destination)
+	hostname := host.Name(destination.Host)
 	if service != nil {
-		if _, f := lb.waypointSvcs[service.Hostname]; !f {
+		if _, f := wps.services[service.Hostname]; !f {
 			// this waypoint proxy isn't responsible for this service so we use outbound
 			dir, subset = model.TrafficDirectionOutbound, destination.Subset
+		} else {
+			hostname = model.BuildWaypointHostname(wps.clusterNamespace(service), hostname)
 		}
 	}
 
 	return model.BuildSubsetKey(
 		dir,
 		subset,
-		host.Name(destination.Host),
+		hostname,
 		port,
 	)
 }

@@ -159,6 +159,7 @@ func clusterMatch(cluster *cluster.Cluster, cp *model.EnvoyFilterConfigPatchWrap
 	}
 
 	direction, subset, hostname, port := model.ParseSubsetKey(cluster.Name)
+	_, hostname = model.ParseWaypointHostname(hostname)
 
 	hostMatches := []host.Name{hostname}
 	// For inbound clusters, host parsed from subset key will be empty. Use the passed in service name.

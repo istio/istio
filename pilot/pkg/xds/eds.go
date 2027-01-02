@@ -287,6 +287,7 @@ func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,
 	regenerated := 0
 	unknownIdentity := 0
 
+	clusterServices := endpoints.NewClusterServices(proxy, req.Push)
 	for clusterName := range w.ResourceNames {
 		affected := affectedService(proxy, edsUpdatedServices, clusterName)
 		isSelfDiscoveryCluster := clusterName == util.SelfDiscoveryCluster
@@ -300,7 +301,7 @@ func (eds *EdsGenerator) buildEndpoints(proxy *model.Proxy,
 		}
 
 		dir, subsetName, hostname, port := parseClusterName(clusterName, proxy)
-		svc := proxy.SidecarScope.GetService(hostname)
+		svc := clusterServices.Service(dir, hostname)
 
 		if svc == nil && isSelfDiscoveryCluster {
 			// The self-discovery local_cluster represents the proxy's own service, which may be outside
@@ -392,7 +393,8 @@ func affectedService(proxy *model.Proxy, edsUpdatedServices sets.Set[string], cl
 		}
 		return edsUpdatedServices.Contains(proxy.LocalService.Name)
 	}
-	return edsUpdatedServices.Contains(model.ParseSubsetKeyHostname(clusterName))
+	_, hostname := model.ParseWaypointHostname(host.Name(model.ParseSubsetKeyHostname(clusterName)))
+	return edsUpdatedServices.Contains(string(hostname))
 }
 
 // servicesAffectedByDestinationRule returns services matching the current or previous host of a changed rule.

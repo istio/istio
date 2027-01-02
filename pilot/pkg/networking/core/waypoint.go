@@ -15,6 +15,7 @@
 package core
 
 import (
+	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/log"
@@ -49,9 +50,76 @@ const (
 	ConnectUpgradeType = "CONNECT"
 )
 
+// waypointServices holds the services bound to a waypoint. Services in different namespaces can share a hostname.
 type waypointServices struct {
+	// services is used when only the hostname is known: the canonical service if it is bound, else the oldest.
 	services        map[host.Name]*model.Service
 	orderedServices []*model.Service
+	byHostname      map[host.Name][]*model.Service
+	// namespaced are the non-canonical services. Their cluster names include the namespace.
+	namespaced sets.Set[model.NamespacedHostname]
+}
+
+// newWaypointServices keeps every service and uses the canonical service from the ambient index, same as ztunnel,
+// to tell apart the ones that share a hostname.
+func newWaypointServices(services []*model.Service, canonical sets.Set[model.NamespacedHostname]) *waypointServices {
+	w := &waypointServices{
+		services:        make(map[host.Name]*model.Service, len(services)),
+		orderedServices: model.SortServicesByCreationTime(services),
+		byHostname:      make(map[host.Name][]*model.Service, len(services)),
+		namespaced:      sets.New[model.NamespacedHostname](),
+	}
+	for _, svc := range w.orderedServices {
+		key := model.NamespacedHostname{Hostname: svc.Hostname, Namespace: svc.Attributes.Namespace}
+		w.byHostname[svc.Hostname] = append(w.byHostname[svc.Hostname], svc)
+		if canonical.Contains(key) {
+			w.services[svc.Hostname] = svc
+			continue
+		}
+		w.namespaced.Insert(key)
+		if _, f := w.services[svc.Hostname]; !f {
+			w.services[svc.Hostname] = svc
+		}
+	}
+	return w
+}
+
+// newLegacyWaypointServices keeps a single, arbitrary service per hostname.
+func newLegacyWaypointServices(services []*model.Service) *waypointServices {
+	w := &waypointServices{services: make(map[host.Name]*model.Service, len(services))}
+	for _, svc := range services {
+		w.services[svc.Hostname] = svc
+	}
+	w.orderedServices = model.SortServicesByCreationTime(maps.Values(w.services))
+	return w
+}
+
+// clusterNamespace returns the namespace to put in the service's cluster names, or "" for a canonical service.
+func (w *waypointServices) clusterNamespace(svc *model.Service) string {
+	if w.namespaced.Contains(model.NamespacedHostname{Hostname: svc.Hostname, Namespace: svc.Attributes.Namespace}) {
+		return svc.Attributes.Namespace
+	}
+	return ""
+}
+
+func (w *waypointServices) ownsHostname(svc *model.Service) bool {
+	owner, f := w.services[svc.Hostname]
+	return !f || owner.Attributes.Namespace == svc.Attributes.Namespace
+}
+
+// destination returns the bound service a route in the given namespace refers to, preferring the one in the same
+// namespace. It returns nil if the hostname is not bound.
+func (w *waypointServices) destination(hostname host.Name, namespace string) *model.Service {
+	svcs := w.byHostname[hostname]
+	if len(svcs) == 0 {
+		return nil
+	}
+	for _, svc := range svcs {
+		if svc.Attributes.Namespace == namespace {
+			return svc
+		}
+	}
+	return w.services[hostname]
 }
 
 // findWaypointResources returns workloads and services associated with the waypoint proxy
@@ -66,10 +134,10 @@ func findWaypointResources(node *model.Proxy, push *model.PushContext) ([]*model
 	workloads := push.WorkloadsForWaypoint(key)
 	serviceInfos := push.ServicesForWaypoint(key)
 
-	waypointServices := &waypointServices{}
+	services := make([]*model.Service, 0, len(serviceInfos))
+	canonical := sets.New[model.NamespacedHostname]()
 	for _, s := range serviceInfos {
-		hostName := host.Name(s.Service.Hostname)
-		svc, ok := push.ServiceIndex.HostnameAndNamespace[hostName][s.Service.Namespace]
+		svc, ok := push.ServiceIndex.HostnameAndNamespace[host.Name(s.Service.Hostname)][s.Service.Namespace]
 		if !ok {
 			continue
 		}
@@ -78,17 +146,15 @@ func findWaypointResources(node *model.Proxy, push *model.PushContext) ([]*model
 			log.Warnf("DYNAMIC_DNS is supported only for MESH_EXTERNAL services; skipping waypoint service %s/%s", svc.Attributes.Namespace, svc.Hostname)
 			continue
 		}
-		if waypointServices.services == nil {
-			waypointServices.services = map[host.Name]*model.Service{}
+		services = append(services, svc)
+		if s.Service.Canonical {
+			canonical.Insert(model.NamespacedHostname{Hostname: svc.Hostname, Namespace: svc.Attributes.Namespace})
 		}
-		waypointServices.services[hostName] = svc
 	}
-
-	unorderedServices := maps.Values(waypointServices.services)
-	if len(serviceInfos) > 0 {
-		waypointServices.orderedServices = model.SortServicesByCreationTime(unorderedServices)
+	if !features.EnableAmbientWaypointCanonicalServices {
+		return workloads, newLegacyWaypointServices(services)
 	}
-	return workloads, waypointServices
+	return workloads, newWaypointServices(services, canonical)
 }
 
 // filterWaypointOutboundServices is used to determine the set of outbound clusters we need to build for waypoints.

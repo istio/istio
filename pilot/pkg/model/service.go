@@ -1933,6 +1933,25 @@ func BuildSubsetKey(direction TrafficDirection, subsetName string, hostname host
 	return string(direction) + "|" + strconv.Itoa(port) + "|" + subsetName + "|" + string(hostname)
 }
 
+// BuildWaypointHostname generates the hostname part of a waypoint inbound cluster name: [<namespace>/]<hostname>.
+// The namespace is only set for a service that is not the canonical one for its hostname. "/" is not valid in a
+// hostname, so parsing is unambiguous.
+func BuildWaypointHostname(namespace string, hostname host.Name) host.Name {
+	if namespace == "" {
+		return hostname
+	}
+	return host.Name(namespace + "/" + string(hostname))
+}
+
+// ParseWaypointHostname is the inverse of BuildWaypointHostname. Code that tracks clusters by hostname uses it to
+// drop the namespace.
+func ParseWaypointHostname(h host.Name) (namespace string, hostname host.Name) {
+	if i := strings.IndexByte(string(h), '/'); i >= 0 {
+		return string(h[:i]), h[i+1:]
+	}
+	return "", h
+}
+
 // BuildInboundSubsetKey generates a unique string referencing service instances with port.
 func BuildInboundSubsetKey(port int) string {
 	return BuildSubsetKey(TrafficDirectionInbound, "", "", port)
