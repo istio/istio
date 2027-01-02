@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.uber.org/atomic"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/gateway-api/pkg/consts"
 
@@ -461,4 +462,43 @@ func TestClientStripsInternalAnnotations(t *testing.T) {
 	assert.Equal(t, got.Annotations, map[string]string{"keep": "me"})
 	// The informer's cached object must not have been mutated.
 	assert.Equal(t, len(obj.Annotations), len(constants.UserForbiddenInternalAnnotations)+1)
+}
+
+func TestClientHonorsFilterNamespace(t *testing.T) {
+	fake := kube.NewFakeClient()
+	stop := test.NewStop(t)
+	store := NewForSchemas(fake, Option{
+		FiltersByGVK: map[config.GroupVersionKind]kubetypes.Filter{
+			gvk.ConfigMap: {Namespace: "istio-system"},
+		},
+	}, collection.NewSchemasBuilder().MustAdd(collections.ConfigMap).Build())
+	go store.Run(stop)
+	fake.RunAndWait(stop)
+	kube.WaitForCacheSync("test", stop, store.HasSynced)
+
+	for _, ns := range []string{"istio-system", "other"} {
+		_, err := fake.Kube().CoreV1().ConfigMaps(ns).Create(context.Background(), &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "istio-config", Namespace: ns},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	retry.UntilSuccessOrFail(t, func() error {
+		if store.Get(gvk.ConfigMap, "istio-config", "istio-system") == nil {
+			return fmt.Errorf("expected the ConfigMap in the filtered namespace")
+		}
+		return nil
+	}, retry.Timeout(time.Second))
+
+	// Give the informer time to deliver an out of namespace object if the filter was dropped.
+	time.Sleep(200 * time.Millisecond)
+	if got := store.Get(gvk.ConfigMap, "istio-config", "other"); got != nil {
+		t.Fatalf("ConfigMap outside the filtered namespace was visible: %v", got.Meta)
+	}
+	got := store.List(gvk.ConfigMap, metav1.NamespaceAll)
+	if len(got) != 1 || got[0].Namespace != "istio-system" {
+		t.Fatalf("expected only the filtered namespace ConfigMap, got %v", got)
+	}
 }
