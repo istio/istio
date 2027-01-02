@@ -39,6 +39,7 @@ import (
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/env"
 	common_features "istio.io/istio/pkg/features"
+	"istio.io/istio/pkg/file"
 	"istio.io/istio/pkg/kube/labels"
 	"istio.io/istio/pkg/log"
 	"istio.io/istio/pkg/model"
@@ -522,7 +523,7 @@ func getProxyConfigOptions(metadata *model.BootstrapNodeMetadata) ([]option.Inst
 			// Write the token file.
 			lightstepAccessTokenPath := lightstepAccessTokenFile(config.ConfigPath)
 			//nolint: staticcheck  // Lightstep deprecated
-			err := os.WriteFile(lightstepAccessTokenPath, []byte(tracer.Lightstep.AccessToken), 0o666)
+			err := file.AtomicWrite(lightstepAccessTokenPath, []byte(tracer.Lightstep.AccessToken), 0o600)
 			if err != nil {
 				return nil, err
 			}
