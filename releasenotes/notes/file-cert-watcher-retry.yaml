@@ -1,0 +1,6 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+releaseNotes:
+  - |
+    **Fixed** an issue where rotated file-mounted certificates were never picked up by the proxy if the file watch could not be added on the first attempt, for example because the node ran out of inotify watches.

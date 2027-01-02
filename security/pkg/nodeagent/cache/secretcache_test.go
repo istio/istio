@@ -913,6 +913,38 @@ func TestTryAddFileWatcher(t *testing.T) {
 	}
 }
 
+// TestAddFileWatcherRetry verifies that a watch which could not be added at first, because the file was being
+// replaced or the node ran out of inotify watches, is added later so that rotations are still picked up.
+func TestAddFileWatcherRetry(t *testing.T) {
+	fakeCACli, err := mock.NewMockCAClient(time.Hour, false)
+	if err != nil {
+		t.Fatalf("Error creating Mock CA client: %v", err)
+	}
+	u := NewUpdateTracker(t)
+	sc := createCache(t, fakeCACli, u.Callback, security.Options{})
+
+	certPath := filepath.Join(t.TempDir(), "cert-chain.pem")
+	sc.addFileWatcher(certPath, security.WorkloadKeyCertResourceName)
+	if got := sc.certWatcher.WatchList(); len(got) != 0 {
+		t.Fatalf("expected no watches for a missing file, got %v", got)
+	}
+
+	if err := file.AtomicWrite(certPath, testcerts.ServerCert, os.FileMode(0o644)); err != nil {
+		t.Fatal(err)
+	}
+	// The file changed while it was not watched, so it has to be read again once the watch is added.
+	u.Expect(map[string]int{security.WorkloadKeyCertResourceName: 1})
+	if got := sc.certWatcher.WatchList(); len(got) != 1 {
+		t.Fatalf("expected the watch to be added on retry, got %v", got)
+	}
+	u.Reset()
+
+	if err := file.AtomicWrite(certPath, testcerts.RotatedCert, os.FileMode(0o644)); err != nil {
+		t.Fatal(err)
+	}
+	u.Expect(map[string]int{security.WorkloadKeyCertResourceName: 1})
+}
+
 // TestSymlinkSecrets tests generating secrets from symlinked files
 func TestSymlinkSecrets(t *testing.T) {
 	t.Run("symlink to file", func(t *testing.T) {
