@@ -117,9 +117,9 @@ func queryEachShard(all bool, dr *discovery.DiscoveryRequest, istioNamespace str
 		if err != nil {
 			return nil, err
 		}
-		defer fw.Close()
 		xdsOpts.Xds = fw.Address()
 		response, err := GetXdsResponse(dr, istioNamespace, tokenServiceAccount, xdsOpts, dialOpts)
+		fw.Close()
 		if err != nil {
 			return nil, fmt.Errorf("could not get XDS from discovery pod %q: %v", pod.Name, err)
 		}
