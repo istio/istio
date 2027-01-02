@@ -66,6 +66,38 @@ spec:
 apiVersion: "extensions.istio.io/v1alpha1"
 kind: "TrafficExtension"
 metadata:
+  name: "schemeless-registry-port"
+spec:
+  dynamicModule:
+    url: "localhost:5000/filter:v1"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
+  name: "schemeless-ip-registry-port"
+spec:
+  dynamicModule:
+    url: "127.0.0.1:5000/filter:v1"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
+  name: "oci-registry-port"
+spec:
+  dynamicModule:
+    url: "oci://localhost:5000/filter:v1"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
+  name: "wasm-schemeless-registry-port"
+spec:
+  wasm:
+    url: "registry.local:5000/filter:v1"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
   name: "all-fields"
 spec:
   dynamicModule:
@@ -173,6 +205,24 @@ metadata:
 spec:
   dynamicModule:
     url: "ftp://example.com/filter.so"
+_err: "url must have schema"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
+  name: "unparseable-schemeless-url"
+spec:
+  dynamicModule:
+    url: "#%blah$#@"
+_err: "url must have schema"
+---
+apiVersion: "extensions.istio.io/v1alpha1"
+kind: "TrafficExtension"
+metadata:
+  name: "empty-scheme"
+spec:
+  dynamicModule:
+    url: "://example.com/filter.so"
 _err: "url must have schema"
 ---
 apiVersion: "extensions.istio.io/v1alpha1"
