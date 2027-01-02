@@ -72,6 +72,8 @@ var skippedTests = map[string]string{
 	"BackendTLSPolicyGRPCRoute": "TODO",
 	// Backends have sidecars, which turn the connection error into a 503 response, so the gateway does not retry.
 	"HTTPRouteRetryConnectionError": "TODO",
+	// The following tests were added in v1.7.1
+	"HTTPRouteExternalAuthForwardBodyLimit": "TODO",
 }
 
 func TestGatewayConformance(t *testing.T) {
