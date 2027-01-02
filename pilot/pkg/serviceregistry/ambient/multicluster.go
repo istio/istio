@@ -215,10 +215,32 @@ func (a *index) buildGlobalCollections(
 		opts.WithName("GlobalMergedServiceInfosWithCluster")...,
 	)
 
-	GlobalMergedWorkloadServices := krt.MapCollection(
+	GlobalMergedWorkloadServicesRaw := krt.MapCollection(
 		GlobalMergedWorkloadServicesWithCluster,
 		func(obj krt.ObjectWithCluster[model.ServiceInfo]) *model.ServiceInfo {
 			return obj.Object
+		},
+		opts.WithName("GlobalMergedServiceInfosRaw")...,
+	)
+
+	// Re-resolve canonical status globally by hostname: local ServiceEntries and remote
+	// Kubernetes Services in different namespaces do not merge by key, so both can arrive
+	// marked Canonical.
+	GlobalMergedWorkloadServicesByHostname := krt.NewIndex(
+		GlobalMergedWorkloadServicesRaw,
+		"GlobalMergedServiceInfosByHostname",
+		func(s *model.ServiceInfo) []string {
+			return []string{s.Service.Hostname}
+		},
+	)
+
+	GlobalMergedWorkloadServices := krt.NewManyCollection(
+		GlobalMergedWorkloadServicesByHostname.AsCollection(opts.WithName("GlobalMergedServiceInfosByHostname")...),
+		func(ctx krt.HandlerContext, ios krt.IndexObject[string, *model.ServiceInfo]) []*model.ServiceInfo {
+			if len(ios.Objects) == 0 {
+				return nil
+			}
+			return markCanonicalService(ios.Objects)
 		},
 		opts.WithName("GlobalMergedServiceInfos")...,
 	)

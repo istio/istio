@@ -1701,6 +1701,54 @@ func Test_setCanonical(t *testing.T) {
 	if alreadyCanonical != seCopy {
 		t.Fatal("setCanonical must retain an already canonical ServiceInfo")
 	}
+
+	demoted := withCanonical(seCopy, false)
+	assert.Equal(t, seCopy.Service.Canonical, true)
+	assert.Equal(t, demoted.Service.Canonical, false)
+	assert.Equal(t, demoted.AsAddress.Address.GetService().GetCanonical(), false)
+	if demoted == seCopy || demoted.Service == seCopy.Service {
+		t.Fatal("withCanonical(false) must create a new ServiceInfo and Service")
+	}
+	if unchanged := withCanonical(demoted, false); unchanged != demoted {
+		t.Fatal("withCanonical(false) must retain an already non-canonical ServiceInfo")
+	}
+}
+
+func TestMarkCanonicalServiceDemotesDuplicateCanonical(t *testing.T) {
+	const host = "app.genuine.svc.cluster.local"
+	older := time.Unix(100, 0)
+	newer := time.Unix(200, 0)
+
+	makeSI := func(ns string, k kind.Kind, canonical bool, created time.Time) *model.ServiceInfo {
+		return precomputeService(&model.ServiceInfo{
+			Service: &workloadapi.Service{
+				Name:      "app",
+				Namespace: ns,
+				Hostname:  host,
+				Canonical: canonical,
+			},
+			Source:       model.TypedObject{Kind: k},
+			CreationTime: created,
+		})
+	}
+
+	// Both arrive pre-marked Canonical (as happens when merging a local SE with a remote K8s Service).
+	squatter := makeSI("squatter", kind.ServiceEntry, true, older)
+	genuine := makeSI("genuine", kind.Service, true, newer)
+
+	for _, inputs := range [][]*model.ServiceInfo{{squatter, genuine}, {genuine, squatter}} {
+		got := markCanonicalService(inputs)
+		byNS := map[string]*model.ServiceInfo{}
+		for _, s := range got {
+			byNS[s.Service.Namespace] = s
+		}
+		assert.Equal(t, byNS["genuine"].Service.Canonical, true)
+		assert.Equal(t, byNS["genuine"].AsAddress.Address.GetService().GetCanonical(), true)
+		assert.Equal(t, byNS["squatter"].Service.Canonical, false)
+		assert.Equal(t, byNS["squatter"].AsAddress.Address.GetService().GetCanonical(), false)
+		// Input ServiceInfo must not be mutated.
+		assert.Equal(t, squatter.Service.Canonical, true)
+	}
 }
 
 func TestServiceServices(t *testing.T) {

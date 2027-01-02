@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: traffic-management
+issue:
+  - https://github.com/istio/istio/issues/63643
+releaseNotes:
+  - |
+    **Fixed** an issue in ambient multi-network mode where a local `ServiceEntry` and a remote Kubernetes `Service` in different namespaces sharing the same hostname were both marked as canonical.
