@@ -100,3 +100,15 @@ func TestGetMTLSCipherSuites(t *testing.T) {
 		})
 	}
 }
+
+// Mesh mTLS takes its settings from meshMTLS only. meshConfig.tlsDefaults must not change it.
+func TestBuildInboundTLSIgnoresTLSDefaultsSignatureAlgorithms(t *testing.T) {
+	mesh := &meshconfig.MeshConfig{
+		TlsDefaults: &meshconfig.MeshConfig_TLSConfig{SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512"}},
+	}
+	node := &model.Proxy{Metadata: &model.NodeMetadata{}}
+	got := BuildInboundTLS(model.MTLSStrict, node, networking.ListenerProtocolTCP, nil, tls.TlsParameters_TLSv1_2, mesh)
+	if algs := got.CommonTlsContext.GetTlsParams().GetSignatureAlgorithms(); len(algs) != 0 {
+		t.Errorf("expected no signature algorithms on mesh mTLS, got %v", algs)
+	}
+}

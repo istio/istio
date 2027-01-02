@@ -1346,10 +1346,12 @@ func TestValidateMeshConfig(t *testing.T) {
 			},
 		},
 		MeshMTLS: &meshconfig.MeshConfig_TLSConfig{
-			EcdhCurves: []string{"P-256"},
+			EcdhCurves:          []string{"P-256"},
+			SignatureAlgorithms: []string{"ecdsa_secp256r1_sha256"},
 		},
 		TlsDefaults: &meshconfig.MeshConfig_TLSConfig{
-			EcdhCurves: []string{"P-256", "P-256", "invalid"},
+			EcdhCurves:          []string{"P-256", "P-256", "invalid"},
+			SignatureAlgorithms: []string{"ed25519", "ed25519", "invalid"},
 		},
 		DefaultInboundHttpRetryPolicy: &networking.HTTPRetry{
 			Attempts:      2,
@@ -1377,6 +1379,7 @@ func TestValidateMeshConfig(t *testing.T) {
 			"trustDomainAliases[1]",
 			"trustDomainAliases[2]",
 			"mesh TLS does not support ECDH curves configuration",
+			"mesh TLS does not support signature algorithms configuration",
 			"invalid default inbound http retry policy: \"not-a-policy\" is not a valid retryOn policy",
 		}
 		switch err := err.(type) {
@@ -1401,6 +1404,8 @@ func TestValidateMeshConfig(t *testing.T) {
 		wantWarnings := []string{
 			"detected unrecognized ECDH curves",
 			"detected duplicate ECDH curves",
+			"detected unrecognized signature algorithms",
+			"detected duplicate signature algorithms",
 			"perTryTimeout is ignored by the default inbound http retry policy",
 		}
 		switch warn := warning.(type) {

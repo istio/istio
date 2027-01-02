@@ -652,3 +652,37 @@ func TestFilterALPNProtocols(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterSignatureAlgorithms(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       []string
+		expected []string
+	}{
+		{
+			name:     "empty",
+			in:       nil,
+			expected: nil,
+		},
+		{
+			name:     "valid, order is kept",
+			in:       []string{"mldsa65", "ecdsa_secp521r1_sha512", "ecdsa_secp256r1_sha256"},
+			expected: []string{"mldsa65", "ecdsa_secp521r1_sha512", "ecdsa_secp256r1_sha256"},
+		},
+		{
+			name:     "invalid and duplicates are dropped",
+			in:       []string{"ecdsa_secp256r1_sha256", "bogus", "ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256"},
+			expected: []string{"ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256"},
+		},
+		{
+			name:     "all invalid",
+			in:       []string{"bogus", "ECDSA+SHA256"},
+			expected: []string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, security.FilterSignatureAlgorithms(tc.in), tc.expected)
+		})
+	}
+}

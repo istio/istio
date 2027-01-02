@@ -1078,6 +1078,33 @@ func TestValidateTlsOptions(t *testing.T) {
 			"", "ECDHE-ECDSA-AES128-SHA",
 		},
 		{
+			"valid signature algorithms",
+			&networking.ServerTLSSettings{
+				Mode:                networking.ServerTLSSettings_SIMPLE,
+				CredentialName:      "sds-name",
+				SignatureAlgorithms: []string{"ecdsa_secp521r1_sha512", "ecdsa_secp256r1_sha256"},
+			},
+			"", "",
+		},
+		{
+			"invalid signature algorithms",
+			&networking.ServerTLSSettings{
+				Mode:                networking.ServerTLSSettings_SIMPLE,
+				CredentialName:      "sds-name",
+				SignatureAlgorithms: []string{"ecdsa_secp256r1_sha256", "not-an-algorithm"},
+			},
+			"", "ignoring invalid signature algorithms: [not-an-algorithm]",
+		},
+		{
+			"duplicate signature algorithms",
+			&networking.ServerTLSSettings{
+				Mode:                networking.ServerTLSSettings_SIMPLE,
+				CredentialName:      "sds-name",
+				SignatureAlgorithms: []string{"ed25519", "ed25519"},
+			},
+			"", "ignoring duplicate signature algorithms: [ed25519]",
+		},
+		{
 			"invalid cipher suites with invalid config",
 			&networking.ServerTLSSettings{
 				Mode:         networking.ServerTLSSettings_SIMPLE,
