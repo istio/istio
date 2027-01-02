@@ -423,7 +423,15 @@ func NewFakeClient(objects ...runtime.Object) CLIClient {
 		return func(action clienttesting.Action) (handled bool, ret watch.Interface, err error) {
 			gvr := action.GetResource()
 			ns := action.GetNamespace()
-			watch, err := tracker.Watch(gvr, ns)
+			var opts []metav1.ListOptions
+			// Informers watch from the ResourceVersion returned by their List. Passing it to the tracker makes it
+			// replay any objects added or modified between the List and the Watch, which would otherwise be lost.
+			if wa, ok := action.(clienttesting.WatchAction); ok {
+				if rv := wa.GetWatchRestrictions().ResourceVersion; rv != "" {
+					opts = append(opts, metav1.ListOptions{ResourceVersion: rv})
+				}
+			}
+			watch, err := tracker.Watch(gvr, ns, opts...)
 			if err != nil {
 				return false, nil, err
 			}

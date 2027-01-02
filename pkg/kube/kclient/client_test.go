@@ -150,25 +150,13 @@ func TestSwappingClient(t *testing.T) {
 
 		// Now we add the CRD
 		clienttest.MakeCRD(t, c, gvr.WasmPlugin)
-		// This is pretty bad, but purely works around https://github.com/kubernetes/kubernetes/issues/95372
-		// which impacts only the fake client.
-		// Basically if the Create happens between the List and Watch it is lost. But we don't know when
-		// this occurs, so we just retry
-		cl := kclient.NewWriteClient[*istioclient.WasmPlugin](c)
-		retry.UntilSuccessOrFail(t, func() error {
-			cl.Create(&istioclient.WasmPlugin{
-				ObjectMeta: metav1.ObjectMeta{Name: "name", Namespace: "default"},
-			})
-			for attempt := 0; attempt < 10; attempt++ {
-				l := wasm.List("", klabels.Everything())
-				if len(l) == 1 {
-					return nil
-				}
-				time.Sleep(time.Millisecond * 2)
-			}
-			cl.Delete("name", "default")
-			return fmt.Errorf("expected one item in list")
+		wt := clienttest.NewWriter[*istioclient.WasmPlugin](t, c)
+		wt.Create(&istioclient.WasmPlugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "name", Namespace: "default"},
 		})
+		assert.EventuallyEqual(t, func() int {
+			return len(wasm.List("", klabels.Everything()))
+		}, 1)
 		tracker.WaitOrdered("add/name")
 	})
 	t.Run("watcher not run ready", func(t *testing.T) {
