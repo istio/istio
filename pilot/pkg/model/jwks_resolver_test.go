@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -961,6 +962,13 @@ func TestJwksBlockedIP(t *testing.T) {
 		{"aws imds v6", "fd00:ec2::254", true},
 		{"loopback blocked by default", "127.0.0.1", true},
 		{"loopback v6 blocked by default", "::1", true},
+		{"unspecified v4", "0.0.0.0", true},
+		{"unspecified v6", "::", true},
+		{"unspecified v4-mapped", "::ffff:0.0.0.0", true},
+		{"0.0.0.0/8", "0.1.2.3", true},
+		{"0.0.0.0/8 v4-mapped", "::ffff:0.1.2.3", true},
+		{"0.0.0.0/8 upper edge", "0.255.255.255", true},
+		{"1.0.0.1 allowed", "1.0.0.1", false},
 		{"private allowed by default", "10.0.0.1", false},
 		{"public allowed", "8.8.8.8", false},
 	}
@@ -986,6 +994,54 @@ func TestJwksBlockedIP(t *testing.T) {
 		pkgtest.SetForTest(t, &features.BlockLoopbackInJWKSURIs, false)
 		if err := jwksBlockedIP(net.ParseIP("127.0.0.1")); err != nil {
 			t.Errorf("jwksBlockedIP(127.0.0.1) with BLOCK_LOOPBACK_IN_JWKS_URIS=false: %v", err)
+		}
+		for _, a := range []string{"0.0.0.0", "::", "::ffff:0.0.0.0", "0.1.2.3"} {
+			if err := jwksBlockedIP(net.ParseIP(a)); err != nil {
+				t.Errorf("jwksBlockedIP(%s) with BLOCK_LOOPBACK_IN_JWKS_URIS=false: %v", a, err)
+			}
+		}
+	})
+}
+
+func TestJwksFetchUnspecifiedHostBlocked(t *testing.T) {
+	var hits atomic.Int32
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `{"keys":[]}`)
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+
+	r := NewJwksResolver(JwtPubKeyEvictionDuration, JwtPubKeyRefreshInterval, JwtPubKeyRefreshIntervalOnFailure, testRetryInterval)
+	defer r.Close()
+	r.httpClient.Transport.(*http.Transport).Proxy = nil
+
+	t.Run("blocked", func(t *testing.T) {
+		pkgtest.SetForTest(t, &features.BlockLoopbackInJWKSURIs, true)
+		_, err := r.getRemoteContentWithRetry(fmt.Sprintf("http://0.0.0.0:%d/", port), 0, testRequestTimeout)
+		if err == nil || !strings.Contains(err.Error(), "connection blocked") {
+			t.Fatalf("expected connection blocked error, got %v", err)
+		}
+		if got := hits.Load(); got != 0 {
+			t.Fatalf("server was reached %d times", got)
+		}
+	})
+
+	t.Run("allowed when block disabled", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("connecting to 0.0.0.0 reaches loopback only on linux")
+		}
+		pkgtest.SetForTest(t, &features.BlockLoopbackInJWKSURIs, false)
+		if _, err := r.getRemoteContentWithRetry(fmt.Sprintf("http://0.0.0.0:%d/", port), 0, testRequestTimeout); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("expected 1 hit, got %d", got)
 		}
 	})
 }

@@ -397,11 +397,11 @@ var (
 	DisableTrackRemainingMetrics = env.Register("DISABLE_TRACK_REMAINING_CB_METRICS", true,
 		"If disabled, the remaining metrics for circuit breakers will not be tracked.").Get()
 
-	// BlockLoopbackInJWKSURIs blocks jwksUri hosts that resolve to loopback. istiod fetches JWKS
-	// server-side, so a loopback jwksUri reaches endpoints that trust localhost callers, such as
+	// BlockLoopbackInJWKSURIs blocks jwksUri hosts that resolve to loopback or unspecified
+	// addresses. istiod fetches JWKS server-side, so a loopback jwksUri reaches endpoints that trust localhost callers, such as
 	// istiod's own debug endpoints on the monitoring port.
 	BlockLoopbackInJWKSURIs = env.Register("BLOCK_LOOPBACK_IN_JWKS_URIS", true,
-		"If true, jwksUri hosts that resolve to a loopback address are blocked.").Get()
+		"If true, jwksUri hosts that resolve to a loopback or unspecified address (including 0.0.0.0/8) are blocked.").Get()
 
 	BlockedCIDRsInJWKURIs = func() []*net.IPNet {
 		v := env.Register(

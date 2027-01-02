@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: bug-fix
+area: security
+releaseNotes:
+  - |
+    **Fixed** istiod fetching `RequestAuthentication` `jwksUri` targets that resolve to an unspecified
+    address (`0.0.0.0`, `::`) or to the `0.0.0.0/8` range. These are now blocked at the dial level
+    together with loopback addresses, and are allowed again by setting `BLOCK_LOOPBACK_IN_JWKS_URIS=false`.

@@ -637,18 +637,20 @@ var blockedCIDRDialContext = security.BlockedIPDialContext(&net.Dialer{}, jwksBl
 
 // jwksBlockedIP blocks link-local addresses (which include cloud instance metadata endpoints such
 // as 169.254.169.254), well-known cloud metadata addresses outside the link-local range, and
-// loopback addresses, none of which has a legitimate use as a JWKS host: istiod fetches JWKS
-// server-side, so a loopback jwksUri reaches endpoints that trust localhost callers, such as
-// istiod's own debug endpoints on the monitoring port. Operator-configured ranges from
+// loopback and unspecified addresses (0.0.0.0, ::, and the 0.0.0.0/8 range), none of which has a
+// legitimate use as a JWKS host: istiod fetches JWKS server-side, so a loopback jwksUri reaches
+// endpoints that trust localhost callers, such as istiod's own debug endpoints on the monitoring
+// port. Operator-configured ranges from
 // BlockedCIDRsInJWKURIs are additive. Private (RFC1918/ULA) ranges are not blocked by default since
 // in-cluster OIDC providers (e.g. Keycloak) legitimately live in private space; operators can add
-// them via BLOCKED_CIDRS_IN_JWKS_URIS, or re-allow loopback with BLOCK_LOOPBACK_IN_JWKS_URIS=false.
+// them via BLOCKED_CIDRS_IN_JWKS_URIS, or re-allow loopback and unspecified addresses with
+// BLOCK_LOOPBACK_IN_JWKS_URIS=false.
 func jwksBlockedIP(ip net.IP) error {
 	if security.IsLinkLocal(ip) {
 		return fmt.Errorf("connection blocked: resolved IP %s is link-local", ip.String())
 	}
-	if features.BlockLoopbackInJWKSURIs && ip.IsLoopback() {
-		return fmt.Errorf("connection blocked: resolved IP %s is a loopback address", ip.String())
+	if features.BlockLoopbackInJWKSURIs && (ip.IsLoopback() || ip.IsUnspecified() || isZeroNet(ip)) {
+		return fmt.Errorf("connection blocked: resolved IP %s is a loopback, unspecified or 0.0.0.0/8 address", ip.String())
 	}
 	if security.IsKnownCloudMetadataAddress(ip) {
 		return fmt.Errorf("connection blocked: resolved IP %s is a known cloud metadata address", ip.String())
@@ -745,4 +747,10 @@ func compareJWKSResponse(oldKeyString string, newKeyString string) (bool, error)
 	// If we aren't able to compare using keys, we should return true
 	// since we already checked exact equality of the responses
 	return true, nil
+}
+
+// isZeroNet reports whether ip is in 0.0.0.0/8, in either its 4-byte or v4-mapped 16-byte form.
+func isZeroNet(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && v4[0] == 0
 }
