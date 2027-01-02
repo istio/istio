@@ -464,6 +464,9 @@ func logCmd(ctx cli.Context) *cobra.Command {
 						logParts := strings.Split(ol, "::") // account for any specified namespace
 						loggerAndLevelOnly := logParts[len(logParts)-1]
 						loggerLevel := regexp.MustCompile(`[:=]`).Split(loggerAndLevelOnly, 2)
+						if len(loggerLevel) < 2 {
+							return fmt.Errorf("unrecognized logging level: %v", ol)
+						}
 						// TODO validate ztunnel logger name when available: https://github.com/istio/ztunnel/issues/426
 						if _, ok := stringToLevel[loggerLevel[1]]; !ok {
 							return fmt.Errorf("unrecognized logging level: %v", loggerLevel[1])

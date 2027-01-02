@@ -59,6 +59,12 @@ func TestProxyConfig(t *testing.T) {
 			expectedString:   "unrecognized logging level: pool:debug",
 			wantException:    true,
 		},
+		{ // logging level missing after the logger name
+			execClientConfig: loggingConfig,
+			args:             strings.Split("log ztunnel-9v7nw --level ztunnel::debug", " "),
+			expectedString:   "unrecognized logging level: ztunnel::debug",
+			wantException:    true,
+		},
 		{ // logger name valid and logging level valid
 			execClientConfig: loggingConfig,
 			args:             strings.Split("log ztunnel-9v7nw --level ztunnel::pool:debug", " "),
