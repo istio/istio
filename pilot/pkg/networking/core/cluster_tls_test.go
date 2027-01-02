@@ -1552,7 +1552,9 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 			},
 		},
 		{
-			name: "tls mode MUTUAL, credentialName is set with proxy type Sidecar",
+			// A sidecar without a workload selector does not get the Secret. MUTUAL has no
+			// client certificate to fall back to, so it must fail closed instead of sending plaintext.
+			name: "tls mode MUTUAL, credentialName is set with proxy type Sidecar fails closed",
 			opts: &buildClusterOpts{
 				mutable: newTestCluster(),
 			},
@@ -1561,22 +1563,57 @@ func TestBuildUpstreamClusterTLSContext(t *testing.T) {
 				CredentialName: "fake-cred",
 			},
 			result: expectedResult{
-				nil,
-				nil,
+				tlsContext: &tls.UpstreamTlsContext{
+					CommonTlsContext: &tls.CommonTlsContext{
+						TlsParams: &tls.TlsParameters{
+							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
+							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
+						},
+						TlsCertificateSdsSecretConfigs: []*tls.SdsSecretConfig{
+							{
+								Name:      credentials.InvalidSecretTypeURI,
+								SdsConfig: invalidSdsNoWaitConfig,
+							},
+						},
+						ValidationContextType: &tls.CommonTlsContext_CombinedValidationContext{
+							CombinedValidationContext: &tls.CommonTlsContext_CombinedCertificateValidationContext{
+								DefaultValidationContext: &tls.CertificateValidationContext{},
+								ValidationContextSdsSecretConfig: &tls.SdsSecretConfig{
+									Name:      credentials.InvalidSecretTypeURI,
+									SdsConfig: invalidSdsNoWaitConfig,
+								},
+							},
+						},
+					},
+				},
+				err: nil,
 			},
 		},
 		{
-			name: "tls mode SIMPLE, credentialName is set with proxy type Sidecar",
+			// A sidecar without a workload selector does not get the Secret. SIMPLE keeps TLS,
+			// SNI and SAN checks, and validates the server against the system CA.
+			name: "tls mode SIMPLE, credentialName is set with proxy type Sidecar uses system CA",
 			opts: &buildClusterOpts{
 				mutable: newTestCluster(),
 			},
 			tls: &networking.ClientTLSSettings{
-				Mode:           networking.ClientTLSSettings_SIMPLE,
-				CredentialName: "fake-cred",
+				Mode:            networking.ClientTLSSettings_SIMPLE,
+				CredentialName:  "fake-cred",
+				SubjectAltNames: []string{"SAN"},
+				Sni:             "some-sni.com",
 			},
 			result: expectedResult{
-				nil,
-				nil,
+				tlsContext: &tls.UpstreamTlsContext{
+					CommonTlsContext: &tls.CommonTlsContext{
+						TlsParams: &tls.TlsParameters{
+							TlsMaximumProtocolVersion: tls.TlsParameters_TLSv1_3,
+							TlsMinimumProtocolVersion: tls.TlsParameters_TLSv1_2,
+						},
+						ValidationContextType: systemRoot,
+					},
+					Sni: "some-sni.com",
+				},
+				err: nil,
 			},
 		},
 		{
@@ -2328,6 +2365,57 @@ func TestBuildAutoMtlsSettings(t *testing.T) {
 			}
 			if gotCtxType != tt.wantCtxType {
 				t.Errorf("cluster TLS context type does not match expected result want %#v, got %#v", tt.wantCtxType, gotCtxType)
+			}
+		})
+	}
+}
+
+func TestSidecarIgnoredCredentialName(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    networking.ClientTLSSettings_TLSmode
+		enabled bool
+		wantTLS bool
+	}{
+		{name: "SIMPLE enabled", mode: networking.ClientTLSSettings_SIMPLE, enabled: true, wantTLS: true},
+		{name: "MUTUAL enabled", mode: networking.ClientTLSSettings_MUTUAL, enabled: true, wantTLS: true},
+		{name: "SIMPLE disabled", mode: networking.ClientTLSSettings_SIMPLE, enabled: false, wantTLS: false},
+		{name: "MUTUAL disabled", mode: networking.ClientTLSSettings_MUTUAL, enabled: false, wantTLS: false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableSidecarTLSForIgnoredCredentialName, tt.enabled)
+			policy := &networking.ClientTLSSettings{Mode: tt.mode, CredentialName: "fake-cred"}
+			orig := policy.DeepCopy()
+			opts := &buildClusterOpts{mutable: newTestCluster()}
+			cb := NewClusterBuilder(newSidecarProxy(), &model.PushRequest{Push: &model.PushContext{Mesh: &meshconfig.MeshConfig{}}}, model.DisabledCache{})
+
+			cb.applyUpstreamTLSSettings(opts, policy, userSupplied)
+
+			ts := opts.mutable.cluster.GetTransportSocket()
+			assert.Equal(t, ts != nil, tt.wantTLS)
+			assert.Equal(t, policy, orig)
+			if !tt.wantTLS {
+				return
+			}
+			ctx := &tls.UpstreamTlsContext{}
+			if err := ts.GetTypedConfig().UnmarshalTo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			ca := ctx.GetCommonTlsContext().GetCombinedValidationContext().GetValidationContextSdsSecretConfig()
+			if tt.mode == networking.ClientTLSSettings_SIMPLE {
+				assert.Equal(t, ca.GetName(), "file-root:system")
+				assert.Equal(t, len(ctx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()), 0)
+				return
+			}
+			// MUTUAL fails closed, and must not hold sidecar startup on a secret istiod never serves.
+			certs := ctx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()
+			assert.Equal(t, len(certs), 1)
+			for _, sds := range []*tls.SdsSecretConfig{certs[0], ca} {
+				assert.Equal(t, sds.GetName(), credentials.InvalidSecretTypeURI)
+				if sds.GetSdsConfig().GetInitialFetchTimeout().AsDuration() <= 0 {
+					t.Fatalf("%s: initial fetch timeout must be above zero, got %v", sds.GetName(), sds.GetSdsConfig().GetInitialFetchTimeout())
+				}
 			}
 		})
 	}

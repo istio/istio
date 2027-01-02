@@ -17,12 +17,14 @@ package core
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	dfpcluster "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	http "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -114,8 +116,7 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 	if tls == nil {
 		return nil, nil
 	}
-	// Hack to avoid egress sds cluster config generation for sidecar when
-	// CredentialName is set in DestinationRule without a workloadSelector.
+	// Sidecars ignore a Secret CredentialName when the DestinationRule has no workloadSelector.
 	// We do not want to support CredentialName setting in non workloadSelector based DestinationRules, because
 	// that would result in the CredentialName being supplied to all the sidecars which the DestinationRule is scoped to,
 	// resulting in delayed startup of sidecars who do not have access to the credentials.
@@ -129,13 +130,32 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 	privilegedCredentialLookup := tls.CredentialName != "" &&
 		!strings.HasPrefix(tls.CredentialName, credentials.KubernetesConfigMapTypeURI) &&
 		tls.CredentialName != credentials.InvalidSecretTypeURI
+	failClosedWithoutWait := false
 	if cb.sidecarProxy() && !opts.isDrWithSelector {
-		// We ignore the CaCertCredentialName for sidecar when the DestinationRule
-		// does not have a selector.
+		// The sidecar does not get the Secret, but it must not drop TLS either. SIMPLE keeps TLS
+		// and validates against the system CA. MUTUAL has no client certificate to fall back to,
+		// so point it at the unservable invalid:// resource and let the connection fail closed.
+		// Clearing CredentialName for MUTUAL is not enough: the file certificate fallback then
+		// errors and the cluster is built without a transport socket. skipInvalidSdsWait keeps
+		// the invalid:// references from holding sidecar startup.
 		if privilegedCredentialLookup &&
 			(tls.Mode == networking.ClientTLSSettings_SIMPLE || tls.Mode == networking.ClientTLSSettings_MUTUAL) {
-			return nil, nil
+			if !features.EnableSidecarTLSForIgnoredCredentialName {
+				// Old behavior: no transport socket.
+				return nil, nil
+			}
+			log.Debugf("No DestinationRule workload selector present for cluster %v, ignoring credentialName "+
+				"%q at sidecar", opts.mutable.cluster.Name, tls.CredentialName)
+			tls = tls.DeepCopy()
+			if tls.Mode == networking.ClientTLSSettings_SIMPLE {
+				tls.CredentialName = ""
+			} else {
+				tls.CredentialName = credentials.InvalidSecretTypeURI
+				failClosedWithoutWait = true
+			}
 		}
+		// We ignore the CaCertCredentialName for sidecar when the DestinationRule
+		// does not have a selector.
 		if tls.CaCertCredentialName != "" {
 			log.Debugf("No DestinationRule workload selector present for cluster %v, ignoring caCertCredentialName "+
 				"and falling back to caCertificates file path.", opts.mutable.cluster.Name)
@@ -228,8 +248,36 @@ func (cb *ClusterBuilder) buildUpstreamClusterTLSContext(opts *buildClusterOpts,
 	// Compliance for Envoy TLS upstreams.
 	if tlsContext != nil {
 		sec_model.EnforceCompliance(tlsContext.CommonTlsContext)
+		if failClosedWithoutWait {
+			skipInvalidSdsWait(tlsContext.CommonTlsContext)
+		}
 	}
 	return tlsContext, nil
+}
+
+// invalidSdsNoWaitConfig is the SDS source for the invalid:// references of a sidecar MUTUAL
+// cluster whose credentialName is ignored. istiod never serves invalid://, so with the default
+// initial fetch timeout every sidecar that sees the cluster would wait 15s for it while warming,
+// even if it never sends traffic there. With a short timeout the cluster warms at once, has no
+// secret, and Envoy closes every connection to it.
+var invalidSdsNoWaitConfig = &core.ConfigSource{
+	ConfigSourceSpecifier: &core.ConfigSource_Ads{
+		Ads: &core.AggregatedConfigSource{},
+	},
+	// Must stay above zero: Envoy reads it in whole milliseconds, and zero means wait forever.
+	InitialFetchTimeout: durationpb.New(time.Millisecond),
+	ResourceApiVersion:  core.ApiVersion_V3,
+}
+
+func skipInvalidSdsWait(ctx *tlsv3.CommonTlsContext) {
+	for _, s := range ctx.GetTlsCertificateSdsSecretConfigs() {
+		if s.GetName() == credentials.InvalidSecretTypeURI {
+			s.SdsConfig = invalidSdsNoWaitConfig
+		}
+	}
+	if v := ctx.GetCombinedValidationContext().GetValidationContextSdsSecretConfig(); v.GetName() == credentials.InvalidSecretTypeURI {
+		v.SdsConfig = invalidSdsNoWaitConfig
+	}
 }
 
 // serviceDerivedSANs reports whether the cluster's SANs come from the service rather than from

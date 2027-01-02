@@ -81,11 +81,11 @@ var (
 	NoMatchingWorkloadsFound = diag.NewMessageType(diag.Warning, "IST0127", "No matching workloads for this resource with the following labels: %s")
 
 	// NoServerCertificateVerificationDestinationLevel defines a diag.MessageType for message "NoServerCertificateVerificationDestinationLevel".
-	// Description: No caCertificates are set in DestinationRule, this results in no verification of presented server certificate.
+	// Description: No caCertificates are set in DestinationRule. Unless credentialName or caCertCredentialName supplies the CA, or insecureSkipVerify is set, the presented server certificate is verified against the system CA. Without a workloadSelector, sidecars ignore caCertCredentialName and a Secret credentialName: SIMPLE then uses the system CA, and MUTUAL with a Secret credentialName fails.
 	NoServerCertificateVerificationDestinationLevel = diag.NewMessageType(diag.Warning, "IST0128", "DestinationRule %s in namespace %s has TLS mode set to %s but no caCertificates are set to validate server identity for host: %s")
 
 	// NoServerCertificateVerificationPortLevel defines a diag.MessageType for message "NoServerCertificateVerificationPortLevel".
-	// Description: No caCertificates are set in DestinationRule, this results in no verification of presented server certificate for traffic to a given port.
+	// Description: No caCertificates are set in DestinationRule for traffic to a given port. Unless credentialName or caCertCredentialName supplies the CA, or insecureSkipVerify is set, the presented server certificate is verified against the system CA. Without a workloadSelector, sidecars ignore caCertCredentialName and a Secret credentialName: SIMPLE then uses the system CA, and MUTUAL with a Secret credentialName fails.
 	NoServerCertificateVerificationPortLevel = diag.NewMessageType(diag.Warning, "IST0129", "DestinationRule %s in namespace %s has TLS mode set to %s but no caCertificates are set to validate server identity for host: %s at port %s")
 
 	// VirtualServiceUnreachableRule defines a diag.MessageType for message "VirtualServiceUnreachableRule".

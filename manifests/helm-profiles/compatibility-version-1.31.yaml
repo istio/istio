@@ -1,0 +1,4 @@
+pilot:
+  env:
+    # 1.33 behavioral changes
+    PILOT_ENABLE_SIDECAR_TLS_FOR_IGNORED_CREDENTIAL_NAME: "false"
