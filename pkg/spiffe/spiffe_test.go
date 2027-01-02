@@ -206,6 +206,14 @@ func TestRetrieveSpiffeBundleRootCerts(t *testing.T) {
 		wantNumCerts int
 	}{
 		{
+			name:         "Success with uppercase HTTPS scheme",
+			in:           map[string]string{"foo": "HTTPS://" + s1.Listener.Addr().String()},
+			extraCerts:   serverCerts,
+			statusCode:   http.StatusOK,
+			body:         validSpiffeX509Bundle,
+			wantNumCerts: 1,
+		},
+		{
 			name:         "Success with one trust domain",
 			in:           input1,
 			extraCerts:   serverCerts,

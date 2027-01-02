@@ -175,7 +175,7 @@ func RetrieveSpiffeBundleRootCerts(config map[string]string, caCertPool *x509.Ce
 
 	ret := map[string][]*x509.Certificate{}
 	for trustDomain, endpoint := range config {
-		if !strings.HasPrefix(endpoint, "https://") {
+		if len(endpoint) < len("https://") || !strings.EqualFold(endpoint[:len("https://")], "https://") {
 			endpoint = "https://" + endpoint
 		}
 		u, err := url.Parse(endpoint)
