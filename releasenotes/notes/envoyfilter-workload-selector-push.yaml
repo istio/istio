@@ -1,0 +1,8 @@
+apiVersion: release-notes/v2
+kind: feature
+area: networking
+releaseNotes:
+  - |
+    **Improved** proxy push filtering for `EnvoyFilter` changes. Istiod no longer pushes to a sidecar or gateway when an
+    `EnvoyFilter` in the root namespace or the proxy's namespace has a `workloadSelector` that does not select the
+    proxy, and did not select it before the change.
