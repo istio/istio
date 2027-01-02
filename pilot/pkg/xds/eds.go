@@ -16,6 +16,7 @@ package xds
 
 import (
 	"fmt"
+	"net/netip"
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 
@@ -80,11 +81,39 @@ func (s *DiscoveryServer) edsPush(pushType model.PushType, serviceName string, n
 		if pushType == model.FullPush {
 			configKind = kind.ServiceEntry
 		}
+		configsUpdated := sets.New(model.ConfigKey{Kind: configKind, Name: serviceName, Namespace: namespace})
+		s.addWaypointBoundServices(configsUpdated, serviceName, namespace)
 		// Trigger a push
 		s.ConfigUpdate(&model.PushRequest{
-			ConfigsUpdated: sets.New(model.ConfigKey{Kind: configKind, Name: serviceName, Namespace: namespace}),
+			ConfigsUpdated: configsUpdated,
 			Reason:         reason,
 		})
+	}
+}
+
+// addWaypointBoundServices adds the services that ingress gateways reach through the given waypoint service. Their
+// gateway EDS is built from the waypoint's endpoints, so it must be pushed, and dropped from the cache, with them.
+func (s *DiscoveryServer) addWaypointBoundServices(configs sets.Set[model.ConfigKey], serviceName, namespace string) {
+	if !features.EnableIngressWaypointRouting {
+		return
+	}
+	// Services reference their waypoint either by hostname or by address.
+	keys := []model.WaypointKey{{Namespace: namespace, Hostnames: []string{serviceName}}}
+	if waypoint := s.Env.ServiceInfo(namespace + "/" + serviceName); waypoint != nil {
+		for _, addr := range waypoint.Service.GetAddresses() {
+			if ip, ok := netip.AddrFromSlice(addr.GetAddress()); ok {
+				keys = append(keys, model.WaypointKey{Network: addr.GetNetwork(), Addresses: []string{ip.String()}})
+			}
+		}
+	}
+	for _, key := range keys {
+		for _, bound := range s.Env.ServicesForWaypoint(key) {
+			for _, svc := range s.Env.ServicesWithWaypoint(bound.ResourceName()) {
+				if svc.IngressUseWaypoint {
+					configs.Insert(model.ConfigKey{Kind: kind.Endpoints, Name: svc.Service.GetHostname(), Namespace: svc.Service.GetNamespace()})
+				}
+			}
+		}
 	}
 }
 
