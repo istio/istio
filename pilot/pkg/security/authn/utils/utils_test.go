@@ -15,6 +15,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -60,6 +61,14 @@ func TestGetMinTLSVersion(t *testing.T) {
 					tt.expectedMinTLSVer, minVersion)
 			}
 		})
+	}
+}
+
+func TestSupportedCiphersForwardSecrecy(t *testing.T) {
+	for _, cipher := range SupportedCiphers {
+		if !strings.HasPrefix(cipher, "ECDHE-") {
+			t.Errorf("%s has no forward secrecy", cipher)
+		}
 	}
 }
 
