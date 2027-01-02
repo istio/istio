@@ -1152,6 +1152,44 @@ func TestValidateTlsOptions(t *testing.T) {
 				CaCrl:          "crl",
 				CredentialName: "credential",
 			},
+			"CRL is not supported with credentialName", "",
+		},
+		{
+			"crl specified for mutual CredentialName",
+			&networking.ServerTLSSettings{
+				Mode:           networking.ServerTLSSettings_MUTUAL,
+				CaCrl:          "crl",
+				CredentialName: "credential",
+			},
+			"CRL is not supported with credentialName", "",
+		},
+		{
+			"crl specified for CredentialNames",
+			&networking.ServerTLSSettings{
+				Mode:            networking.ServerTLSSettings_MUTUAL,
+				CaCrl:           "crl",
+				CredentialNames: []string{"credential1", "credential2"},
+			},
+			"CRL is not supported with credentialName", "",
+		},
+		{
+			"crl specified for optional mutual CredentialNames",
+			&networking.ServerTLSSettings{
+				Mode:            networking.ServerTLSSettings_OPTIONAL_MUTUAL,
+				CaCrl:           "crl",
+				CredentialNames: []string{"credential1", "credential2"},
+			},
+			"CRL is not supported with credentialName", "",
+		},
+		{
+			"crl specified for mutual CaCertificates",
+			&networking.ServerTLSSettings{
+				Mode:              networking.ServerTLSSettings_MUTUAL,
+				ServerCertificate: "Captain Jean-Luc Picard",
+				PrivateKey:        "Khan Noonien Singh",
+				CaCertificates:    "Commander William T. Riker",
+				CaCrl:             "crl",
+			},
 			"", "",
 		},
 		{
