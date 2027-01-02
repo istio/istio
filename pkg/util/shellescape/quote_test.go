@@ -26,6 +26,10 @@ func TestQuote(t *testing.T) {
 		`it's going to need single quotes`,
 		"",
 		"no issues here",
+		`w\w`,
+		`\.`,
+		"foo",
+		"123",
 	}
 	for _, original := range testCases {
 		out, err := exec.Command("sh", "-c", "echo "+Quote(original)).CombinedOutput()
@@ -36,5 +40,15 @@ func TestQuote(t *testing.T) {
 		if got != original {
 			t.Errorf("got: %s; want: %s", got, original)
 		}
+	}
+
+	if got := Quote("foo"); got != "foo" {
+		t.Errorf("Quote(\"foo\") = %q; want %q", got, "foo")
+	}
+	if got := Quote(`w\w`); got != `'w\w'` {
+		t.Errorf("Quote(`w\\w`) = %q; want %q", got, `'w\w'`)
+	}
+	if got := Quote(`\\`); got != `'\\'` {
+		t.Errorf("Quote(`\\\\`) = %q; want %q", got, `'\\'`)
 	}
 }
