@@ -83,7 +83,7 @@ spec:
 `},
 }
 
-func parseToLabelSelector(t *testing.T, selector string) *metav1.LabelSelector {
+func TestParseStatusMalformed(t *testing.T) { for _, status := range []string{`{"containers":"istio-proxy"}`, `{"containers":[123]}`, `{"initContainers":"istio-init"}`} { parsed := parseStatus(status); if len(parsed.Containers) != 0 || len(parsed.InitContainers) != 0 { t.Fatalf("expected no containers for malformed status %s, got %+v", status, parsed) } }; parsed := parseStatus(`{"containers":["istio-proxy",123]}`); if len(parsed.Containers) != 1 || parsed.Containers[0].Name != "istio-proxy" { t.Fatalf("expected only istio-proxy, got %+v", parsed.Containers) } }  func parseToLabelSelector(t *testing.T, selector string) *metav1.LabelSelector {
 	result, err := metav1.ParseToLabelSelector(selector)
 	if err != nil {
 		t.Errorf("Invalid selector %v: %v", selector, err)
